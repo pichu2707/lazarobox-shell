@@ -1,0 +1,29 @@
+---
+source: src/app/app_tests/board_zero.rs
+expression: board_text(&a)
+---
+Supervise · 0 tasks · 0 agents · 0 live
+no git repo in my-project  no chat or agent open · a launches one
++ runs git init
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+git init my-project with an empty first commit? y runs it, other keys cancel
+ ◐ TASKS  /home/ana/my-project                                           zsh

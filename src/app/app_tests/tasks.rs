@@ -114,9 +114,8 @@ fn no_folder_no_board() {
 }
 
 #[test]
-fn not_a_repo_closes_the_board_with_a_notice() {
-    let mut a = launched(80, 25);
-    press(&mut a, "B");
+fn a_repo_gone_under_a_loaded_board_closes_it_with_a_notice() {
+    let mut a = open(&["a"]);
     a.update(reply(PaneId::FIRST, TasksReply::NoRepo));
     assert_eq!(a.input(), InputMode::Terminal);
     assert!(a.board().is_none());
@@ -5658,7 +5657,7 @@ fn shows_whole(screen: &str, text: &str) {
 }
 
 #[test]
-fn no_repo_says_a_local_repo_is_enough_and_how_to_get_one() {
+fn no_repo_says_how_to_get_one_on_the_bar() {
     // The bar of a real session: an update mark and a long folder on it.
     let mut a = launched(80, 25)
         .with_update(Some("1.63.0".to_owned()))
@@ -5671,7 +5670,7 @@ fn no_repo_says_a_local_repo_is_enough_and_how_to_get_one() {
     a.update(reply(PaneId::FIRST, TasksReply::NoRepo));
     let text = a.notice().unwrap().to_owned();
     assert!(
-        text.contains("git init") && text.contains("local repo"),
+        text.contains("git init") && text.contains("no git repo"),
         "{text}"
     );
     let bar = |a: &App, cols| {
@@ -5685,7 +5684,7 @@ fn no_repo_says_a_local_repo_is_enough_and_how_to_get_one() {
     press(&mut b, "B");
     b.update(reply(PaneId::FIRST, TasksReply::NoRepo));
     let narrow = bar(&b, 40);
-    assert!(narrow.contains("git init"), "{narrow}");
+    assert!(narrow.contains("no git repo"), "{narrow}");
 }
 
 /// The board after a merge check found `branch` with commits the base lacks
@@ -5828,7 +5827,7 @@ fn the_finish_help_never_vanishes_on_a_real_screen() {
 // worktree question would open (a launch that needs one, or `s`).
 
 /// The `(seq, token)` of the commit checks among `effects`.
-fn commit_checks(effects: &[Effect]) -> Vec<(u64, u64)> {
+pub(super) fn commit_checks(effects: &[Effect]) -> Vec<(u64, u64)> {
     let checks = git_cmds(effects).into_iter();
     checks
         .filter_map(|c| match c {
@@ -5838,7 +5837,7 @@ fn commit_checks(effects: &[Effect]) -> Vec<(u64, u64)> {
         .collect()
 }
 
-fn commits(seq: u64, token: u64, unborn: bool) -> AppEvent {
+pub(super) fn commits(seq: u64, token: u64, unborn: bool) -> AppEvent {
     AppEvent::TaskGit(TaskGitReply::Commits { seq, token, unborn })
 }
 
@@ -5869,12 +5868,17 @@ fn a_launch_that_needs_a_worktree_checks_for_commits_before_asking() {
 }
 
 #[test]
-fn a_repo_with_no_commits_is_said_and_no_worktree_question_opens() {
+fn a_repo_with_no_commits_asks_for_one_and_no_worktree_question_opens() {
     let (mut a, (seq, token)) = asked_to_launch_two();
     let effects = a.update(commits(seq, token, true));
     assert!(effects.is_empty(), "{effects:?}");
-    assert_eq!(prompt(&a), None);
-    assert_eq!(a.notice(), Some(NO_COMMITS));
+    assert!(prompt(&a).is_some_and(|p| p.starts_with("the repo has no commits yet")));
+    NOW_MS.with(|n| n.set(n.get() + 2_000));
+    a.update(esc());
+    assert_eq!(
+        (prompt(&a), a.notice()),
+        (None, Some("tasks: nothing was made"))
+    );
     // A first commit later: the next launch checks again, nothing is stale.
     a.update_settled(key('a'));
     let again = commit_checks(&a.update(enter()));
@@ -5928,7 +5932,10 @@ fn s_checks_for_commits_before_the_worktree_question() {
     assert_eq!(check.len(), 1, "{effects:?}");
     assert_eq!((prompt(&a), a.notice()), (None, Some(CHECKING)));
     a.update(commits(check[0].0, check[0].1, true));
-    assert_eq!((prompt(&a), a.notice()), (None, Some(NO_COMMITS)));
+    assert!(prompt(&a).is_some_and(|p| p.starts_with("the repo has no commits yet")));
+    NOW_MS.with(|n| n.set(8_000));
+    a.update(esc());
+    assert_eq!(prompt(&a), None);
     NOW_MS.with(|n| n.set(9_000));
     let check = commit_checks(&a.update(key('s')));
     a.update(commits(check[0].0, check[0].1, false));

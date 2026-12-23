@@ -32,6 +32,7 @@ mod deps;
 mod launch;
 mod merge;
 pub(in crate::app) mod needs;
+mod prepare;
 mod reach;
 mod result;
 mod side;
@@ -106,6 +107,8 @@ enum View {
     Ready(Store),
     /// The tasks cannot be shown: the line says why.
     Blocked(String),
+    /// The folder has no git repo: the line says how `+` makes one.
+    NoRepo(String),
 }
 
 /// A check for a first commit that a worktree question waits for.
@@ -156,6 +159,10 @@ enum Mode {
     /// user's config, for this task's picker, and how many context files it
     /// leaves out.
     Kit(TaskId, AgentKit, usize),
+    /// The confirmation of readying the folder: `git init` and a first commit,
+    /// or the first commit of a launch; with the time before which it takes no
+    /// key, for one that opened by itself.
+    Prepare(prepare::Resume, Option<Instant>),
 }
 
 /// Why the agent of `tile` takes no text, when it does not.
@@ -239,6 +246,14 @@ pub struct Board {
     committing: Option<Committing>,
     /// The kits of the config, as the picker opened with them.
     kits: Vec<AgentKit>,
+    /// What goes on once the folder git is readying is ready.
+    preparing: Option<prepare::Resume>,
+    /// The read after a preparation: whether it opens the new-task field.
+    after_prep: Option<bool>,
+    /// Why the folder with no repo cannot be readied, once checked.
+    refused: Option<String>,
+    /// Until when the worktree question that opened by itself takes no key.
+    start_armed: Option<Instant>,
     /// The task a chat is being opened for once its worktree exists.
     after: Option<(TaskId, Choice)>,
     /// A launch that waits for the tasks file to be read again: its task, its
@@ -341,6 +356,10 @@ impl Board {
             detected: Vec::new(),
             committing: None,
             kits: Vec::new(),
+            preparing: None,
+            after_prep: None,
+            refused: None,
+            start_armed: None,
             after: None,
             relaunch: None,
             handed: None,
@@ -621,6 +640,7 @@ impl Board {
                 return Some((line, None));
             }
             Mode::Clean(id, _) => return Some((self.clean_prompt(*id), None)),
+            Mode::Prepare(resume, _) => return Some((self.prepare_prompt(*resume), None)),
             Mode::Early(id, _) => return Some((self.early_prompt(*id), None)),
             Mode::Result(id) => return Some((self.result_prompt(*id), None)),
             Mode::Deps(id, at, chosen) => {
@@ -725,10 +745,16 @@ impl Board {
         matches!(self.view, View::Loading)
     }
 
+    /// Whether the board has not shown tasks yet: loading, or in a folder
+    /// with no repo.
+    fn bare(&self) -> bool {
+        matches!(self.view, View::Loading | View::NoRepo(_))
+    }
+
     /// Why there is nothing to show, when there is a reason.
     pub fn blocked(&self) -> Option<&str> {
         match &self.view {
-            View::Blocked(line) => Some(line),
+            View::Blocked(line) | View::NoRepo(line) => Some(line),
             _ => None,
         }
     }
@@ -1060,6 +1086,10 @@ impl App {
             .then(|| self.marking.take_if(|m| m.seq == seq))
             .flatten();
         let mut effects = Vec::new();
+        // Any answer of the read after a preparation ends what it waited for.
+        let after_prep = (mine && !own)
+            .then(|| self.tasks.as_mut().and_then(|b| b.after_prep.take()))
+            .flatten();
         // A mark that met a changed file is tried once more on what is there.
         let (unmarked, retry) = match (unmarked, reply) {
             (Some(mark), TasksReply::Conflict(disk)) if !mark.retried => (
@@ -1079,6 +1109,19 @@ impl App {
             .then(|| self.tasks.as_mut().and_then(Board::land))
             .flatten();
         let line = match reply {
+            // A board that never had tasks stays open: `+` readies the folder,
+            // once the runtime says it may.
+            TasksReply::NoRepo if mine && !own && self.tasks.as_ref().is_some_and(Board::bare) => {
+                let board = self.tasks.as_mut().expect("checked above");
+                let refused = board.refused.as_deref();
+                board.view = View::NoRepo(prepare::no_repo_line(&board.cwd, refused));
+                let (seq, cwd) = (board.seq, board.cwd.clone());
+                effects.push(Effect::TaskGit(TaskGitCmd::CheckFolder { seq, cwd }));
+                // After a preparation its own notice stays.
+                after_prep
+                    .is_none()
+                    .then(|| prepare::NO_REPO_HERE.to_owned())
+            }
             TasksReply::NoRepo => {
                 if mine {
                     self.close_board();
@@ -1090,6 +1133,9 @@ impl App {
                     return Vec::new();
                 };
                 board.show(store, None);
+                if after_prep == Some(true) && matches!(board.mode, Mode::Nav) {
+                    board.mode = Mode::Field(Edit::Create, Field::new(""), true);
+                }
                 // Only the read a launch asked for decides that launch.
                 let mut refused = None;
                 if let Some(r) = board.relaunch.take_if(|r| r.token == seq) {
@@ -1358,6 +1404,11 @@ impl App {
                 self.on_commits((*seq, *token), *unborn);
                 Vec::new()
             }
+            TaskGitReply::Prepared { seq, made } => self.on_prepared(*seq, made),
+            TaskGitReply::FolderChecked { seq, refused } => {
+                self.on_folder_checked(*seq, refused.as_deref());
+                Vec::new()
+            }
             TaskGitReply::Merged { seq, found } => self.on_merged(*seq, found),
             TaskGitReply::Facts { seq, found } => self.on_facts(*seq, found),
             TaskGitReply::Context {
@@ -1377,6 +1428,7 @@ impl App {
                 if let Some(board) = self.tasks.as_mut().filter(|b| b.seq == *seq) {
                     board.creating = None;
                     board.after = None;
+                    board.preparing = None;
                 }
                 let checking = |b: &&mut Board| b.checking.map(|c| c.0) == Some(*seq);
                 if let Some(board) = self.tasks.as_mut().filter(checking) {
@@ -1500,6 +1552,7 @@ impl App {
             Mode::Result(id) => self.on_result_key(id, key, held),
             Mode::Loadout(lines) => self.on_loadout_key(lines, held),
             Mode::Kit(id, kit, left) => self.on_kit_key((id, kit, left), key, held),
+            Mode::Prepare(resume, at) => self.on_prepare_key((resume, at), key, held),
         };
         if after_n {
             self.cut(reach::TITLE_KEYS, Some(false));
@@ -1576,6 +1629,13 @@ impl App {
                 .as_ref()
                 .is_some_and(|w| self.gone_trees.contains(w))
         };
+        if matches!(board.view, View::NoRepo(_)) {
+            match key {
+                '+' => self.plus_without_repo(),
+                _ => self.notice = Some(prepare::NO_REPO_HERE.to_owned()),
+            }
+            return Vec::new();
+        }
         let task = board.selected().map(|n| board.tasks()[n]);
         let refusal = match (board.store(), task) {
             _ if board.creating.is_some() => Some(CREATING),
@@ -1838,8 +1898,15 @@ impl App {
 
     /// Only an unmodified `y` that is not a held key asks git for the worktree.
     fn on_start_key(&mut self, id: TaskId, key: &KeyEvent, held: bool) -> Vec<Effect> {
-        if held {
+        let armed = self.tasks.as_ref().and_then(|b| b.start_armed);
+        if prepare::too_soon(self.now(), armed, key, held) {
+            if !held {
+                self.notice = Some(crate::app::run::JUST_OPENED.to_owned());
+            }
             return self.keep(Mode::Start(id));
+        }
+        if let Some(board) = self.tasks.as_mut() {
+            board.start_armed = None;
         }
         let launch = self.tasks.as_mut().and_then(|b| b.after.take());
         let task = self.tasks.as_ref().and_then(|b| {

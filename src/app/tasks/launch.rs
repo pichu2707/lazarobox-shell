@@ -638,7 +638,15 @@ impl App {
             self.notice = None;
         }
         if unborn {
-            self.notice = Some(format!("tasks: {NO_COMMITS}"));
+            // The question opens only on a board that waits for nothing else.
+            match self
+                .tasks
+                .as_ref()
+                .is_some_and(|b| matches!(b.mode, Mode::Nav))
+            {
+                true => self.ask_prepare(Some((id, after)), true),
+                false => self.notice = Some(format!("tasks: {NO_COMMITS}")),
+            }
             return;
         }
         match self.tasks.as_mut().filter(|b| matches!(b.mode, Mode::Nav)) {

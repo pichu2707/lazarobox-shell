@@ -552,7 +552,11 @@ impl<'a> TaskBoard<'a> {
                 None if self.board.loading_now() => (LOADING, self.theme.text_muted),
                 None => (NO_TASKS, self.theme.text_muted),
             };
-            buf.set_stringn(area.x, area.y, text, width, base.fg(color));
+            // A reason gets its own rows, wrapped at words to the column.
+            let rows = text.split('\n').flat_map(|line| wrap(line, width));
+            for (y, row) in (area.y..area.bottom()).zip(rows) {
+                buf.set_stringn(area.x, y, row, width, base.fg(color));
+            }
             return;
         };
         // Nothing looks picked while the keys go to the chat.
@@ -1058,8 +1062,32 @@ impl Widget for TaskBoard<'_> {
     }
 }
 
+/// `line` cut at spaces into rows of at most `width` characters; a word
+/// longer than that keeps a row of its own and is cut when drawn.
+fn wrap(line: &str, width: usize) -> Vec<String> {
+    let mut rows: Vec<String> = Vec::new();
+    for word in line.split(' ').filter(|w| !w.is_empty()) {
+        match rows.last_mut() {
+            Some(row) if row.chars().count() + 1 + word.chars().count() <= width => {
+                row.push(' ');
+                row.push_str(word);
+            }
+            _ => rows.push(word.to_owned()),
+        }
+    }
+    rows
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_reason_wraps_at_words_to_the_column() {
+        let rows = super::wrap("~ is too broad for a git repo", 12);
+        assert_eq!(rows, ["~ is too", "broad for a", "git repo"]);
+        assert_eq!(super::wrap("short", 40), ["short"]);
+        assert!(super::wrap("", 10).is_empty());
+    }
+
     use ratatui::{
         Terminal,
         backend::TestBackend,
