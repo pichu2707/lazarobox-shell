@@ -177,6 +177,8 @@ A pure `judge_push(raw, exit, signal, timed_out)` in `notice.rs`. The first row 
 | exit not 0, no ref line, and a cause that comes before any data: host key, sign-in, redirect, or a connection never made | `host_trusted`, `signed_in`, `origin_url_allowed` or `remote_readable` |
 | anything else: no ref line, a `+` line, a pushed line with a bad exit, a signal, an I/O error of the step | `push_answered` |
 
+A failure whose text says the data was already going out (`RPC failed`, `unexpected disconnect`) is never read as one that comes before any data. A connection that was never made counts only on the line of a connect (`ssh: connect to host`, `ssh: could not resolve host...`, or curl's `fatal: unable to access` with a connect error): `refused` or `unreachable` alone can follow a push the server already applied. A refusal in the server's own words, such as GitHub's `Permission to ... denied` over ssh, stays `push_answered`: the text is the server's, and nothing git adds to it shows that nothing was sent. Known limit: server text that is no `remote:` line can imitate a connect line; a server that reads the push can as well answer that it rejected it. An I/O error of the step is `push_answered`; every other fault of the step happens before git runs and stays a `refused` hint.
+
 Two details in today's code need care:
 
 - **`[remote failure]`.** Git prints `! ... [remote failure] (remote failed to report status)` when the connection dies after the data went out (K). `parse_push_porcelain` reads any unknown `!` as `Declined` (`notice.rs:303`), so the user is told the remote refused it. Only `[rejected]` and `[remote rejected]` may mean a rejection.
