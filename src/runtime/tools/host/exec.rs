@@ -35,7 +35,7 @@ use crate::{
             allow::{self, Program, RunError, RunRequest, parse_run},
             label,
             mcp::refusal_text,
-            paths::{REFUSED, SecretRoots, plain_relative},
+            paths::{REFUSED, SecretRoots, plain_below, plain_relative},
             registry::Family,
             run::RunOutcome,
             stage::{StageKey, State},
@@ -211,16 +211,21 @@ pub(super) async fn plan(host: &ToolHost, scope: &TurnScope, call: &Call) -> Res
     })
 }
 
-/// Fills in what only the host knows: the script bodies, the timeout the run
-/// will have and what an earlier cancelled run changed.
+/// Fills in what only the host knows: the folder the run will start in, the
+/// script bodies, the timeout the run will have and what an earlier cancelled run changed.
 pub(super) fn fill(host: &ToolHost, plan: &Plan, ask: &mut ApprovalAsk) {
     if let ApprovalAsk::Exec {
+        cwd,
         script,
         timeout_secs,
         earlier,
         ..
     } = ask
     {
+        // Never the model's text; `plan` refused what would not show.
+        if let Some(folder) = shown_folder(&plan.root, &plan.cwd) {
+            *cwd = folder;
+        }
         script.clone_from(&plan.pin.as_ref().and_then(|pin| pin.shown.clone()));
         *timeout_secs = plan.request.timeout.as_secs();
         *earlier = earlier_note(&host.exec.sink(plan.key).peek());
@@ -320,10 +325,24 @@ fn inspect(
     pane: bool,
 ) -> Result<(RunRequest, PathBuf, PathBuf, Option<Pin>), Cow<'static, str>> {
     let (roots, root) = root_of(env, origin)?;
+    let mut args = args.clone();
     let rel = match args["cwd"].as_str() {
-        Some(text) => plain_relative(text).ok_or(REFUSED)?,
+        Some(text) => {
+            let rel = plain_below(&root, text).ok_or(REFUSED)?;
+            // From here on an absolute folder is the relative one.
+            if Path::new(text).is_absolute() {
+                let text = if rel.as_os_str().is_empty() {
+                    Path::new(".")
+                } else {
+                    &rel
+                };
+                args["cwd"] = text.to_string_lossy().into_owned().into();
+            }
+            rel
+        }
         None => PathBuf::new(),
     };
+    let args = &args;
     let cwd = fs::canonicalize(root.join(&rel))
         .ok()
         .filter(|cwd| cwd.starts_with(&root) && cwd.is_dir() && roots.judge_real(cwd))
@@ -347,8 +366,22 @@ fn inspect(
     {
         return Err(UNSHOWABLE.into());
     }
+    // The ask names the resolved folder, so it must show as it is.
+    if shown_folder(&root, &cwd).is_none() {
+        return Err(UNSHOWABLE.into());
+    }
     let pin = pin(&request, &package);
     Ok((request, root, cwd, pin))
+}
+
+/// The folder `cwd` as the ask names it: relative to `root`, `.` for the root
+/// itself. `None` when it would not show as it is.
+fn shown_folder(root: &Path, cwd: &Path) -> Option<String> {
+    let rel = cwd.strip_prefix(root).ok()?.to_str()?;
+    if rel.is_empty() {
+        return Some(".".to_owned());
+    }
+    plain_relative(rel).map(|_| rel.to_owned())
 }
 
 /// Why `target` (`root` plus the plain relative `rel`) cannot be the folder of

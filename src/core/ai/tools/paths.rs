@@ -291,6 +291,21 @@ pub fn plain_relative(input: &str) -> Option<PathBuf> {
     Some(out)
 }
 
+/// [`plain_relative`] for a folder that may also be written absolute: `root`
+/// itself or a path below it, part by part, gives the path relative to `root`.
+/// By text only, so an outside path is never looked at: another spelling of
+/// the root (a link to it, another case) is not the root.
+pub fn plain_below(root: &Path, input: &str) -> Option<PathBuf> {
+    let path = Path::new(input);
+    if !path.is_absolute() {
+        return plain_relative(input);
+    }
+    match path.strip_prefix(root).ok()?.to_str()? {
+        "" => Some(PathBuf::new()),
+        rest => plain_relative(rest),
+    }
+}
+
 /// Expands a leading `~` or `~/` to `home`. `~user` is not supported and
 /// gives `None`.
 fn expand_tilde(home: &Path, input: &str) -> Option<PathBuf> {
@@ -923,6 +938,42 @@ mod tests {
         ] {
             assert!(!is_git_fetch_head(Path::new(no)), "{no}");
         }
+    }
+
+    #[test]
+    fn an_absolute_path_is_below_the_root_only_part_by_part_and_as_written() {
+        let root = Path::new("/p/app");
+        let below = |input| plain_below(root, input);
+        assert_eq!(below("/p/app"), Some(PathBuf::new()));
+        assert_eq!(below("/p/app/"), Some(PathBuf::new()));
+        assert_eq!(below("/p/app/a/./b"), Some(PathBuf::from("a/b")));
+        assert_eq!(below("a/b"), Some(PathBuf::from("a/b")));
+        for bad in [
+            "",
+            "/",
+            "/p",
+            "/p/app-other",
+            "/p/ap",
+            "/P/APP",
+            "/private/p/app",
+            "/p/app/..",
+            "/p/app/a/../b",
+            "/p/x/../app",
+            "/p/app/~",
+            "/p/app/a ",
+            "/p/app/a\u{202e}b",
+        ] {
+            assert_eq!(below(bad), None, "{bad:?}");
+        }
+    }
+
+    // A root that is not UTF-8 cannot be written in a call: nothing matches it.
+    #[cfg(unix)]
+    #[test]
+    fn a_root_that_is_not_utf8_is_matched_by_no_text() {
+        use std::os::unix::ffi::OsStrExt;
+        let root = Path::new(std::ffi::OsStr::from_bytes(b"/p/\xff"));
+        assert_eq!(plain_below(root, "/p/\u{fffd}"), None);
     }
 
     #[test]

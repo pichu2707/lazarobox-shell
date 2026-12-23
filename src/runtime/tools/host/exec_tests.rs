@@ -330,6 +330,183 @@ async fn a_folder_outside_the_root_and_a_broad_root_are_refused() {
     assert!(asks.asked().is_empty());
 }
 
+/// The folder each ask showed.
+fn asked_folders(asks: &Asks) -> Vec<String> {
+    asks.asked()
+        .iter()
+        .map(|ask| match ask {
+            ApprovalAsk::Exec { cwd, .. } => cwd.clone(),
+            other => panic!("not a command ask: {other:?}"),
+        })
+        .collect()
+}
+
+/// Runs `cargo test` in `cwd` from a chat of `origin` against a user who
+/// declines: the text the model got and the folders the user was shown.
+async fn judged(w: &World, origin: &Path, cwd: &str) -> (String, Vec<String>) {
+    let asks = Asks::new(Decision::Denied("the user declined"));
+    let (d, _rx) = w.turn(origin, asks.clone(), exec_set());
+    let out = d.call(command("cargo", &["test"], Some(cwd))).await;
+    (out.text, asked_folders(&asks))
+}
+
+fn declined(folder: &str) -> (String, Vec<String>) {
+    ("denied: the user declined".into(), vec![folder.into()])
+}
+
+fn not_available() -> (String, Vec<String>) {
+    ("path not available".into(), Vec::new())
+}
+
+// Scenario "Absolute cwd inside the root": it is the same folder as the
+// relative form, and the ask shows that form, never what the model wrote.
+#[tokio::test]
+async fn an_absolute_cwd_inside_the_root_is_the_relative_folder() {
+    let w = world();
+    std::fs::create_dir_all(w.proj.join("src/lib")).unwrap();
+    let root = w.proj.display();
+    for (cwd, folder) in [
+        (format!("{root}"), "."),
+        (format!("{root}/"), "."),
+        (format!("{root}/src"), "src"),
+        (format!("{root}/src/lib/"), "src/lib"),
+        (format!("{root}//./src"), "src"),
+    ] {
+        assert_eq!(judged(&w, &w.proj, &cwd).await, declined(folder), "{cwd}");
+    }
+}
+
+// The ask names where the command will run: the resolved folder.
+#[tokio::test]
+async fn the_ask_shows_the_folder_the_command_will_run_in() {
+    let w = world();
+    std::fs::create_dir_all(w.proj.join("src")).unwrap();
+    std::os::unix::fs::symlink(w.proj.join("src"), w.proj.join("link")).unwrap();
+    let root = w.proj.display();
+    for cwd in ["./src/.".into(), "link".into(), format!("{root}/link")] {
+        assert_eq!(judged(&w, &w.proj, &cwd).await, declined("src"), "{cwd}");
+    }
+}
+
+// Scenario "Cwd outside the root", absolute forms: one text, whether the place
+// exists or not, and no ask.
+#[tokio::test]
+async fn an_absolute_cwd_that_is_not_plainly_inside_the_root_is_refused() {
+    let w = world();
+    std::fs::create_dir_all(w.proj.join("src")).unwrap();
+    std::fs::create_dir_all(w.home.join("proj-other/src")).unwrap();
+    // A link to the root from outside: it only resolves inside.
+    std::os::unix::fs::symlink(&w.proj, w.home.join("alias")).unwrap();
+    // A link inside the root that leads out.
+    std::os::unix::fs::symlink(&w.home, w.proj.join("out")).unwrap();
+    let root = w.proj.display().to_string();
+    let home = w.home.display().to_string();
+    for cwd in [
+        "/".into(),
+        "/etc".into(),
+        "/no/such/folder".into(),
+        home.clone(),
+        format!("{home}/proj-other"),
+        format!("{home}/proj-other/src"),
+        format!("{home}/pro"),
+        format!("{home}/alias"),
+        format!("{home}/alias/src"),
+        format!("{root}/.."),
+        format!("{root}/src/.."),
+        format!("{root}/src/../.."),
+        format!("{root}/../proj-other"),
+        format!("{home}/proj-other/../proj"),
+        format!("{home}/nope/../proj"),
+        root.to_uppercase(),
+        "~".into(),
+        "~/proj".into(),
+        format!("{root}/~"),
+        format!(" {root}"),
+        format!("{root}/src "),
+        format!("{root}/src\n"),
+        format!("{root}/s\u{200b}rc"),
+        format!("{root}/\0"),
+    ] {
+        assert_eq!(judged(&w, &w.proj, &cwd).await, not_available(), "{cwd:?}");
+    }
+}
+
+// Every check on the folder is the one of the relative form.
+#[tokio::test]
+async fn an_absolute_cwd_inside_the_root_gets_the_answer_of_the_relative_form() {
+    let w = world();
+    std::fs::create_dir_all(w.proj.join(".ssh")).unwrap();
+    std::fs::write(w.proj.join("file.txt"), "x").unwrap();
+    std::os::unix::fs::symlink(&w.home, w.proj.join("out")).unwrap();
+    let root = w.proj.display();
+    // `.ssh` here is a folder of the project: whatever the relative form
+    // answers, the absolute one answers too.
+    for rel in [
+        "nope",
+        "file.txt",
+        "out",
+        "out/missing",
+        ".ssh",
+        ".ssh/x",
+        ".env",
+    ] {
+        let relative = judged(&w, &w.proj, rel).await;
+        if rel != ".ssh" {
+            assert!(relative.0.starts_with("path not available"), "{relative:?}");
+            assert!(relative.1.is_empty(), "{relative:?}");
+        }
+        let absolute = judged(&w, &w.proj, &format!("{root}/{rel}")).await;
+        assert_eq!(absolute, relative, "{rel}");
+    }
+}
+
+// The root is the folder the call runs in: a task's worktree does not reach
+// the main checkout, and a chat opened through a link has its real folder.
+#[tokio::test]
+async fn an_absolute_cwd_is_judged_against_the_folder_the_call_runs_in() {
+    let w = world();
+    let tree = w.home.join("proj-task-1");
+    std::fs::create_dir_all(tree.join("src")).unwrap();
+    std::fs::create_dir_all(w.proj.join("src")).unwrap();
+    let inside = format!("{}/src", tree.display());
+    assert_eq!(judged(&w, &tree, &inside).await, declined("src"));
+    let main = format!("{}/src", w.proj.display());
+    assert_eq!(judged(&w, &tree, &main).await, not_available());
+
+    let alias = w.home.join("alias");
+    std::os::unix::fs::symlink(&w.proj, &alias).unwrap();
+    assert_eq!(judged(&w, &alias, &main).await, declined("src"));
+    let spelled = format!("{}/src", alias.display());
+    assert_eq!(judged(&w, &alias, &spelled).await, not_available());
+}
+
+#[tokio::test]
+async fn an_absolute_cwd_shows_the_script_of_that_folder() {
+    let w = world();
+    let sub = w.proj.join("web");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(sub.join("package.json"), r#"{"scripts":{"test":"vitest"}}"#).unwrap();
+    let asks = Asks::new(Decision::Denied("the user declined"));
+    let (d, _rx) = w.turn(&w.proj, asks.clone(), exec_set());
+    let cwd = sub.display().to_string();
+    d.call(command("npm", &["test"], Some(&cwd))).await;
+    let [ApprovalAsk::Exec { cwd, script, .. }] = &asks.asked()[..] else {
+        panic!("{:?}", asks.asked());
+    };
+    assert_eq!(cwd, "web");
+    assert!(script.as_deref().unwrap_or_default().contains("vitest"));
+}
+
+#[tokio::test]
+async fn an_approved_command_with_an_absolute_cwd_runs_in_that_folder() {
+    let w = runnable(HELPER, gate());
+    std::fs::create_dir_all(w.proj.join("sub")).unwrap();
+    let sub = format!("{}/sub", w.proj.display());
+    let (out, _) = w.run(command("cargo", &["test"], Some(&sub))).await;
+    assert!(!out.is_error, "{out:?}");
+    assert!(out.text.contains(&format!("{sub}\n")), "{}", out.text);
+}
+
 // What the user reads is what runs: text that would not show as it is is refused.
 #[tokio::test]
 async fn an_argument_that_would_not_show_as_it_is_is_refused() {
