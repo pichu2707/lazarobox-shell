@@ -140,7 +140,7 @@ fn the_only_tile_going_leaves_the_pick_on_it() {
     let mut a = picked();
     read(&mut a, PaneId::FIRST, Reading::Other);
     assert!(a.board().unwrap().tiles_focused());
-    for c in ['d', 'r', 'x', 'y', 'i', 'h'] {
+    for c in ['d', 'r', 'x', 'y', 'i', 'h', 'l'] {
         a.notice = None;
         tap_char(&mut a, c);
         assert_eq!(prompt(&a), None, "{c}");
@@ -339,4 +339,21 @@ fn an_entry_with_no_tile_redraws_nothing() {
     a.dirty = false;
     read(&mut a, pane, agent("claude", 7));
     assert!(!a.dirty);
+}
+
+#[test]
+fn the_footer_of_a_gone_hand_tile_offers_only_the_way_back() {
+    let (mut two, other) = two_shells();
+    seen(&mut two, PaneId::FIRST, "claude");
+    seen(&mut two, other, "codex");
+    tap(&mut two, KeyCode::Tab);
+    for (mut a, left) in [(two, 1), (picked(), 0)] {
+        read(&mut a, PaneId::FIRST, Reading::Other);
+        a.notice = None;
+        let rows = screen(&a, (140, 30));
+        let footer =
+            format!("that tile is gone · {left} agents · {left} live · Tab tasks · Esc back");
+        let same = |r: &String| r.trim_end_matches("supervise").trim() == footer;
+        assert!(rows.iter().any(same), "{rows:#?}");
+    }
 }
