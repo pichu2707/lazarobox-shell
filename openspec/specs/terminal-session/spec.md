@@ -233,6 +233,19 @@ Closing a pane MUST NOT block the UI loop: the SIGHUP / grace / SIGKILL teardown
 - WHEN the pane is closed
 - THEN the ClosePane effect returns immediately, and the child is gone after the grace period
 
+### Requirement: A closed host terminal ends lazarobox
+When the terminal on stdin hangs up, lazarobox MUST quit as it does on SIGHUP, with all its quit work, whether or not SIGHUP reaches it, and MUST NOT keep a CPU core busy. On Linux this also holds with stdin redirected, where the controlling terminal is watched. On macOS with stdin redirected, a hangup without SIGHUP is not detected.
+
+#### Scenario: Closed without SIGHUP while idle [auto, unix PTY]
+- GIVEN lazarobox idle under a shell that ignores SIGHUP
+- WHEN the terminal closes
+- THEN lazarobox does its quit work and exits with code 0
+
+#### Scenario: Closed without SIGHUP during input [auto, unix PTY]
+- GIVEN the same, with input arriving as the terminal closes
+- WHEN the terminal closes
+- THEN lazarobox does its quit work and exits
+
 ### Requirement: Per-pane cwd poll fallback
 The runtime MUST keep the `/proc` cwd poll (~1 s) per shell pane as a fallback for panes that never reported an OSC 7 cwd. The effective cwd of a shell pane MUST be its last valid OSC 7 value if it has ever reported one; otherwise the polled value. Once a pane has reported OSC 7, a poll result MUST NOT override it (the poll may still run). A failed poll MUST keep the last value. Chat panes MUST NOT be polled; their cwd is the chat folder, which changes only through the picker or a confirmed `/cd` (see chat-folder), never by polling.
 

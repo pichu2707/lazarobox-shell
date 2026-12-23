@@ -121,6 +121,21 @@ impl PtyHost {
         master.write_all(bytes).expect("type on the pty");
     }
 
+    /// Reads until nothing has arrived for `quiet`.
+    #[allow(dead_code, reason = "not every test binary waits for quiet")]
+    pub fn read_until_quiet(&mut self, quiet: Duration) {
+        let start = Instant::now();
+        let (mut seen, mut since) = (self.output.len(), Instant::now());
+        while since.elapsed() < quiet {
+            assert!(start.elapsed() < DEADLINE, "the output never went quiet");
+            std::thread::sleep(POLL);
+            self.drain();
+            if self.output.len() != seen {
+                (seen, since) = (self.output.len(), Instant::now());
+            }
+        }
+    }
+
     /// Closes the terminal.
     pub fn close(&mut self) {
         self.master = None;
