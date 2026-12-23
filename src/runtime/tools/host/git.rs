@@ -838,8 +838,8 @@ async fn reauthor(
 /// What to make of a `git commit`, from how git ended and where HEAD is.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Judged<'a> {
-    /// Git ended well and HEAD moved: the tree is compared.
-    Compare,
+    /// Git ended well and HEAD moved to this commit.
+    Compare(&'a str),
     /// Git ended well and HEAD is where it was.
     Unmoved,
     /// Git ended badly and HEAD moved to this commit.
@@ -863,7 +863,7 @@ pub(super) fn judge_commit<'a>(
         Some(after) if after == before => Judged::Failed,
         // A HEAD that had a commit and now names none is not a move.
         Some(None) => Judged::Unreadable,
-        Some(Some(_)) if ended_well => Judged::Compare,
+        Some(Some(sha)) if ended_well => Judged::Compare(sha),
         Some(Some(sha)) => Judged::Unclean(sha),
     }
 }
@@ -872,12 +872,23 @@ const LOOK: &str = "run git_log and git_status to look; do not commit again";
 const LOOK_AND_TELL: &str =
     "run git_log and git_status to look, then tell the user; do not commit again";
 
-pub(super) fn commit_finished(sha: &str, secs: u64, note: &str) -> Hint {
+pub(super) fn commit_finished(sha: &str, cause: &str, note: &str) -> Hint {
     let sha = sha.get(..7).unwrap_or(sha);
-    let why = format!(
-        "the commit {sha} was made, but git did not end well (a hook or the {secs} s limit){note}"
-    );
+    let why = format!("the commit {sha} was made, but git did not end well ({cause}){note}");
     Hint::model(Cond::CommitFinished, why, LOOK)
+}
+
+/// HEAD moved after a bad end, to a commit that is not shown to be ours.
+pub(super) fn commit_unproven(cause: &str, secret: bool) -> Hint {
+    let held = if secret {
+        "; a secret path differs from the reviewed changes there"
+    } else {
+        ""
+    };
+    let why = format!(
+        "git did not end well ({cause}) and HEAD moved, but lazarobox cannot tell whether the commit there is the one you approved{held}"
+    );
+    Hint::model(Cond::CommitFinished, why, LOOK_AND_TELL)
 }
 
 pub(super) fn head_unmoved() -> Hint {
@@ -890,32 +901,63 @@ pub(super) fn head_unreadable() -> Hint {
     Hint::model(Cond::HeadReadable, why, LOOK_AND_TELL)
 }
 
-/// The row and the first lines of a commit that git did not end well after
-/// HEAD moved to `sha`. A different tree takes precedence over the hint.
-pub(super) fn unclean_end(sha: &str, secs: u64, drift: Option<(String, bool)>) -> (String, String) {
-    let hint = |note| commit_finished(sha, secs, note).to_string();
-    let (notice, secret) = match drift {
-        None => return (hint(""), hint("")),
-        Some((notice, _)) if notice == NOT_CHECKED => {
-            let text = hint("; its tree was not compared with the reviewed changes");
-            return (text.clone(), text);
-        }
-        Some(drift) => drift,
+/// The status, the row and the first lines of a commit that left another
+/// commit at HEAD. `cause` is set when git did not end well, `proven` when
+/// HEAD is shown to be the approved commit, `drift` when its tree is not the
+/// reviewed one.
+pub(super) fn commit_end(
+    sha: &str,
+    cause: Option<&str>,
+    proven: bool,
+    drift: Option<(String, bool)>,
+) -> (ToolStatus, String, String) {
+    let secret = drift.as_ref().is_some_and(|(_, secret)| *secret);
+    let unchecked = matches!(&drift, Some((notice, _)) if notice == NOT_CHECKED);
+    let notice = drift.map(|(notice, _)| redact(&notice).text);
+    let Some(cause) = cause else {
+        return match notice {
+            None => (ToolStatus::Ok, "git commit".to_owned(), String::new()),
+            Some(notice) => (ToolStatus::Error, drifted(proven, secret), notice),
+        };
     };
-    let text = format!(
-        "{}\ngit did not end well (a hook or the {secs} s limit): the commit was made, do not commit again",
-        redact(&notice).text
-    );
-    (drifted(secret).to_owned(), text)
+    if !proven {
+        let (status, row, mut text) = hinted(commit_unproven(cause, secret));
+        if let Some(notice) = notice.filter(|_| !unchecked) {
+            text = format!("{text}\n{notice}");
+        }
+        return (status, row, text);
+    }
+    match notice {
+        None => hinted(commit_finished(sha, cause, "")),
+        Some(_) if unchecked => {
+            let note = "; its tree was not compared with the reviewed changes";
+            hinted(commit_finished(sha, cause, note))
+        }
+        // A different tree takes precedence over the hint.
+        Some(notice) => {
+            let text = format!(
+                "{notice}\ngit did not end well ({cause}): the commit was made, do not commit again"
+            );
+            (ToolStatus::Error, drifted(proven, secret), text)
+        }
+    }
 }
 
-/// The row of a commit that is not the reviewed tree.
-fn drifted(secret: bool) -> &'static str {
-    if secret {
-        "commit differs from the reviewed changes; a secret path was committed"
-    } else {
-        "commit differs from the reviewed changes"
-    }
+/// The row of a HEAD whose tree is not the reviewed one.
+fn drifted(proven: bool, secret: bool) -> String {
+    let what = if proven { "commit" } else { "HEAD" };
+    let held = match (secret, proven) {
+        (false, _) => "",
+        (true, true) => "; a secret path was committed",
+        (true, false) => "; a secret path is in it",
+    };
+    format!("{what} differs from the reviewed changes{held}")
+}
+
+/// The commit object `sha`, or `None` when it cannot be read.
+async fn read_commit(opened: &Opened, sha: &str) -> Option<pure::CommitObject> {
+    let argv = pure::commit_object_argv(&opened.repo.dir, sha)?;
+    pure::parse_commit(&text_of(opened, argv, true).await?)
 }
 
 /// The commit HEAD points at, `Some(None)` on an unborn branch; `None` when
@@ -1001,18 +1043,26 @@ async fn commit(
             }
             // Warn, never undo (user decision 2026-10-28): a hook may have
             // changed what was committed after the review.
-            Judged::Compare => match drift_of(&opened, &before, false).await {
-                None => (ToolStatus::Ok, "git commit".to_owned(), String::new()),
-                Some((notice, secret)) => {
-                    let summary = drifted(secret).to_owned();
-                    (ToolStatus::Error, summary, redact(&notice).text)
-                }
-            },
-            Judged::Unclean(sha) => {
-                let drift = drift_of(&opened, &before, false).await;
-                let secs = host.exec.commit_timeout.as_secs();
-                let (summary, lead) = unclean_end(sha, secs, drift);
-                (ToolStatus::Error, summary, lead)
+            Judged::Compare(sha) | Judged::Unclean(sha) => {
+                // A HEAD that moved is not by itself our commit: a hook or
+                // another process may have moved it.
+                let made = read_commit(&opened, sha).await;
+                let proven = made
+                    .as_ref()
+                    .is_some_and(|c| c.is(head.as_deref(), message));
+                let tree = made.as_ref().map(|c| c.tree.as_str());
+                let drift = differing(&opened, &before, tree).await.map(|listing| {
+                    let notice = listing.map(|l| pure::drift_notice_for(&l, false, proven));
+                    notice.unwrap_or_else(|| (NOT_CHECKED.to_owned(), false))
+                });
+                let cause = (!ok).then(|| match fault {
+                    Some(_) => "lazarobox lost track of git after it ran".to_owned(),
+                    None => {
+                        let secs = host.exec.commit_timeout.as_secs();
+                        format!("a hook or the {secs} s limit")
+                    }
+                });
+                commit_end(sha, cause.as_deref(), proven, drift)
             }
             Judged::Unmoved => hinted(head_unmoved()),
             Judged::Unreadable => hinted(head_unreadable()),
@@ -1055,19 +1105,26 @@ async fn index_drift(opened: &Opened, before: &str) -> Option<String> {
 /// How the commit just made differs from the reviewed tree: the notice and
 /// whether a secret path is in it, or `None` when it is the reviewed tree.
 async fn drift_of(opened: &Opened, before: &str, amend: bool) -> Option<(String, bool)> {
-    let dir = &opened.repo.dir;
-    let after = text_of(opened, pure::head_tree_argv(dir), true).await;
-    let after = after.as_deref().map(str::trim);
+    let after = text_of(opened, pure::head_tree_argv(&opened.repo.dir), true).await;
+    let listing = differing(opened, before, after.as_deref().map(str::trim)).await?;
+    Some(listing.map_or((NOT_CHECKED.to_owned(), false), |l| {
+        pure::drift_notice_for(&l, amend, true)
+    }))
+}
+
+/// The paths that differ between the reviewed tree and `after` (`None`: not
+/// known), as a `-z` listing: `None` when they are the same tree, `Some(None)`
+/// when they cannot be compared.
+async fn differing(opened: &Opened, before: &str, after: Option<&str>) -> Option<Option<String>> {
     if after == Some(before) {
         return None;
     }
-    let listing = match after.and_then(|a| pure::tree_diff_argv(dir, before, a)) {
-        Some(argv) => text_of(opened, argv, true).await,
-        None => None,
-    };
-    Some(listing.map_or((NOT_CHECKED.to_owned(), false), |l| {
-        pure::drift_notice_for(&l, amend)
-    }))
+    Some(
+        match after.and_then(|a| pure::tree_diff_argv(&opened.repo.dir, before, a)) {
+            Some(argv) => text_of(opened, argv, true).await,
+            None => None,
+        },
+    )
 }
 
 /// The result of a write verb, with the watched places it changed.

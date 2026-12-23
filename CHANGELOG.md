@@ -12,7 +12,7 @@ baseline.
 
 ### Changed
 
-- **`git_commit` says when a commit may exist (#1067, third part).** HEAD is read before and after the commit. A commit that was made while git did not end well (a hook that hangs, the 120 s limit), a success that left HEAD where it was, and a HEAD that cannot be read afterwards are `unconfirmed:` results that say to look with `git_log` and `git_status` and not to commit again, instead of `git failed` or a plain success.
+- **`git_commit` says when a commit may exist (#1067, third part).** HEAD is read before and after the commit. A commit that was made while git did not end well (a hook that hangs, the 120 s limit), a success that left HEAD where it was, and a HEAD that cannot be read afterwards are `unconfirmed:` results that say to look with `git_log` and `git_status` and not to commit again, instead of `git failed` or a plain success. A HEAD that moved is told as your commit, and a reset is suggested, only when its parent and message are the approved ones.
 
 ## [1.65.0] - 2026-12-23
 

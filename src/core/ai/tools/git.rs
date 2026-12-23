@@ -254,6 +254,51 @@ pub fn pinned_head_argv(dir: &GitDir) -> Vec<String> {
     argv
 }
 
+/// The commit object `sha` as it is stored, from this git dir only. `None`
+/// for anything that is not a full object id.
+pub fn commit_object_argv(dir: &GitDir, sha: &str) -> Option<Vec<String>> {
+    let hex = matches!(sha.len(), 40 | 64) && sha.bytes().all(|b| b.is_ascii_hexdigit());
+    let mut argv = base(dir);
+    argv.push(format!("--git-dir={}", dir.git));
+    argv.extend(["cat-file", "commit", sha].map(str::to_owned));
+    hex.then_some(argv)
+}
+
+/// What a commit object says about which commit it is.
+pub struct CommitObject {
+    pub tree: String,
+    parent: Option<String>,
+    message: String,
+}
+
+impl CommitObject {
+    /// Whether this is the commit of `message` on top of `parent` (`None`: a
+    /// first commit). The message is compared as git cleans it.
+    pub fn is(&self, parent: Option<&str>, message: &str) -> bool {
+        self.parent.as_deref() == parent && cleaned(&self.message) == cleaned(message)
+    }
+}
+
+/// Parses what `cat-file commit` prints: header lines, a blank line, the
+/// message.
+pub fn parse_commit(raw: &str) -> Option<CommitObject> {
+    let (head, message) = raw.split_once("\n\n")?;
+    let field = |name: &str| head.lines().find_map(|line| line.strip_prefix(name));
+    Some(CommitObject {
+        tree: field("tree ")?.to_owned(),
+        parent: field("parent ").map(str::to_owned),
+        message: message.to_owned(),
+    })
+}
+
+/// What `--cleanup=whitespace` keeps of a message: no white space at the end
+/// of a line, no blank line at either end, one between paragraphs.
+fn cleaned(message: &str) -> String {
+    let mut lines: Vec<&str> = message.lines().map(str::trim_end).collect();
+    lines.dedup_by(|a, b| a.is_empty() && b.is_empty());
+    lines.join("\n").trim_matches('\n').to_owned()
+}
+
 /// The environment of a call, as pairs. `read` adds `GIT_OPTIONAL_LOCKS=0`.
 pub fn env(read: bool) -> Vec<(&'static str, &'static str)> {
     let mut pairs = vec![
@@ -693,12 +738,13 @@ pub fn tree_diff_argv(dir: &GitDir, before: &str, after: &str) -> Option<Vec<Str
 /// The commit is never undone: the way back is only suggested.
 #[cfg(test)]
 pub fn drift_notice(listing: &str) -> (String, bool) {
-    drift_notice_for(listing, false)
+    drift_notice_for(listing, false, true)
 }
 
 /// `drift_notice` for a commit or, with `amend`, for the re-author of HEAD,
-/// whose way back is the HEAD before it (`HEAD@{1}`), not its parent.
-pub fn drift_notice_for(listing: &str, amend: bool) -> (String, bool) {
+/// whose way back is the HEAD before it (`HEAD@{1}`), not its parent. Without
+/// `proven`, HEAD is not shown to be the approved commit.
+pub fn drift_notice_for(listing: &str, amend: bool, proven: bool) -> (String, bool) {
     let names: Vec<&str> = listing.split('\0').filter(|n| !n.is_empty()).collect();
     let secret = names.iter().any(|n| secret_path(n));
     let shown: Vec<String> = names
@@ -723,6 +769,17 @@ pub fn drift_notice_for(listing: &str, amend: bool) -> (String, bool) {
     if more > 0 {
         text.push_str(&format!(" and {more} more"));
     }
+    if !proven {
+        // No way back is offered: it could drop someone else's work.
+        if secret {
+            text.push_str("; a secret path is in it");
+        }
+        text.push_str(
+            ". lazarobox cannot tell whether HEAD is the commit you approved (its parent or message \
+             is not the approved one): run git_log and git_status before anything else.",
+        );
+        return (text, secret);
+    }
     text.push_str(". The commit WAS made and nothing was undone");
     if secret {
         text.push_str("; a secret path was committed");
@@ -740,6 +797,29 @@ pub fn drift_notice_for(listing: &str, amend: bool) -> (String, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The facts that show a commit is the approved one.
+    #[test]
+    fn a_commit_object_gives_its_tree_first_parent_and_message() {
+        let raw = "tree t1\nparent p1\nparent p2\nauthor A <a@b> 1 +0000\ngpgsig -----\n \n x\n\nfeat: two\n\nbody\n";
+        let commit = parse_commit(raw).unwrap();
+        assert_eq!(commit.tree, "t1");
+        assert!(commit.is(Some("p1"), "feat: two\n\nbody"));
+        // Git's `--cleanup=whitespace` is not a change of message.
+        assert!(commit.is(Some("p1"), "\n\nfeat: two  \n\n\n\nbody\t\n\n"));
+        for (parent, message) in [
+            (Some("p2"), "feat: two\n\nbody"),
+            (None, "feat: two\n\nbody"),
+            (Some("p1"), "feat: two"),
+            (Some("p1"), "  feat: two\n\nbody"),
+            (Some("p1"), "X-1: feat: two\n\nbody"),
+        ] {
+            assert!(!commit.is(parent, message), "{parent:?} {message:?}");
+        }
+        let root = parse_commit("tree t2\nauthor A <a@b> 1 +0000\n\nfirst\n").unwrap();
+        assert!(root.is(None, "first"));
+        assert!(parse_commit("junk").is_none());
+    }
 
     fn gd() -> GitDir {
         GitDir::new("/home/u/repo/.git", "/home/u/repo/.git").unwrap()
@@ -1379,7 +1459,7 @@ u UU N... 1 2 3 4 aaa bbb ccc conflict.rs\0\
         // A secret root that is a file is excluded itself, not only its
         // contents.
         assert!(specs.contains(&":(exclude,glob,icase)**/.clasprc.json".to_owned()));
-        let (amend, _) = drift_notice_for("ok.rs\0", true);
+        let (amend, _) = drift_notice_for("ok.rs\0", true, true);
         assert!(amend.contains("git reset --soft HEAD@{1}"), "{amend}");
         assert!(!amend.contains("HEAD~1"), "{amend}");
         let (notice, secret) = drift_notice("ok.rs\0.clasprc.json\0");
