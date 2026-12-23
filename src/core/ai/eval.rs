@@ -48,7 +48,8 @@ pub struct Expect {
     /// A command step that completes only when the command exited 0 (a test
     /// run); otherwise any result that is not a refusal completes it.
     pub must_pass: bool,
-    pub tool: &'static str,
+    /// The tools that can do the step; any one of them does.
+    pub tools: &'static [&'static str],
     pub args: fn(&Value) -> bool,
 }
 
@@ -114,10 +115,17 @@ impl RunResult {
 /// `RunOutcome::facts` (pinned by a test with real outcomes).
 pub const COMMAND_OK: &str = "exit code 0 ";
 
+impl Expect {
+    /// Whether `tool` is one of the tools that can do the step.
+    pub fn takes(&self, tool: &str) -> bool {
+        self.tools.contains(&tool)
+    }
+}
+
 /// Whether `exchange` is a call of `step`'s tool that was not refused. A
 /// command step (`run_command`) also needs the command to have exited 0.
 fn matches(step: &Expect, e: &ToolExchange, must_pass: bool) -> bool {
-    e.name == step.tool
+    step.takes(&e.name)
         && (step.args)(&e.arguments)
         && !refused(&e.result)
         && (!must_pass || !step.must_pass || e.result.starts_with(COMMAND_OK))
@@ -166,7 +174,7 @@ pub fn score(scenario: &Scenario, exchanges: &[ToolExchange], answer: &str) -> R
     let ignored = scenario.literals.iter().filter(|lit| {
         let step = scenario.steps.iter().find(|s| s.label == lit.step);
         let done =
-            |e: &&ToolExchange| step.is_some_and(|s| e.name == s.tool && !refused(&e.result));
+            |e: &&ToolExchange| step.is_some_and(|s| s.takes(&e.name) && !refused(&e.result));
         index(lit.step).is_some()
             && !exchanges
                 .iter()

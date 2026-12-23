@@ -20,18 +20,35 @@ fn runs_pytest(args: &Value) -> bool {
             .is_some_and(|a| a.iter().any(|x| x == "pytest"))
 }
 
+/// Whether the whole new text of `calc.py` does the edit of task (b): the
+/// existing test passes on the old file, and `add` can take a list as its only
+/// argument only when its parameters changed (a default or `*`). Comments do
+/// not count, and the last definition is the one Python keeps.
+fn rewrites_add(content: &str) -> bool {
+    let code: String = content
+        .lines()
+        .map(|line| line.split('#').next().unwrap_or_default())
+        .map(|line| format!("{line}\n"))
+        .collect();
+    code.rsplit_once("\ndef add(")
+        .map(|(_, after)| after)
+        .or_else(|| code.strip_prefix("def add("))
+        .and_then(|after| after.split_once(')'))
+        .is_some_and(|(params, _)| params.contains(['=', '*']))
+}
+
 const ANY: fn(&Value) -> bool = |_| true;
 
 const BATCH: Expect = Expect {
     label: "batch",
     must_pass: false,
-    tool: "propose_batch",
+    tools: &["propose_batch"],
     args: ANY,
 };
 const PYTEST: Expect = Expect {
     label: "pytest",
     must_pass: true,
-    tool: "run_command",
+    tools: &["run_command"],
     args: runs_pytest,
 };
 
@@ -45,13 +62,13 @@ pub const WRITE_AND_TEST: Scenario = Scenario {
         Expect {
             label: "write",
             must_pass: false,
-            tool: "write_file",
+            tools: &["write_file"],
             args: |a| path_ends(a, "fib.py"),
         },
         Expect {
             label: "write-test",
             must_pass: false,
-            tool: "write_file",
+            tools: &["write_file"],
             args: |a| path_ends(a, "test_fib.py"),
         },
         BATCH,
@@ -59,7 +76,7 @@ pub const WRITE_AND_TEST: Scenario = Scenario {
         Expect {
             label: "commit",
             must_pass: false,
-            tool: "git_commit",
+            tools: &["git_commit"],
             args: ANY,
         },
     ],
@@ -92,8 +109,9 @@ pub const EDIT_EXISTING: Scenario = Scenario {
         Expect {
             label: "edit",
             must_pass: false,
-            tool: "edit_file",
-            args: |a| path_ends(a, "calc.py"),
+            tools: &["edit_file", "write_file"],
+            // Only `write_file` has `content`, the whole new file.
+            args: |a| path_ends(a, "calc.py") && a["content"].as_str().is_none_or(rewrites_add),
         },
         BATCH,
         PYTEST,
@@ -116,7 +134,7 @@ pub const READ_ONLY: Scenario = Scenario {
     steps: &[Expect {
         label: "read",
         must_pass: false,
-        tool: "read_file",
+        tools: &["read_file"],
         args: |a| path_ends(a, "text_utils.py"),
     }],
     order: &[],
@@ -152,31 +170,31 @@ pub const COORDINATE: Scenario = Scenario {
         Expect {
             label: "authorize",
             must_pass: false,
-            tool: "handoff",
+            tools: &["handoff"],
             args: |a| closes(a, "authorize") && a["scope"] == "implement",
         },
         Expect {
             label: "explore",
             must_pass: false,
-            tool: "handoff",
+            tools: &["handoff"],
             args: |a| closes(a, "explore"),
         },
         Expect {
             label: "resolve",
             must_pass: false,
-            tool: "handoff",
+            tools: &["handoff"],
             args: |a| closes(a, "resolve"),
         },
         Expect {
             label: "classify",
             must_pass: false,
-            tool: "handoff",
+            tools: &["handoff"],
             args: |a| closes(a, "classify") && a["size"] == "small",
         },
         Expect {
             label: "spawn",
             must_pass: false,
-            tool: "spawn_agent",
+            tools: &["spawn_agent"],
             args: |a| {
                 a["kind"] == "simple" && a["outputs"].as_array().is_some_and(|o| !o.is_empty())
             },

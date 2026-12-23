@@ -8,14 +8,14 @@ use std::ffi::OsStr;
 use std::path::Path;
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{
     eval_harness::{
-        EXIT_NONZERO, Fixture, Folder, Mode, Rig, helper_age_warning, helper_path, leaks, proxy,
-        pytest_probe, resolve_on_path, sandbox_probe, throwaway_root,
+        EXIT_NONZERO, Fixture, Folder, Mode, Rig, app_servers, helper_age_warning, helper_path,
+        leaks, proxy, pytest_probe, resolve_on_path, sandbox_probe, throwaway_root,
     },
-    ollama_tests::fake,
+    ollama_tests::{fake, lines, status},
 };
 use crate::{
     core::ai::{
@@ -267,6 +267,43 @@ fn the_scan_names_the_kind_of_leak_and_never_the_value() {
         "word ".repeat(4000)
     );
     assert_eq!(leaks(&big, "/home/someone", "someone"), ["size"]);
+}
+
+/// What `POST /api/show` answers for a model with a window of `length`.
+fn show(length: usize) -> super::ollama_tests::Step {
+    lines(&[json!({"model_info": {
+        "general.architecture": "llama", "llama.context_length": length}})])
+}
+
+// A live run must ask for the context the app asks for: without `num_ctx`
+// Ollama loads the model with its own default, and the scores are not the app's.
+#[tokio::test]
+async fn a_live_style_run_asks_for_the_context_the_app_asks_for() {
+    for (window, asked) in [(131_072, 16_384), (8_192, 8_192)] {
+        let fixture = Fixture::parse(GOOD).unwrap();
+        let scenario = fixture.scenario();
+        let mut steps = vec![show(window)];
+        steps.extend(fixture.steps());
+        let server = fake(steps).await;
+        let app = app_servers(server.port, "m:7b").await.unwrap();
+        let folder = Folder::new(&throwaway_root(), scenario);
+        let mut rig = Rig::new(scenario, &folder, None, Mode::Replay);
+        assert_eq!(rig.use_model(&app, "m:7b"), Some(asked));
+        rig.drive(server.port, &Timeouts::SERVER).await;
+        assert_eq!(server.paths()[0], "/api/show");
+        let chats = &server.bodies()[1..];
+        assert!(!chats.is_empty());
+        for body in chats {
+            assert_eq!(body["options"]["num_ctx"], asked);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_model_ollama_cannot_show_stops_the_live_run() {
+    let server = fake(vec![status(404, "{}")]).await;
+    let why = app_servers(server.port, "gone:7b").await.err().unwrap();
+    assert!(why.contains("gone:7b"), "{why}");
 }
 
 #[test]

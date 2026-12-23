@@ -19,6 +19,7 @@ use tokio::{
 
 use super::{
     PaneId, TURN_CHANNEL,
+    live::LiveServers,
     ollama::{self, Profile},
     ollama_tests::{Step, end_line, lines},
 };
@@ -44,8 +45,10 @@ use crate::{
             registry::{Family, FamilySet},
             stage::StageKey,
         },
+        window::ollama_context_length,
     },
     runtime::{
+        ai_detect::http_post_show,
         loopback::Timeouts,
         mcp::{Dispatch, Outcome},
         tools::{Approver, Limits, ToolHost, TurnScope, apply::ApplyResult, host::NOT_APPROVED},
@@ -178,7 +181,7 @@ impl Judge {
     /// Whether the scenario has a step with `tool`; a tool it has not is
     /// recorded as unexpected.
     fn allows(&self, tool: &str) -> bool {
-        let known = self.scenario.steps.iter().any(|step| step.tool == tool);
+        let known = self.scenario.steps.iter().any(|step| step.takes(tool));
         if !known {
             self.seen.lock().unwrap().unexpected = true;
         }
@@ -437,6 +440,19 @@ pub(super) fn live_helper() -> PathBuf {
     helper
 }
 
+/// The server state the app has once detection read `model` from the Ollama
+/// on `port`, under the default config: the app's own `/api/show` call and
+/// parse, so [`Rig::use_model`] stamps what a chat turn would carry.
+pub(super) async fn app_servers(port: u16, model: &str) -> Result<LiveServers, String> {
+    let Some((200, body)) = http_post_show(port, model).await else {
+        return Err(format!("Ollama cannot show the model {model}"));
+    };
+    let live = LiveServers::default();
+    let window = ollama_context_length(&body).map(|window| (model.to_owned(), window));
+    live.set_ollama_windows(window.into_iter().collect());
+    Ok(live)
+}
+
 /// Everything one run needs: the request, the dispatch and the judge.
 pub(super) struct Rig {
     pub(super) request: ChatRequest,
@@ -494,6 +510,13 @@ impl Rig {
             tx,
             rx,
         }
+    }
+
+    /// Puts `model` on the request with the context the app would ask for.
+    pub(super) fn use_model(&mut self, app: &LiveServers, model: &str) -> Option<usize> {
+        self.request.model = Some(model.to_owned());
+        app.stamp(&mut self.request);
+        self.request.ollama.num_ctx
     }
 
     pub(super) fn dispatch(&self) -> Arc<dyn Dispatch> {

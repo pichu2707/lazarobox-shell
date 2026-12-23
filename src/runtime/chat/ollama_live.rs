@@ -55,9 +55,12 @@ use tokio::{
     time::timeout,
 };
 
-use super::eval_harness::{
-    Folder, Mode, Rig, dump, helper_age_warning, live_helper, live_sandbox_check, proxy,
-    throwaway_root, write_dump,
+use super::{
+    eval_harness::{
+        Folder, Mode, Rig, app_servers, dump, helper_age_warning, live_helper, live_sandbox_check,
+        proxy, throwaway_root, write_dump,
+    },
+    live::LiveServers,
 };
 use crate::{
     core::ai::eval::{
@@ -69,6 +72,7 @@ use crate::{
 };
 
 const OLLAMA: &str = "127.0.0.1:11434";
+const OLLAMA_PORT: u16 = 11434;
 /// One second over the 10 minutes a passing run may take (C8).
 const TURN_CAP: Duration = Duration::from_secs(601);
 
@@ -126,16 +130,18 @@ async fn precheck(models: &[String]) -> String {
 }
 
 /// One run of `scenario` on `model`: a fresh throwaway repo, one turn, scored.
+/// Also returns the `num_ctx` the run asked for.
 async fn one(
     scenario: &'static Scenario,
     model: &str,
+    app: &LiveServers,
     port: u16,
     bodies: &Mutex<Vec<Value>>,
-) -> Run {
+) -> (Run, Option<usize>) {
     let folder = Folder::new(&throwaway_root(), scenario);
     folder.init_git();
     let mut rig = Rig::new(scenario, &folder, None, Mode::Live);
-    rig.request.model = Some(model.to_owned());
+    let context = rig.use_model(app, model);
     let judge = rig.judge.clone();
     bodies.lock().unwrap().clear();
     let cap = Timeouts {
@@ -166,7 +172,7 @@ async fn one(
             eprintln!("could not write the dump in {dir}: {why}");
         }
     }
-    judge.run(&last, &answer, time)
+    (judge.run(&last, &answer, time), context)
 }
 
 fn gpu() -> Option<(String, String)> {
@@ -222,11 +228,17 @@ async fn the_chosen_models_run_the_tasks() {
     let version = precheck(&models).await;
     let (port, bodies) = proxy(OLLAMA).await;
     let mut rows = Vec::new();
+    let mut contexts = Vec::new();
     for model in &models {
+        let app = app_servers(OLLAMA_PORT, model)
+            .await
+            .unwrap_or_else(|why| panic!("{why}"));
+        let mut context = None;
         for scenario in &tasks {
             let mut list = Vec::new();
             for n in 1..=runs {
-                let run = one(scenario, model, port, &bodies).await;
+                let (run, asked) = one(scenario, model, &app, port, &bodies).await;
+                context = asked;
                 eprintln!(
                     "{model} {} run {n}/{runs}: {} in {:.0?}",
                     scenario.id,
@@ -237,6 +249,7 @@ async fn the_chosen_models_run_the_tasks() {
             }
             rows.push(Row::new(model, scenario, list));
         }
+        contexts.push((model.clone(), context));
     }
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -251,6 +264,7 @@ async fn the_chosen_models_run_the_tasks() {
         ),
         sha: sha(),
         runs,
+        context: contexts,
     };
     let table = render(&header, &rows);
     println!("{table}");

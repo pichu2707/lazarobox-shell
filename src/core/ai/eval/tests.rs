@@ -185,7 +185,7 @@ fn asking_back_in_an_ambiguous_request_passes() {
     const STEP: Expect = Expect {
         label: "write",
         must_pass: false,
-        tool: "write_file",
+        tools: &["write_file"],
         args: |_| true,
     };
     let ambiguous = Scenario {
@@ -268,7 +268,12 @@ fn the_scenarios_are_engine_neutral() {
     for scenario in scenarios::ALL {
         let mut texts = vec![scenario.id, scenario.request];
         texts.extend(scenario.seed.iter().flat_map(|(path, text)| [*path, *text]));
-        texts.extend(scenario.steps.iter().flat_map(|s| [s.label, s.tool]));
+        texts.extend(
+            scenario
+                .steps
+                .iter()
+                .flat_map(|s| s.tools.iter().copied().chain([s.label])),
+        );
         texts.extend(scenario.literals.iter().flat_map(|l| [l.step, l.text]));
         for text in texts {
             let lower = text.to_lowercase();
@@ -281,7 +286,9 @@ fn the_scenarios_are_engine_neutral() {
 
 #[test]
 fn task_a_expects_its_five_steps_in_order() {
-    let tools: Vec<_> = WRITE_AND_TEST.steps.iter().map(|s| s.tool).collect();
+    let tools: Vec<_> = (WRITE_AND_TEST.steps.iter())
+        .flat_map(|s| s.tools.iter().copied())
+        .collect();
     assert_eq!(
         tools,
         [
@@ -343,6 +350,57 @@ fn task_b_is_a_good_run_when_it_edits_proposes_and_tests() {
     assert!(result.passed(), "{result:?}");
     let no_edit = score(&EDIT_EXISTING, &[batch(), pytest()], "Done.");
     assert_eq!(no_edit.missing, ["edit"]);
+}
+
+fn rewrite(path: &str, content: &str) -> ToolExchange {
+    ex(
+        "write_file",
+        json!({"path": path, "content": content}),
+        "staged",
+    )
+}
+
+fn edit_run(edit: ToolExchange) -> RunResult {
+    score(&EDIT_EXISTING, &[edit, batch(), pytest()], "Done.")
+}
+
+#[test]
+fn task_b_accepts_a_rewrite_of_the_file_that_does_the_edit() {
+    for content in [
+        "def add(a, b=None):\n    return sum(a) if b is None else a + b\n",
+        "def add(*args):\n    return sum(args[0]) if len(args) == 1 else sum(args)\n",
+        "def add(\n    a: int | list[int],\n    b: int | None = None,\n) -> int:\n    return sum(a) if b is None else a + b\n",
+    ] {
+        let result = edit_run(rewrite("calc.py", content));
+        assert!(result.passed(), "{content}: {result:?}");
+    }
+}
+
+// The existing test passes on an unchanged calc.py, so a rewrite counts only
+// when `add` can now be called with one argument.
+#[test]
+fn a_rewrite_that_does_not_do_the_edit_does_not_complete_task_b() {
+    for content in [
+        "def add(a, b):\n    return a + b\n",
+        "def add(a, b):\n\n    return a + b",
+        "# def add(a, b=None): accepts a list\ndef add(a, b):\n    return a + b\n",
+        "def add(a, b):\n    \"\"\"Also accepts a list.\"\"\"\n    return a + b\n",
+        "def add(a: int, b: int) -> int:\n    return a + b\n",
+        "def add(a, b=None):\n    return a\n\n\ndef add(a, b):\n    return a + b\n",
+        "",
+    ] {
+        let result = edit_run(rewrite("calc.py", content));
+        assert_eq!(result.missing, ["edit"], "{content:?}");
+    }
+    let good = "def add(a, b=None):\n    return a\n";
+    let other = edit_run(rewrite("other.py", good));
+    assert_eq!(other.missing, ["edit"]);
+    let failed = ex(
+        "write_file",
+        json!({"path": "calc.py", "content": good}),
+        "denied: not approved",
+    );
+    assert_eq!(edit_run(failed).missing, ["edit"]);
 }
 
 fn handoff(step: &str, extra: Value) -> ToolExchange {
@@ -485,7 +543,7 @@ fn a_command_step_without_must_pass_completes_on_any_exit() {
     const STEP: Expect = Expect {
         label: "lint",
         must_pass: false,
-        tool: "run_command",
+        tools: &["run_command"],
         args: |_| true,
     };
     let scenario = Scenario {

@@ -73,6 +73,7 @@ fn header() -> Header {
         hardware: "gpu-name, 16 GiB".to_owned(),
         sha: "abc1234".to_owned(),
         runs: 5,
+        context: vec![("qwen3:14b".to_owned(), Some(16_384))],
     }
 }
 
@@ -176,7 +177,7 @@ fn hardware_falls_back_from_env_to_gpu_to_cpu() {
 fn the_table_has_a_header_and_one_row_per_model_and_task() {
     let table = render(&header(), &[row("qwen3:14b", 4, 5)]);
     for line in [
-        "lazarobox local-model eval, format 1",
+        "lazarobox local-model eval, format 2",
         "date: 2026-11-15",
         "ollama: 0.30.10",
         "hardware: gpu-name, 16 GiB",
@@ -304,6 +305,31 @@ fn a_combination_missing_from_the_after_table_is_reported() {
     );
     let informative = [row("tiny:1b", 5, 5), row("qwen2.5:7b", 1, 5)];
     assert_eq!(accept(&informative, &after), Verdict::Accepted);
+}
+
+// Tables taken with another context are not comparable, so the header says
+// which one each model was asked for.
+#[test]
+fn the_header_says_the_context_of_the_runs() {
+    let line = |context: &[(&str, Option<usize>)]| {
+        let mut h = header();
+        h.context = context.iter().map(|(m, c)| ((*m).to_owned(), *c)).collect();
+        let table = render(&h, &[row("m", 5, 5)]);
+        let found: Vec<_> = (table.lines())
+            .filter(|l| l.starts_with("context: "))
+            .map(str::to_owned)
+            .collect();
+        found.join("|")
+    };
+    assert_eq!(
+        line(&[("a", Some(16_384)), ("b", Some(16_384))]),
+        "context: num_ctx 16384"
+    );
+    assert_eq!(
+        line(&[("a", Some(16_384)), ("b", Some(8_192))]),
+        "context: num_ctx a 16384, b 8192"
+    );
+    assert_eq!(line(&[("a", None)]), "context: num_ctx not sent");
 }
 
 // Verify S3: the header never carries a path, a control or a non-ASCII char.
