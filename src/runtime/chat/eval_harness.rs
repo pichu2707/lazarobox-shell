@@ -35,7 +35,9 @@ use crate::{
             prompts,
         },
         config::{Profile as Persona, Task},
-        eval::{Category, Scenario, refused, scenarios, scenarios::ALL, score, table::Run},
+        eval::{
+            COMMAND_OK, Category, Scenario, refused, scenarios, scenarios::ALL, score, table::Run,
+        },
         orchestra::Toolset,
         tools::{
             Call, Locality, ToolError,
@@ -153,11 +155,28 @@ pub(super) fn mark_failed(exchanges: &mut [ToolExchange], calls: &[Done]) {
     }
 }
 
+/// Writes the `path` arguments under `root` as relative to it, so the scorer
+/// reads an absolute path and a relative one of the project alike.
+fn relative_to(exchanges: &mut [ToolExchange], root: &Path) {
+    for exchange in exchanges {
+        let inside = (exchange.arguments["path"].as_str())
+            .and_then(|p| Path::new(p).strip_prefix(root).ok())
+            .map(|p| p.to_string_lossy().into_owned());
+        if let Some(path) = inside {
+            exchange.arguments["path"] = path.into();
+        }
+    }
+}
+
 /// What the harness saw while a run went on.
 #[derive(Default)]
 struct Seen {
     unexpected: bool,
     calls: Vec<Done>,
+    /// What the checks of the finished project found.
+    outcomes: Vec<(&'static str, bool)>,
+    /// The project's folder, to read the absolute paths under it.
+    root: Option<PathBuf>,
 }
 
 /// Answers the approvals of a run by its scenario, and keeps what the
@@ -202,12 +221,21 @@ impl Judge {
         self.seen.lock().unwrap().calls[slot].error = error;
     }
 
+    /// Records what a check of the finished project found.
+    pub(super) fn state(&self, name: &'static str, met: bool) {
+        self.seen.lock().unwrap().outcomes.push((name, met));
+    }
+
     /// Scores the run from the last request body and its final answer.
     pub(super) fn run(&self, body: &Value, answer: &str, time: Duration) -> Run {
         let seen = self.seen.lock().unwrap();
         let mut exchanges = exchanges_from_body(body);
         mark_failed(&mut exchanges, &seen.calls);
-        let mut run = Run::new(score(self.scenario, &exchanges, answer), time);
+        if let Some(root) = &seen.root {
+            relative_to(&mut exchanges, root);
+        }
+        let result = score(self.scenario, &exchanges, answer).with_outcomes(&seen.outcomes);
+        let mut run = Run::new(result, time);
         run.unexpected = seen.unexpected;
         run
     }
@@ -453,6 +481,91 @@ pub(super) async fn app_servers(port: u16, model: &str) -> Result<LiveServers, S
     Ok(live)
 }
 
+/// The host of a run of `mode`, with `home` as the user's.
+fn host(home: &Path, mode: &Mode) -> Arc<ToolHost> {
+    let home = home.into();
+    match mode {
+        Mode::Replay => ToolHost::new(Some(home), None, None, Limits::default()),
+        #[cfg(target_os = "linux")]
+        Mode::Live => ToolHost::with_helper(home, live_helper(), false),
+        Mode::StandIn(helper) => ToolHost::with_helper(home, helper.clone(), true),
+    }
+}
+
+/// Approves the commands of a check: the harness wrote what they run.
+struct Approve;
+
+impl Approver for Approve {
+    fn ask(&self, _: CallId, _: &ApprovalAsk) -> BoxFuture<'static, Answer> {
+        async { Decision::Sent.into() }.boxed()
+    }
+}
+
+const CHECK_FILE: &str = "test_eval_check.py";
+
+/// Copies the python files the finished project's code can import into an
+/// empty folder, with the check beside them. No `conftest.py`, `pytest.py`,
+/// test or pytest config of the model comes along to change the verdict, and a
+/// link is not followed out of the project.
+fn check_folder(repo: &Path, at: &Path, script: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(at)?;
+    for entry in std::fs::read_dir(repo)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let wanted = name.ends_with(".py")
+            && !name.starts_with("test_")
+            && !["conftest.py", "pytest.py"].contains(&name.as_str());
+        if wanted && entry.file_type()?.is_file() {
+            std::fs::copy(entry.path(), at.join(&name))?;
+        }
+    }
+    std::fs::write(at.join(CHECK_FILE), script)
+}
+
+/// Runs the check of `scenario` on the finished project in `folder` and says
+/// whether it held. The model's code only runs through `run_command`, in the
+/// same sandbox and under the same time limit as the commands of a run.
+/// `Err` when pytest cannot run at all: that is no verdict on the model.
+pub(super) async fn check_outcomes(
+    scenario: &'static Scenario,
+    folder: &Folder,
+    mode: &Mode,
+) -> Result<Vec<(&'static str, bool)>, String> {
+    let Some(check) = scenario.check else {
+        return Ok(Vec::new());
+    };
+    // Its own root beside the project, so no config above it applies.
+    let at = folder.home.join("check");
+    check_folder(&folder.repo, &at, check.script).map_err(|e| e.to_string())?;
+    let (tx, _rx) = mpsc::channel(TURN_CHANNEL);
+    let mut scope = TurnScope::new(tx, Locality::Local, at);
+    scope.approver = Arc::new(Approve);
+    scope.families = families(scenario);
+    scope.stage_key = Some(StageKey::Pane(PaneId::for_test(1)));
+    let dispatch = host(&folder.home, mode).dispatch(scope);
+    let forms: [(&str, &[&str]); 2] = [("pytest", &[]), ("python3", &["-m", "pytest"])];
+    let mut why = String::new();
+    for (program, lead) in forms {
+        let version: Vec<&str> = lead.iter().copied().chain(["--version"]).collect();
+        if let Err(cause) = sandbox_probe(&*dispatch, program, &version).await {
+            why = cause;
+            continue;
+        }
+        let args: Vec<&str> = lead.iter().copied().chain(["-q", CHECK_FILE]).collect();
+        let call = Call::RunCommand {
+            args: json!({"program": program, "args": args}),
+        };
+        let out = dispatch.call(call).await;
+        if out.is_error {
+            return Err(format!("the check could not run: {}", out.text));
+        }
+        // The count too: code that ends the process early exits 0.
+        let met = out.text.starts_with(COMMAND_OK) && out.text.contains("1 passed");
+        return Ok(vec![(check.name, met)]);
+    }
+    Err(why)
+}
+
 /// Everything one run needs: the request, the dispatch and the judge.
 pub(super) struct Rig {
     pub(super) request: ChatRequest,
@@ -469,15 +582,10 @@ impl Rig {
         fail: Option<&'static str>,
         mode: Mode,
     ) -> Self {
-        let home = folder.home.clone().into();
-        let host = match &mode {
-            Mode::Replay => ToolHost::new(Some(home), None, None, Limits::default()),
-            #[cfg(target_os = "linux")]
-            Mode::Live => ToolHost::with_helper(home, live_helper(), false),
-            Mode::StandIn(helper) => ToolHost::with_helper(home, helper.clone(), true),
-        };
+        let host = host(&folder.home, &mode);
         let (tx, rx) = mpsc::channel(TURN_CHANNEL);
         let judge = Judge::new(scenario);
+        judge.seen.lock().unwrap().root = Some(folder.repo.clone());
         let mut scope = TurnScope::new(tx.clone(), Locality::Local, folder.repo.clone());
         scope.approver = judge.clone();
         scope.families = families(scenario);
@@ -586,6 +694,8 @@ impl Rig {
 /// A scripted transcript: what the fake server answers, round by round.
 pub(super) struct Fixture {
     scenario: String,
+    /// What the check of the finished project found, by name.
+    outcomes: Map<String, Value>,
     replies: Vec<Reply>,
 }
 
@@ -611,11 +721,11 @@ fn text_of(map: &Map<String, Value>, key: &str) -> Result<String, String> {
 }
 
 impl Fixture {
-    /// Reads `{ scenario, replies: [{ text, calls: [{ name, arguments }] }] }`;
-    /// any other field is an error.
+    /// Reads `{ scenario, outcomes?, replies: [{ text, calls: [{ name,
+    /// arguments }] }] }`; any other field is an error.
     pub(super) fn parse(text: &str) -> Result<Self, String> {
         let root: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
-        let root = object(&root, &["scenario", "replies"])?;
+        let root = object(&root, &["scenario", "replies", "outcomes"])?;
         let mut replies = Vec::new();
         for item in root
             .get("replies")
@@ -642,7 +752,15 @@ impl Fixture {
                 calls,
             });
         }
+        let outcomes = match root.get("outcomes") {
+            None => Map::new(),
+            Some(found) => (found.as_object())
+                .filter(|map| map.values().all(Value::is_boolean))
+                .ok_or("outcomes must map a name to a boolean")?
+                .clone(),
+        };
         Ok(Self {
+            outcomes,
             scenario: text_of(root, "scenario")?,
             replies,
         })
@@ -652,6 +770,15 @@ impl Fixture {
         ALL.into_iter()
             .find(|s| s.id == self.scenario)
             .expect("a known scenario")
+    }
+
+    /// What the transcript states the check of the finished project found.
+    pub(super) fn outcomes(&self) -> Vec<(&'static str, bool)> {
+        let check = self.scenario().check;
+        check
+            .iter()
+            .filter_map(|c| Some((c.name, self.outcomes.get(c.name)?.as_bool()?)))
+            .collect()
     }
 
     pub(super) fn steps(&self) -> Vec<Step> {
@@ -730,7 +857,13 @@ pub(super) fn leaks(text: &str, home: &str, user: &str) -> Vec<&'static str> {
 /// A run in the fixture format, raw material for a hand-curated fixture: the
 /// assistant side of the last request body plus the final answer, with every
 /// `roots` path replaced by `.`.
-pub(super) fn dump(scenario: &Scenario, body: &Value, answer: &str, roots: &[&Path]) -> String {
+pub(super) fn dump(
+    scenario: &Scenario,
+    body: &Value,
+    answer: &str,
+    outcomes: &[(&str, bool)],
+    roots: &[&Path],
+) -> String {
     let messages = body["messages"].as_array().map_or(&[][..], Vec::as_slice);
     let mut replies: Vec<Value> = (messages.iter())
         .filter(|m| m["role"] == "assistant")
@@ -743,9 +876,14 @@ pub(super) fn dump(scenario: &Scenario, body: &Value, answer: &str, roots: &[&Pa
         })
         .collect();
     replies.push(json!({"text": answer, "calls": []}));
-    let mut text =
-        serde_json::to_string_pretty(&json!({"scenario": scenario.id, "replies": replies}))
-            .unwrap_or_default();
+    let mut root = json!({"scenario": scenario.id, "replies": replies});
+    if !outcomes.is_empty() {
+        let found = outcomes
+            .iter()
+            .map(|(n, met)| ((*n).to_owned(), json!(met)));
+        root["outcomes"] = Value::Object(found.collect());
+    }
+    let mut text = serde_json::to_string_pretty(&root).unwrap_or_default();
     for root in roots {
         text = text.replace(&*root.to_string_lossy(), ".");
     }
@@ -1160,7 +1298,13 @@ fn a_dump_is_a_fixture_with_the_repo_root_replaced() {
         {"role": "assistant", "content": "", "tool_calls": [
             {"function": {"name": "read_file", "arguments": {"path": "/home/u/target/olive/r1/home/repo/a.py"}}}]},
         {"role": "tool", "content": "x", "tool_name": "read_file"}]});
-    let text = dump(&scenarios::READ_ONLY, &body, "It does x.", &[&repo, home]);
+    let text = dump(
+        &scenarios::READ_ONLY,
+        &body,
+        "It does x.",
+        &[],
+        &[&repo, home],
+    );
     assert!(!text.contains("/home/u"), "{text}");
     let fixture = Fixture::parse(&text).unwrap();
     assert_eq!(fixture.scenario().id, "read-only");

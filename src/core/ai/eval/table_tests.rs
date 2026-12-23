@@ -6,7 +6,7 @@ use serde_json::json;
 
 use super::{
     Category,
-    scenarios::{READ_ONLY, WRITE_AND_TEST},
+    scenarios::{EDIT_EXISTING, READ_ONLY, WRITE_AND_TEST},
     score,
     table::{
         Header, Row, Run, Verdict, accept, accept_fix, date, hardware, median, passes, render,
@@ -305,6 +305,21 @@ fn a_combination_missing_from_the_after_table_is_reported() {
     );
     let informative = [row("tiny:1b", 5, 5), row("qwen2.5:7b", 1, 5)];
     assert_eq!(accept(&informative, &after), Verdict::Accepted);
+}
+
+#[test]
+fn a_check_that_did_not_hold_has_its_own_label() {
+    let list = [
+        ex("edit_file", json!({"path": "calc.py"})),
+        ex("propose_batch", json!({})),
+        ex("run_command", json!({"program": "pytest"})),
+    ];
+    let result = score(&EDIT_EXISTING, &list, "Done.").with_outcomes(&[("add-sums-list", false)]);
+    let row = Row::new("m", &EDIT_EXISTING, vec![Run::new(result, Duration::ZERO)]);
+    let table = render(&header(), &[row]);
+    assert!(table.contains("0/1  outcome:add-sums-list x1"), "{table}");
+    assert!(table.contains("run 1: outcome:add-sums-list"), "{table}");
+    assert!(!table.contains("missing:"), "{table}");
 }
 
 // Tables taken with another context are not comparable, so the header says

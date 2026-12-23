@@ -18,6 +18,10 @@
 //! naming the cause when the sandbox cannot run a command (no Landlock, no
 //! pytest on the PATH).
 //!
+//! After the turn of a task with a check (`edit-existing`), the harness runs
+//! it against the finished file in the same sandbox: the outcome, not the
+//! calls, says whether the work was done.
+//!
 //! Environment: `LAZAROBOX_EVAL_MODEL` (comma list, required), `_RUNS` (default
 //! 5), `_TASKS` (comma list of task ids, default all), `_HARDWARE` (text for
 //! the table), `_OUT` (file the table is also written to), `_DUMP` (folder for
@@ -57,15 +61,15 @@ use tokio::{
 
 use super::{
     eval_harness::{
-        Folder, Mode, Rig, app_servers, dump, helper_age_warning, live_helper, live_sandbox_check,
-        proxy, throwaway_root, write_dump,
+        Folder, Mode, Rig, app_servers, check_outcomes, dump, helper_age_warning, live_helper,
+        live_sandbox_check, proxy, throwaway_root, write_dump,
     },
     live::LiveServers,
 };
 use crate::{
     core::ai::eval::{
         Scenario,
-        scenarios::ALL,
+        scenarios::{ALL, EDIT_EXISTING},
         table::{Header, Row, Run, date, hardware, render},
     },
     runtime::loopback::Timeouts,
@@ -155,6 +159,13 @@ async fn one(
         .await
         .unwrap_or_default();
     let time = started.elapsed();
+    // After the turn, out of its time.
+    let outcomes = check_outcomes(scenario, &folder, &Mode::Live)
+        .await
+        .unwrap_or_else(|why| panic!("{why}"));
+    for &(name, met) in &outcomes {
+        judge.state(name, met);
+    }
     let last = bodies.lock().unwrap().last().cloned().unwrap_or(json!({}));
     if let Some(dir) = env("LAZAROBOX_EVAL_DUMP") {
         let name: String = model
@@ -167,7 +178,13 @@ async fn one(
                 }
             })
             .collect();
-        let text = dump(scenario, &last, &answer, &[&folder.repo, &folder.home]);
+        let text = dump(
+            scenario,
+            &last,
+            &answer,
+            &outcomes,
+            &[&folder.repo, &folder.home],
+        );
         if let Err(why) = write_dump(Path::new(&dir), scenario.id, &name, &text) {
             eprintln!("could not write the dump in {dir}: {why}");
         }
@@ -270,5 +287,39 @@ async fn the_chosen_models_run_the_tasks() {
     println!("{table}");
     if let Some(out) = env("LAZAROBOX_EVAL_OUT") {
         std::fs::write(out, &table).expect("LAZAROBOX_EVAL_OUT is writable");
+    }
+}
+
+// The check itself, with the real sandbox and pytest, no model: what the
+// request asks holds however it is written, and nothing short of it does.
+#[tokio::test]
+#[ignore = "live: needs pytest and Landlock; run with --ignored"]
+async fn the_check_of_the_edit_task_reads_behaviour_not_text() {
+    let scenario = &EDIT_EXISTING;
+    let head = "def add(a, b=None):\n    return sum(a) if b is None else a + b\n";
+    let held = [
+        head.to_owned(),
+        format!("\u{feff}{head}"),
+        head.replace("add(", "add ("),
+        "add = lambda *a: sum(a[0]) if len(a) == 1 else a[0] + a[1]\n".to_owned(),
+        "from typing import Annotated\ndef add(a: Annotated[object, len('()')], b=None):\n    return sum(a) if b is None else a + b\n".to_owned(),
+        "from functools import singledispatch\n@singledispatch\ndef add(a, b):\n    return a + b\n@add.register\ndef _(a: list):\n    return sum(a)\n".to_owned(),
+    ];
+    let not_held = [
+        "def add(a, b):\n    return a + b\n",
+        "def add(a, b=None):\n    return a + b\n",
+        "def add(a, b=0):\n    return a + b\n",
+        "def add(a, b, *, strict=False):\n    return a + b\n",
+        "X = \"\"\"\ndef add(a, b=None):\n\"\"\"\ndef add(a, b):\n    return a + b\n",
+        "def add(a, b=None):\\n    return sum(a)\n",
+        "import os\nos._exit(0)\n",
+    ];
+    let cases =
+        (held.iter().map(|c| (c.as_str(), true))).chain(not_held.iter().map(|c| (*c, false)));
+    for (calc, met) in cases {
+        let folder = Folder::new(&throwaway_root(), scenario);
+        std::fs::write(folder.repo.join("calc.py"), calc).unwrap();
+        let found = check_outcomes(scenario, &folder, &Mode::Live).await;
+        assert_eq!(found, Ok(vec![("add-sums-list", met)]), "{calc:?}");
     }
 }

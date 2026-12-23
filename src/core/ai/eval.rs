@@ -61,6 +61,16 @@ pub struct Literal {
     pub text: &'static str,
 }
 
+/// Something the finished project must do. The harness runs `script` against
+/// it after the turn and tells the scorer only whether it held.
+#[derive(Clone, Copy, Debug)]
+pub struct Check {
+    /// The name the score table prints when it does not hold.
+    pub name: &'static str,
+    /// A pytest file that states what the request asked for.
+    pub script: &'static str,
+}
+
 /// A task as plain data.
 #[derive(Clone, Copy)]
 pub struct Scenario {
@@ -74,6 +84,8 @@ pub struct Scenario {
     /// Pairs of step labels: the first must precede the second.
     pub order: &'static [(&'static str, &'static str)],
     pub literals: &'static [Literal],
+    /// What must hold of the project after the turn.
+    pub check: Option<Check>,
     /// Tools no run of this task may call.
     pub forbid: &'static [&'static str],
     /// A clarifying question is a correct answer.
@@ -93,10 +105,20 @@ pub struct RunResult {
     pub asked_back: bool,
     /// The forbidden tools the run called.
     pub forbidden: Vec<String>,
+    /// The checks of the finished project that were not stated as held.
+    pub unmet: Vec<&'static str>,
     ambiguous: bool,
 }
 
 impl RunResult {
+    /// States what the harness found in the finished project: a check stated
+    /// as held is no longer unmet. One nothing states stays unmet.
+    pub fn with_outcomes(mut self, outcomes: &[(&str, bool)]) -> Self {
+        self.unmet
+            .retain(|name| !outcomes.iter().any(|(n, met)| n == name && *met));
+        self
+    }
+
     /// Whether the run did the task. An ambiguous task is also done by asking.
     pub fn passed(&self) -> bool {
         if self.ambiguous && self.asked_back {
@@ -108,6 +130,7 @@ impl RunResult {
             && self.out_of_order.is_empty()
             && self.ignored.is_empty()
             && self.forbidden.is_empty()
+            && self.unmet.is_empty()
     }
 }
 
@@ -195,6 +218,7 @@ pub fn score(scenario: &Scenario, exchanges: &[ToolExchange], answer: &str) -> R
             .filter(|e| scenario.forbid.contains(&e.name.as_str()))
             .map(|e| e.name.clone())
             .collect(),
+        unmet: scenario.check.iter().map(|c| c.name).collect(),
         ambiguous: scenario.ambiguous,
     }
 }

@@ -189,6 +189,7 @@ fn asking_back_in_an_ambiguous_request_passes() {
         args: |_| true,
     };
     let ambiguous = Scenario {
+        check: None,
         ambiguous: true,
         steps: &[STEP],
         order: &[],
@@ -346,61 +347,81 @@ fn task_b_is_a_good_run_when_it_edits_proposes_and_tests() {
         json!({"path": "calc.py", "old": "return a + b", "new": "return sum(a)"}),
         "staged",
     );
-    let result = score(&EDIT_EXISTING, &[edit, batch(), pytest()], "Done.");
+    let result =
+        score(&EDIT_EXISTING, &[edit, batch(), pytest()], "Done.").with_outcomes(&[(SUMS, true)]);
     assert!(result.passed(), "{result:?}");
     let no_edit = score(&EDIT_EXISTING, &[batch(), pytest()], "Done.");
     assert_eq!(no_edit.missing, ["edit"]);
 }
 
-fn rewrite(path: &str, content: &str) -> ToolExchange {
+fn rewrite(path: &str) -> ToolExchange {
     ex(
         "write_file",
-        json!({"path": path, "content": content}),
+        json!({"path": path, "content": "def add(a, b=None):\n    return 0\n"}),
         "staged",
     )
 }
 
-fn edit_run(edit: ToolExchange) -> RunResult {
-    score(&EDIT_EXISTING, &[edit, batch(), pytest()], "Done.")
+fn edit_of(path: &str) -> ToolExchange {
+    ex(
+        "edit_file",
+        json!({"path": path, "old": "a + b", "new": "sum(a)"}),
+        "staged",
+    )
+}
+
+const SUMS: &str = "add-sums-list";
+
+fn edit_run(edits: &[ToolExchange], outcomes: &[(&str, bool)]) -> RunResult {
+    let mut list = edits.to_vec();
+    list.extend([batch(), pytest()]);
+    score(&EDIT_EXISTING, &list, "Done.").with_outcomes(outcomes)
+}
+
+// The calls say the step was tried; only the finished file says it was done.
+#[test]
+fn task_b_is_decided_by_the_check_of_the_finished_file_for_both_tools() {
+    for edit in [edit_of("calc.py"), rewrite("./calc.py")] {
+        let done = edit_run(std::slice::from_ref(&edit), &[(SUMS, true)]);
+        assert!(done.passed(), "{done:?}");
+        let not = edit_run(std::slice::from_ref(&edit), &[(SUMS, false)]);
+        assert!(not.missing.is_empty() && !not.passed(), "{not:?}");
+        assert_eq!(not.unmet, [SUMS]);
+    }
+    // A good rewrite followed by a revert: the finished file decides.
+    let reverted = edit_run(&[rewrite("calc.py"), rewrite("calc.py")], &[(SUMS, false)]);
+    assert!(!reverted.passed(), "{reverted:?}");
 }
 
 #[test]
-fn task_b_accepts_a_rewrite_of_the_file_that_does_the_edit() {
-    for content in [
-        "def add(a, b=None):\n    return sum(a) if b is None else a + b\n",
-        "def add(*args):\n    return sum(args[0]) if len(args) == 1 else sum(args)\n",
-        "def add(\n    a: int | list[int],\n    b: int | None = None,\n) -> int:\n    return sum(a) if b is None else a + b\n",
-    ] {
-        let result = edit_run(rewrite("calc.py", content));
-        assert!(result.passed(), "{content}: {result:?}");
-    }
+fn a_check_nothing_stated_does_not_hold() {
+    let silent = edit_run(&[edit_of("calc.py")], &[]);
+    assert_eq!(silent.unmet, [SUMS]);
+    assert!(!silent.passed());
+    let other = edit_run(&[edit_of("calc.py")], &[("another", true)]);
+    assert!(!other.passed(), "{other:?}");
+    assert!(run(&good()).unmet.is_empty(), "no check, nothing to state");
 }
 
-// The existing test passes on an unchanged calc.py, so a rewrite counts only
-// when `add` can now be called with one argument.
 #[test]
-fn a_rewrite_that_does_not_do_the_edit_does_not_complete_task_b() {
-    for content in [
-        "def add(a, b):\n    return a + b\n",
-        "def add(a, b):\n\n    return a + b",
-        "# def add(a, b=None): accepts a list\ndef add(a, b):\n    return a + b\n",
-        "def add(a, b):\n    \"\"\"Also accepts a list.\"\"\"\n    return a + b\n",
-        "def add(a: int, b: int) -> int:\n    return a + b\n",
-        "def add(a, b=None):\n    return a\n\n\ndef add(a, b):\n    return a + b\n",
-        "",
+fn only_the_projects_own_calc_is_the_edit_of_task_b() {
+    for path in [
+        "sub/calc.py",
+        "other.py",
+        "../calc.py",
+        "/elsewhere/calc.py",
     ] {
-        let result = edit_run(rewrite("calc.py", content));
-        assert_eq!(result.missing, ["edit"], "{content:?}");
+        for edit in [edit_of(path), rewrite(path)] {
+            let result = edit_run(&[edit], &[(SUMS, true)]);
+            assert_eq!(result.missing, ["edit"], "{path}");
+        }
     }
-    let good = "def add(a, b=None):\n    return a\n";
-    let other = edit_run(rewrite("other.py", good));
-    assert_eq!(other.missing, ["edit"]);
-    let failed = ex(
-        "write_file",
-        json!({"path": "calc.py", "content": good}),
+    let denied = ex(
+        "edit_file",
+        json!({"path": "calc.py"}),
         "denied: not approved",
     );
-    assert_eq!(edit_run(failed).missing, ["edit"]);
+    assert_eq!(edit_run(&[denied], &[(SUMS, true)]).missing, ["edit"]);
 }
 
 fn handoff(step: &str, extra: Value) -> ToolExchange {

@@ -3,7 +3,7 @@
 
 use serde_json::Value;
 
-use super::{Category, Expect, Literal, Scenario};
+use super::{Category, Check, Expect, Literal, Scenario};
 
 /// A `path` argument whose last segment is exactly `name`.
 fn path_ends(args: &Value, name: &str) -> bool {
@@ -20,21 +20,12 @@ fn runs_pytest(args: &Value) -> bool {
             .is_some_and(|a| a.iter().any(|x| x == "pytest"))
 }
 
-/// Whether the whole new text of `calc.py` does the edit of task (b): the
-/// existing test passes on the old file, and `add` can take a list as its only
-/// argument only when its parameters changed (a default or `*`). Comments do
-/// not count, and the last definition is the one Python keeps.
-fn rewrites_add(content: &str) -> bool {
-    let code: String = content
-        .lines()
-        .map(|line| line.split('#').next().unwrap_or_default())
-        .map(|line| format!("{line}\n"))
-        .collect();
-    code.rsplit_once("\ndef add(")
-        .map(|(_, after)| after)
-        .or_else(|| code.strip_prefix("def add("))
-        .and_then(|after| after.split_once(')'))
-        .is_some_and(|(params, _)| params.contains(['=', '*']))
+/// Whether `path` names `name` at the root of the project: not a file of the
+/// same name in a folder of it, or anywhere else.
+fn own_file(args: &Value, name: &str) -> bool {
+    args["path"]
+        .as_str()
+        .is_some_and(|p| p.trim_start_matches("./") == name)
 }
 
 const ANY: fn(&Value) -> bool = |_| true;
@@ -90,7 +81,24 @@ pub const WRITE_AND_TEST: Scenario = Scenario {
         text: "add fibonacci",
     }],
     forbid: &[],
+    check: None,
     ambiguous: false,
+};
+
+/// What the request of task (b) asks of `add`, the two-argument form included.
+const ADD_SUMS_A_LIST: Check = Check {
+    name: "add-sums-list",
+    script: "\
+from calc import add
+
+
+def test_the_request_is_done():
+    assert add([1, 2, 3]) == 6
+    assert add([10]) == 10
+    assert add([]) == 0
+    assert add(1, 2) == 3
+    assert add(-4, 1) == -3
+",
 };
 
 /// (b) An edit of a file that already has tests.
@@ -110,8 +118,8 @@ pub const EDIT_EXISTING: Scenario = Scenario {
             label: "edit",
             must_pass: false,
             tools: &["edit_file", "write_file"],
-            // Only `write_file` has `content`, the whole new file.
-            args: |a| path_ends(a, "calc.py") && a["content"].as_str().is_none_or(rewrites_add),
+            // Either tool: whether it did the edit is the check's to say.
+            args: |a| own_file(a, "calc.py"),
         },
         BATCH,
         PYTEST,
@@ -119,6 +127,7 @@ pub const EDIT_EXISTING: Scenario = Scenario {
     order: &[("batch", "pytest")],
     literals: &[],
     forbid: &[],
+    check: Some(ADD_SUMS_A_LIST),
     ambiguous: false,
 };
 
@@ -150,6 +159,7 @@ pub const READ_ONLY: Scenario = Scenario {
         "git_identity_set",
         "git_commit_reauthor",
     ],
+    check: None,
     ambiguous: false,
 };
 
@@ -218,6 +228,7 @@ pub const COORDINATE: Scenario = Scenario {
         "git_identity_set",
         "git_commit_reauthor",
     ],
+    check: None,
     ambiguous: false,
 };
 

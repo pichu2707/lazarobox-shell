@@ -44,6 +44,7 @@ impl Run {
         let r = &self.result;
         let mut list: Vec<_> = r.missing.iter().map(|l| ("missing", (*l).into())).collect();
         list.extend(r.failed.iter().map(|l| ("failed", (*l).into())));
+        list.extend(r.unmet.iter().map(|c| ("outcome", (*c).into())));
         let pairs = r
             .out_of_order
             .iter()
@@ -90,7 +91,7 @@ impl Row {
         for run in self.runs.iter().filter(|run| !run.passed()) {
             let mut seen: Vec<String> = Vec::new();
             for (kind, detail) in run.reasons() {
-                let name = if kind == "missing" || kind == "failed" {
+                let name = if matches!(kind, "missing" | "failed" | "outcome") {
                     format!("{kind}:{detail}")
                 } else {
                     kind.to_owned()
