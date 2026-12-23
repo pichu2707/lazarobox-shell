@@ -179,6 +179,7 @@ mod tests {
         sync::{
             Arc,
             atomic::{AtomicBool, Ordering},
+            mpsc,
         },
         time::Duration,
     };
@@ -257,14 +258,25 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn a_call_that_hangs_past_its_time_bound_ends_as_timed_out() {
+        // Only so a lost bound fails the test instead of hanging it.
+        const STUCK: Duration = Duration::from_secs(10);
+
         let (_dir, home) = home();
+        // The read is held on a channel, not on slow work: a slow walk can
+        // stop at its own deadline and answer before the outer bound.
+        let (entered_tx, entered) = mpsc::channel();
+        let (release, held) = mpsc::channel::<()>();
+        fs::hooks::before_read(&home, move || {
+            let _ = entered_tx.send(());
+            let _ = held.recv_timeout(STUCK);
+        });
         let limits = Limits {
             time: Duration::from_millis(20),
-            entry_delay: Duration::from_secs(2),
             ..Limits::default()
         };
-        let call = Call::FindDir {
-            query: "dev".into(),
+        let call = Call::ReadFile {
+            path: "~/note.txt".into(),
+            lines: None,
         };
         let start = std::time::Instant::now();
         let out = run(call, env(&home), limits).await;
@@ -274,6 +286,9 @@ mod tests {
             "{:?}",
             start.elapsed()
         );
+        // The call did reach the hang, however late its thread started.
+        assert_eq!(entered.recv_timeout(STUCK), Ok(()));
+        drop(release);
     }
 
     #[test]
