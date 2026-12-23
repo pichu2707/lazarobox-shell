@@ -2189,6 +2189,10 @@ impl App {
             .as_ref()
             .filter(|b| b.tiles_focus)
             .and_then(|b| b.tile);
+        // A pick whose tile went says so, as the other keys do.
+        if picked.is_some() && self.picked_tile().is_none() {
+            return;
+        }
         let pane = match picked {
             Some(AgentKey::Chat(pane)) => Some(pane),
             Some(AgentKey::Worker(..)) => None,

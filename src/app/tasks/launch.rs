@@ -1110,8 +1110,6 @@ impl App {
         })
     }
 
-    /// Only `y` stops the agent: its link ends as cancelled and its pane
-    /// closes as a user closing it would close it.
     /// What `x` stops for task `id`: the agent of the picked tile and no other
     /// one, else its newest terminal agent. The error is why nothing is.
     pub(super) fn stop_target(&self, id: TaskId) -> Result<(PaneId, &'static str), &'static str> {
@@ -1155,6 +1153,8 @@ impl App {
         tile.map_or_else(String::new, |t| format!(" at {}", t.place))
     }
 
+    /// Only `y` stops the agent: its link ends as cancelled and its pane
+    /// closes as a user closing it would close it.
     pub(super) fn on_stop_key(
         &mut self,
         (id, program, asked, at): (TaskId, &'static str, PaneId, String),

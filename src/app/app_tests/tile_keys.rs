@@ -7,6 +7,7 @@ use super::tasks::{
     spawns, store,
 };
 use super::tile_input::{notice, prompt, tap, tap_char};
+use super::tiles::screen;
 use super::*;
 use crate::core::{
     ai::chat::folder::Verdict,
@@ -236,4 +237,49 @@ fn an_agent_that_goes_while_asked_about_closes_nothing() {
     );
     assert!(running(&a, second));
     assert!(a.pane(first).is_some());
+}
+
+/// The tile of a chat picked and then gone: with a `claude` left, or nothing.
+fn gone_pick(another: bool) -> App {
+    let (mut a, chat) = match another {
+        false => (picked(None), chat_id()),
+        true => {
+            let mut a = launchable();
+            choose_chat(&mut a);
+            let chat = a.focused();
+            let effects = probed(&mut a, chat, Verdict::Concrete);
+            land(&mut a, &effects);
+            reopen(&mut a);
+            claude(&mut a, 20_000);
+            pick(&mut a, chat);
+            (a, chat)
+        }
+    };
+    a.remove_pane(chat);
+    a.notice = None;
+    assert!(a.board().unwrap().tiles_focused());
+    assert_eq!(a.board_tiles().len(), usize::from(another));
+    a
+}
+
+#[test]
+fn the_footer_of_a_gone_tile_offers_only_the_way_back() {
+    for another in [true, false] {
+        let a = gone_pick(another);
+        let rows = screen(&a, (140, 30));
+        let n = usize::from(another);
+        let footer = format!("that tile is gone · {n} agents · {n} live · Tab tasks · Esc back");
+        let same = |r: &String| r.trim_end_matches("supervise").trim() == footer;
+        assert!(rows.iter().any(same), "{rows:#?}");
+    }
+}
+
+#[test]
+fn the_loadout_key_on_a_gone_tile_says_that_it_is_gone() {
+    for another in [true, false] {
+        let mut a = gone_pick(another);
+        tap_char(&mut a, 'l');
+        let said = notice(&a);
+        assert!(said.starts_with("tasks: that tile is gone"), "{said}");
+    }
 }

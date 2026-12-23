@@ -1042,7 +1042,7 @@ Answering approvals from a tile MUST follow layer 1's "approve only what was sho
 - THEN the text is in no file
 
 ### Requirement: A key about a task follows the picked tile
-With the tiles in focus, `d`, `r`, `m`, `s`, `a`, `x`, `c`, `b`, `h` and `v` MUST act on the task of the agent of the picked tile, never on the task that was selected in the list before. When that agent has no task on this board, or its task is gone from the tasks file, the key MUST show a notice and change nothing. `+` is about no task and is not affected.
+With the tiles in focus, `d`, `r`, `m`, `s`, `a`, `x`, `c`, `b`, `h` and `v` MUST act on the task of the agent of the picked tile, never on the task that was selected in the list before. When that agent has no task on this board, or its task is gone from the tasks file, the key MUST show a notice and change nothing. `+` is about no task and is not affected. When the picked tile has gone, `l` MUST show the same notice as the other keys, and the footer MUST say that the tile is gone and offer only `Tab` and `Esc`.
 
 #### Scenario: A tile with no task [auto]
 - GIVEN the tile of a chat opened by hand picked and #1 selected in the list

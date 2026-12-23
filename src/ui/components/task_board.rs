@@ -803,7 +803,7 @@ impl<'a> TaskBoard<'a> {
         area: Rect,
         buf: &mut Buffer,
         base: Style,
-        (totals, others, typing): (Totals, usize, bool),
+        (totals, others, typing, gone): (Totals, usize, bool, bool),
     ) {
         let width = usize::from(area.width);
         let muted = base.fg(self.theme.text_muted);
@@ -840,6 +840,13 @@ impl<'a> TaskBoard<'a> {
         // A key that waits for more takes the whole row.
         if let Some(line) = self.board.prompt_with(width, &|id| self.app.task_runs(id)) {
             return self.key_line(area, &line, buf, base);
+        }
+        // No key acts on a tile that went: only the ways back are offered.
+        if gone {
+            let first = "that tile is gone".to_owned();
+            let text = footer_keys(first, totals, (true, &["Tab tasks"]), width);
+            buf.set_stringn(area.x, area.y, text, width, muted);
+            return;
         }
         let (tasks, tiles) = (self.board.tasks().len(), self.board.tiles_focused());
         // `y` and `n` here do not answer the chat in sight, whatever it asks:
@@ -925,7 +932,9 @@ impl<'a> TaskBoard<'a> {
         let others = totals.waiting - tiles.iter().filter(asks).count();
         self.header(header, buf, base, tiles);
         let typing = shown.iter().any(|t| Some(t.key) == self.board.typing_to());
-        self.footer(footer, buf, base, (totals, others, typing));
+        let gone = self.picked();
+        let gone = gone.is_some_and(|key| tiles.iter().all(|t| t.key != key));
+        self.footer(footer, buf, base, (totals, others, typing, gone));
     }
 }
 
@@ -961,6 +970,17 @@ fn footer_text(totals: Totals, tasks: usize, tiles: bool, width: usize) -> Strin
 
 /// [`footer_text`] with `first` in the place of the number of tasks.
 fn footer_from(first: String, totals: Totals, tiles: bool, width: usize) -> String {
+    let hints: &[&str] = if tiles { &KEYS_TILES } else { &KEYS_COLUMN };
+    footer_keys(first, totals, (tiles, hints), width)
+}
+
+/// [`footer_from`] with the keys it offers.
+fn footer_keys(
+    first: String,
+    totals: Totals,
+    (tiles, hints): (bool, &[&str]),
+    width: usize,
+) -> String {
     let mut parts = vec![
         ("", first),
         (" · ", format!("{} agents", totals.agents())),
@@ -970,7 +990,6 @@ fn footer_from(first: String, totals: Totals, tiles: bool, width: usize) -> Stri
     // The count stays where its key has no room.
     let key = [": p", ""][usize::from(width < 15)];
     parts.extend((need.iter()).map(|need| (" · ", format!("{need}{key}"))));
-    let hints: &[&str] = if tiles { &KEYS_TILES } else { &KEYS_COLUMN };
     let last = if tiles { KEY_BACK } else { KEY_CLOSE };
     let close_w = text_width(" · ") + text_width(last);
     let size = |(sep, part): &(&str, String)| text_width(sep) + text_width(part);
