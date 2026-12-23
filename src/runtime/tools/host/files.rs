@@ -31,7 +31,7 @@ use crate::{
             Call, ToolError,
             mcp::refusal_text,
             paths::{
-                PathVerdict, REFUSED, SecretRoots, display_target, is_env_name, resolve,
+                PathVerdict, REFUSED, SecretRoots, is_env_name, named_target, resolve,
                 resolve_write,
             },
             registry::Family,
@@ -45,7 +45,7 @@ use crate::{
     runtime::tools::{
         ToolEnv, WorkerScope,
         approver::{CANCELLED, ENDED},
-        fs::{Within, load_roots},
+        fs::{MOVED, Within, load_roots},
         stage::{StageFailed, Stages, Unreadable, disk_bytes},
         staged::StagedView,
     },
@@ -238,18 +238,9 @@ fn seal_in(
     ))
 }
 
-/// Runs a call the user does not have to answer: a staging call, or a read
-/// tool that sees the staged changes as pending.
-pub(super) async fn run(
-    host: &ToolHost,
-    scope: &TurnScope,
-    call: Call,
-) -> (Outcome, ToolStatus, String) {
-    run_within(host, scope, call, Within::Anywhere).await
-}
-
-/// [`run`] with a `read_file` kept [`Within`] a bound: a read the approval
-/// mode let go because it stayed in the root is kept there by the read.
+/// Runs a staging call or a read tool that sees the staged changes as
+/// pending, with what it reads kept [`Within`] a bound: the file or folder a
+/// question named, or the chat's root for a read nobody was asked about.
 pub(super) async fn run_within(
     host: &ToolHost,
     scope: &TurnScope,
@@ -257,6 +248,15 @@ pub(super) async fn run_within(
     within: Within,
 ) -> (Outcome, ToolStatus, String) {
     let env = host.scope_env(scope);
+    // An edit reads its file too: the one the question named, or none.
+    if let (Within::Named(named), Call::EditFile { path, .. } | Call::WriteFile { path, .. }) =
+        (&within, &call)
+    {
+        let home = host.home.as_deref().map(Path::new);
+        if home.and_then(|home| named_target(home, &scope.origin, path).1) != *named {
+            return ended(ToolStatus::Error, MOVED.to_owned(), MOVED);
+        }
+    }
     if let (true, Some(key)) = (call.is_write(), scope.stage_key) {
         let stages = host.stages.clone();
         let worker = scope.read_scope.clone();
@@ -797,7 +797,7 @@ fn allowed_overwrite(host: &ToolHost, scope: &TurnScope, call: &Call) -> bool {
     host.home
         .as_deref()
         .map(Path::new)
-        .and_then(|home| display_target(home, &scope.origin, path))
+        .and_then(|home| named_target(home, &scope.origin, path).0)
         .is_some_and(|shown| lock_set(&scope.allowed).contains(&shown))
 }
 

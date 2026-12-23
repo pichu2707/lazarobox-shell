@@ -708,7 +708,12 @@ async fn inside_the_scope_runs_unasked_and_outside_asks() {
             Some("dev/other/a.rs"),
             "outside the scope",
         ),
-        ("~/dev/app/link", Some("dev/app/link"), "outside the scope"),
+        // A link that leads out is named by where it leads.
+        (
+            "~/dev/app/link",
+            Some("dev/other/a.rs"),
+            "outside the scope",
+        ),
     ] {
         let (mut scope, mut rx) = worker(Locality::Cloud, &home, handle.clone());
         let approver = Scripted::new(Decision::Denied("declined"));
