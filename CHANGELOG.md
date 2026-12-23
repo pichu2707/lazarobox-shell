@@ -10,6 +10,8 @@ baseline.
 
 ## [Unreleased]
 
+## [1.65.0] - 2026-12-23
+
 ### Added
 
 - **Start a project from zero on the task board.** In a folder with no git repo the board stays open and `+` asks to run `git init` with an empty first commit (`chore: start`); in a repo with no commit, launching a task asks to make that commit before its worktree. Nothing runs without `y`, every outcome is a notice (a missing git identity says how to set it), and `git init` is refused in your home folder, `/`, `/tmp` and any folder the chat's jail does not take as a project.
@@ -3659,7 +3661,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.64.0...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.65.0...HEAD
+[1.65.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.64.0...v1.65.0
 [1.64.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.63.0...v1.64.0
 [1.63.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.62.5...v1.63.0
 [1.62.5]: https://github.com/pichu2707/lazarobox-shell/compare/v1.62.4...v1.62.5
