@@ -2741,9 +2741,7 @@ fn assert_unconfirmed(out: &Outcome, cond: &str) {
     );
     let (_, fix) = first.split_once(". Fix: ").expect(first);
     assert!(
-        fix.contains("git_log")
-            && fix.contains("git_status")
-            && fix.contains("do not commit again"),
+        fix.contains("git_log") && fix.contains("git_status") && fix.contains("commit again"),
         "{out:?}"
     );
 }
@@ -2914,10 +2912,41 @@ fn another_commits(message: &str, tree: &str) -> String {
 /// commit at HEAD, which may be someone else's.
 fn assert_not_claimed(out: &Outcome) {
     assert!(out.is_error, "{out:?}");
-    for claim in ["was made", "WAS made", "reset --soft", "update-ref -d"] {
+    for claim in [
+        "the commit was made",
+        "was made, but git did not",
+        "WAS made",
+        "the commit differs",
+        "reset --soft",
+        "update-ref -d",
+    ] {
         assert!(!out.text.contains(claim), "{claim}: {out:?}");
     }
+}
+
+/// [`assert_not_claimed`] after a bad end: nothing may have been committed, so
+/// committing again is not ruled out.
+fn assert_cannot_tell(out: &Outcome) {
+    assert_unconfirmed(out, "commit_finished");
+    assert_not_claimed(out);
     assert!(out.text.contains("cannot tell"), "{out:?}");
+    let again = "commit again only if the approved commit is not in the log";
+    assert!(out.text.contains(again), "{out:?}");
+    assert!(!out.text.contains("do not commit again"), "{out:?}");
+}
+
+/// What a good end says when HEAD is not shown to be the approved commit.
+fn assert_made_but_not_as_approved(out: &Outcome) {
+    assert_not_claimed(out);
+    assert!(!hint::is_hint(&out.text), "git said it went well: {out:?}");
+    for part in [
+        "the commit at HEAD differs from the reviewed changes: ",
+        "git ended well, so a commit was made",
+        "not exactly what was approved",
+        "run git_log before committing again",
+    ] {
+        assert!(out.text.contains(part), "{part}: {out:?}");
+    }
 }
 
 // A pre-commit hook that fails while someone else commits: the parent of HEAD
@@ -2930,8 +2959,7 @@ async fn a_commit_by_another_during_a_failing_hook_is_not_told_as_ours() {
         let script = format!("{}\nexit 1", another_commits("theirs", tree));
         hook(&w, "pre-commit", &script);
         let out = approved_commit(&w).await;
-        assert_unconfirmed(&out, "commit_finished");
-        assert_not_claimed(&out);
+        assert_cannot_tell(&out);
         assert!(history(&w.proj).starts_with("theirs"), "{out:?}");
     }
 }
@@ -2948,8 +2976,7 @@ async fn a_head_switched_by_a_failing_hook_is_not_told_as_our_commit() {
         "git symbolic-ref HEAD refs/heads/old\nexit 1",
     );
     let out = approved_commit(&w).await;
-    assert_unconfirmed(&out, "commit_finished");
-    assert_not_claimed(&out);
+    assert_cannot_tell(&out);
 }
 
 // A commit-msg hook that rewrites the message leaves nothing to know the
@@ -2960,8 +2987,7 @@ async fn a_rewritten_message_after_a_bad_end_is_not_proof() {
     Arc::get_mut(&mut w.host).unwrap().exec.commit_unreaped = true;
     hook(&w, "commit-msg", "echo 'X-1: feat: two' > \"$1\"");
     let out = approved_commit(&w).await;
-    assert_unconfirmed(&out, "commit_finished");
-    assert_not_claimed(&out);
+    assert_cannot_tell(&out);
 }
 
 // A good end with a commit on top of ours: the tree differs, and a reset of
@@ -2972,12 +2998,23 @@ async fn a_commit_on_top_of_ours_is_not_offered_a_reset() {
     let empty = "$(git mktree </dev/null)";
     hook(&w, "post-commit", &another_commits("theirs", empty));
     let out = approved_commit(&w).await;
-    assert_not_claimed(&out);
+    assert_made_but_not_as_approved(&out);
     assert!(
         out.text.contains("a.txt"),
         "the difference is told: {out:?}"
     );
-    assert!(!hint::is_hint(&out.text), "git said it went well: {out:?}");
+}
+
+// A pre-commit that changes the files and a commit-msg that adds a ticket: our
+// commit, which lazarobox cannot show to be the approved one.
+#[tokio::test]
+async fn a_tree_and_message_changed_by_hooks_say_a_commit_was_made() {
+    let Some(w) = staged_world() else { return };
+    hook(&w, "pre-commit", "echo x > extra.txt\ngit add extra.txt");
+    hook(&w, "commit-msg", "printf '\\nRefs: X-1\\n' >> \"$1\"");
+    let out = approved_commit(&w).await;
+    assert_made_but_not_as_approved(&out);
+    assert!(out.text.contains("extra.txt"), "{out:?}");
 }
 
 // Ours amended by a hook keeps its parent and message: the reset is true.
@@ -3069,6 +3106,9 @@ fn a_moved_head_is_told_by_whose_commit_it_is_and_its_tree() {
         assert!(text.ends_with("HEAD differs: x"), "{text}");
         assert!(!text.contains("was made"), "{text}");
         assert_eq!(row.contains("secret path"), secret, "{row}");
+        // Not proven after a good end: a commit was made, maybe not ours.
+        let (_, _, text) = commit_end(sha, None, false, drift(secret));
+        assert!(text.starts_with("HEAD differs: x git ended well"), "{text}");
     }
     let (_, row, text) = commit_end(sha, Some(cause), false, None);
     assert_eq!(row, text);

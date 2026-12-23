@@ -765,7 +765,12 @@ pub fn drift_notice_for(listing: &str, amend: bool, proven: bool) -> (String, bo
         })
         .collect();
     let more = names.len().saturating_sub(DRIFT_SHOWN);
-    let mut text = format!("{DRIFT}: {}", shown.join(", "));
+    let head = if proven {
+        DRIFT
+    } else {
+        "the commit at HEAD differs from the reviewed changes"
+    };
+    let mut text = format!("{head}: {}", shown.join(", "));
     if more > 0 {
         text.push_str(&format!(" and {more} more"));
     }
@@ -774,10 +779,7 @@ pub fn drift_notice_for(listing: &str, amend: bool, proven: bool) -> (String, bo
         if secret {
             text.push_str("; a secret path is in it");
         }
-        text.push_str(
-            ". lazarobox cannot tell whether HEAD is the commit you approved (its parent or message \
-             is not the approved one): run git_log and git_status before anything else.",
-        );
+        text.push('.');
         return (text, secret);
     }
     text.push_str(". The commit WAS made and nothing was undone");
@@ -866,6 +868,15 @@ mod tests {
         for setting in HARDENING {
             assert!(pair(&argv, setting), "{setting}");
         }
+    }
+
+    // A HEAD that is not shown to be the approved commit is not called ours.
+    #[test]
+    fn a_difference_at_an_unproven_head_names_the_head_and_offers_no_reset() {
+        let (text, secret) = drift_notice_for("a.rs\0.env\0", false, false);
+        assert!(secret);
+        let head = "the commit at HEAD differs from the reviewed changes: a.rs, <secret path>";
+        assert_eq!(text, format!("{head}; a secret path is in it."));
     }
 
     // User decision 2026-10-28: a commit that differs from the reviewed one is

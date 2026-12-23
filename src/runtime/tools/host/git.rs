@@ -871,6 +871,8 @@ pub(super) fn judge_commit<'a>(
 const LOOK: &str = "run git_log and git_status to look; do not commit again";
 const LOOK_AND_TELL: &str =
     "run git_log and git_status to look, then tell the user; do not commit again";
+/// Nothing of ours may have been committed, so it is not ruled out.
+const LOOK_FIRST: &str = "run git_log and git_status to look, then tell the user; commit again only if the approved commit is not in the log";
 
 pub(super) fn commit_finished(sha: &str, cause: &str, note: &str) -> Hint {
     let sha = sha.get(..7).unwrap_or(sha);
@@ -888,7 +890,7 @@ pub(super) fn commit_unproven(cause: &str, secret: bool) -> Hint {
     let why = format!(
         "git did not end well ({cause}) and HEAD moved, but lazarobox cannot tell whether the commit there is the one you approved{held}"
     );
-    Hint::model(Cond::CommitFinished, why, LOOK_AND_TELL)
+    Hint::model(Cond::CommitFinished, why, LOOK_FIRST)
 }
 
 pub(super) fn head_unmoved() -> Hint {
@@ -917,7 +919,12 @@ pub(super) fn commit_end(
     let Some(cause) = cause else {
         return match notice {
             None => (ToolStatus::Ok, "git commit".to_owned(), String::new()),
-            Some(notice) => (ToolStatus::Error, drifted(proven, secret), notice),
+            Some(mut notice) => {
+                if !proven && !unchecked {
+                    notice.push_str(" git ended well, so a commit was made, but the content or message at HEAD is not exactly what was approved: run git_log before committing again.");
+                }
+                (ToolStatus::Error, drifted(proven, secret), notice)
+            }
         };
     };
     if !proven {

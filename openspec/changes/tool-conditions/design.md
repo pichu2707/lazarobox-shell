@@ -109,7 +109,7 @@ The other failures of the remote reads of a push (integrity check, disk space, m
 | `push_answered` | unconfirmed | `<host>` did not answer in N s; the push may or may not have reached it / the push ended without a clear answer for the branch; it may have reached the remote | M: run git_fetch and look: origin/`<b>` at `<sha7>` means it arrived; do not push again, tell the user what you found |
 | `tip_kept` | unconfirmed | the push went out and origin/`<b>` has `<sha7>`, but the local copy of origin's history was not updated | M: run git_fetch; do not push this commit again |
 | `commit_finished` | unconfirmed | the commit `<sha7>` was made, but git did not end well (a hook or the N s limit, or lazarobox lost track of git) | M: run git_log and git_status to look; do not commit again |
-| `commit_finished` | unconfirmed | git did not end well and HEAD moved, but lazarobox cannot tell whether the commit there is the approved one | M: run git_log and git_status to look, then tell the user; do not commit again |
+| `commit_finished` | unconfirmed | git did not end well and HEAD moved, but lazarobox cannot tell whether the commit there is the approved one | M: run git_log and git_status to look, then tell the user; commit again only if the approved commit is not in the log |
 | `head_moved` | unconfirmed | git said the commit went well but HEAD did not move; the commit may exist elsewhere | M: the same, then tell the user |
 | `head_readable` | unconfirmed | the commit may have been made, but HEAD could not be read afterwards | M: the same, then tell the user |
 
@@ -154,9 +154,9 @@ A HEAD that moved is not by itself the commit just asked for: a hook can point H
 | well | same | `head_moved` |
 | well | moved, reviewed tree | success |
 | well | moved, other tree, proven | today's difference text, with the way back |
-| well | moved, other tree, not proven | the differing paths, that lazarobox cannot tell whether HEAD is the approved commit, and no way back |
+| well | moved, other tree, not proven | the paths that differ at HEAD; git ended well, so a commit was made, but its content or message is not exactly what was approved; look with `git_log` before committing again; no way back |
 | badly or timed out | moved, proven | the difference text if the tree differs, plus a line saying git did not end well; else `commit_finished` |
-| badly or timed out | moved, not proven (or the commit cannot be read) | `commit_finished` saying lazarobox cannot tell whether the commit there is the approved one, then the differing paths, and no way back |
+| badly or timed out | moved, not proven (or the commit cannot be read) | `commit_finished` saying lazarobox cannot tell whether the commit there is the approved one, then the paths that differ at HEAD, and no way back |
 | badly or timed out | same | today's failure text, with the index note |
 | any | cannot be read | `head_readable` |
 
