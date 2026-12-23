@@ -52,10 +52,7 @@ impl App {
     /// the same process group, and loses it to another program.
     pub(in crate::app) fn on_agents_seen(&mut self, found: Vec<(PaneId, Reading)>) -> Vec<Effect> {
         let now = self.now();
-        let picked = self.tasks.as_ref().filter(|b| b.tiles_focus);
-        let picked = picked.and_then(|b| b.tile).map(AgentKey::pane);
-        let was_hand = picked.is_some_and(|pane| self.hand_agent(pane).is_some());
-        let shown = |app: &App| app.hand_agents.values().any(|a| a.confirmed);
+        let shown = |app: &App| app.hand_agents.keys().any(|p| app.hand_agent(*p).is_some());
         let before = shown(self);
         for (pane, reading) in found {
             match reading {
@@ -88,15 +85,9 @@ impl App {
         }
         let panes = &self.panes;
         self.hand_agents.retain(|pane, _| panes.contains_key(pane));
-        // With no tile left the arrows go back to the tasks. With others, the
-        // pick stays on the one that went: no key then acts on another.
-        let emptied = was_hand && self.board_tiles().is_empty();
-        let after = shown(self);
-        if let Some(board) = self.tasks.as_mut() {
-            board.tiles_focus &= !emptied;
-            // Its time moves each second.
-            self.dirty |= before || after;
-        }
+        // A pick stays on a tile that went, so no key acts on anything else.
+        // Its time moves each second.
+        self.dirty |= self.tasks.is_some() && (before || shown(self));
         Vec::new()
     }
 

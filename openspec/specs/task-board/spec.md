@@ -4,7 +4,7 @@
 
 A per-repo board of tasks, drawn as a supervise screen: a left column of tasks with their agents and live states, and a grid of live agent tiles. The owner creates, renames, moves and deletes tasks there and manages agents from it (jump, answer, stop, mark done, launch). Worktrees, launch and cleanup live in `task-worktrees` and `agent-launch`. Slices: S1 model, store use, screen, `/tasks`, key, create/rename/move/delete, notices; S3 agent link in the column and tiles; S5 tile input and answers; S6 refresh key. Tags: [auto] = `cargo test` (pure model, `TestBackend`); [manual] = real machine.
 
-Terms: "task" = one unit of work that owns at most one worktree and branch. "Board" = the supervise screen. "Task column" = the left list. "Tile" = one agent in the grid. "Page" = the tiles that fit at once. "Navigation mode" = keys act on the board. "Input mode" = keys go to the selected tile's input line. "Agent" here = a built-in chat pane (layer 1 agent) a terminal agent launched from the board, or one the user started by hand (see Agents started by hand). "Shown whole" = the approval text is fully visible, uncut, in the place where the user answers (layer 1 rule).
+Terms: "task" = one unit of work that owns at most one worktree and branch. "Board" = the supervise screen. "Task column" = the left list. "Tile" = one agent in the grid. "Page" = the tiles that fit at once. "Navigation mode" = keys act on the board. "Input mode" = keys go to the selected tile's input line. "Agent" here = a built-in chat pane (layer 1 agent), a terminal agent launched from the board, or one the user started by hand (see Agents started by hand). "Shown whole" = the approval text is fully visible, uncut, in the place where the user answers (layer 1 rule).
 
 ## Requirements
 
@@ -1042,7 +1042,7 @@ Answering approvals from a tile MUST follow layer 1's "approve only what was sho
 - THEN the text is in no file
 
 ### Requirement: Agents started by hand have a tile
-On Linux, a `claude`, `codex`, `gemini` or `opencode` that the user started in a terminal pane MUST get a tile. It is one of them when the file name of the program in the foreground of the pane is exactly one of those names, or when that program is `node`, `nodejs` or `bun` and its first argument that is not a flag is an absolute path with that file name, or one inside the `@openai/codex/` or `@google/gemini-cli/` package. Nothing else counts. The tile MUST wait for two readings in a row of the same process group, one second apart, and another process group MUST start its time again. A reading that fails MUST keep the tile. The tile MUST go when another program is read in the foreground or the pane ends; a picked tile that went MUST act on no other agent. An agent launched from a task MUST NOT get a second tile.
+On Linux, a `claude`, `codex`, `gemini` or `opencode` that the user started in a terminal pane MUST get a tile. It is one of them when the file name of the program in the foreground of the pane is exactly one of those names, or when that program is `node`, `nodejs` or `bun` and its first argument that is not a flag is an absolute path with that file name, or one inside the `@openai/codex/` or `@google/gemini-cli/` package. A program run by a path of the form `claude/versions/<number>`, as the native install names it, is `claude`. Nothing else counts, and only the first program of a pipeline is in the foreground: an agent at the end of one (`cat notes | claude`) MUST NOT get a tile. The tile MUST wait for two readings in a row of the same process group, one second apart, and another process group MUST start its time again. A reading that fails MUST keep the tile. The tile MUST go when another program is read in the foreground or the pane ends; When the picked tile goes, the pick MUST stay on it and the tiles MUST keep the focus, also when no tile is left: a key about a task or an agent shows that the tile is gone and does nothing else, `Tab` and the arrows lead back to the list once no tile is left, and an agent read again in that pane is picked. An agent launched from a task MUST NOT get a second tile.
 
 The reading MUST keep only the program name, its process group and its folder: the arguments and the environment MUST NOT reach an event, a log, a notice or a cell.
 
@@ -1063,6 +1063,11 @@ With its tile picked the footer MUST offer only the keys that work there. `Enter
 - GIVEN the tile of a hand-started agent
 - WHEN the shell is read in the foreground again
 - THEN the tile goes
+
+#### Scenario: The only tile goes [auto]
+- GIVEN the tile of a hand-started agent picked, the only one
+- WHEN it goes and `d` is pressed
+- THEN the notice reads `tasks: that tile is gone; Tab goes back to the list` and no task is asked about
 
 #### Scenario: A line is never typed [auto]
 - GIVEN the tile of a hand-started agent picked

@@ -50,11 +50,18 @@ fn packaged(path: &Path) -> Option<&'static str> {
     PACKAGES.iter().find(inside).map(|found| found.2)
 }
 
+/// The native install of claude, run by its path: a file named by its version.
+fn versioned(program: &Path) -> Option<&'static str> {
+    let version = program.file_name()?.to_str()?;
+    let number = version.chars().all(|c| c.is_ascii_digit() || c == '.');
+    (number && program.parent()?.ends_with("claude/versions")).then_some("claude")
+}
+
 /// The terminal agent `argv` runs, if it runs one: the program itself, or a
 /// script given to `node` or `bun` by its absolute path.
 pub fn agent_of(argv: &[String]) -> Option<&'static str> {
     let (program, args) = argv.split_first()?;
-    if let Some(agent) = named(program) {
+    if let Some(agent) = named(program).or_else(|| versioned(Path::new(program))) {
         return Some(agent);
     }
     let runner = Path::new(program).file_name()?.to_str()?;
@@ -125,6 +132,10 @@ mod tests {
             (&["node", "./gemini.js"], None),
             (&["node", "gemini"], None),
             (&["node", "bin/claude"], None),
+            (&["/h/.local/share/claude/versions/2.1.357"], Some("claude")),
+            (&["/x/claude/versions/latest"], None),
+            (&["/x/other/versions/2.1.357"], None),
+            (&["/x/claude/2.1.357"], None),
             (&["node", "/x/gemini.js"], None),
             (&["node", "/x/server.js", "/x/bin/claude"], None),
             (&["node", "/x/@openai/other/codex.js"], None),

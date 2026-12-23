@@ -136,12 +136,40 @@ fn the_tile_goes_when_its_pane_ends() {
 }
 
 #[test]
-fn a_tile_that_goes_leaves_a_selection_that_works() {
+fn the_only_tile_going_leaves_the_pick_on_it() {
     let mut a = picked();
     read(&mut a, PaneId::FIRST, Reading::Other);
-    assert!(!a.board().unwrap().tiles_focused());
-    tap_char(&mut a, 'd');
-    assert!(prompt(&a).unwrap_or_default().starts_with("delete #1"));
+    assert!(a.board().unwrap().tiles_focused());
+    for c in ['d', 'r', 'x', 'y', 'i', 'h'] {
+        a.notice = None;
+        tap_char(&mut a, c);
+        assert_eq!(prompt(&a), None, "{c}");
+        let said = notice(&a);
+        let gone = "tasks: that tile is gone; Tab goes back to the list";
+        assert!(said.starts_with(gone), "{c}: {said}");
+    }
+}
+
+#[test]
+fn tab_and_the_arrows_leave_a_pick_with_no_tile_left() {
+    for code in [KeyCode::Tab, KeyCode::Up, KeyCode::Down] {
+        let mut a = picked();
+        read(&mut a, PaneId::FIRST, Reading::Other);
+        tap(&mut a, code);
+        assert!(!a.board().unwrap().tiles_focused(), "{code:?}");
+        tap_char(&mut a, 'd');
+        assert!(prompt(&a).unwrap_or_default().starts_with("delete #1"));
+    }
+}
+
+#[test]
+fn the_agent_that_comes_back_to_its_pane_is_picked_again() {
+    let mut a = picked();
+    read(&mut a, PaneId::FIRST, Reading::Other);
+    seen(&mut a, PaneId::FIRST, "claude");
+    assert!(a.board().unwrap().tiles_focused());
+    let picked = a.board().unwrap().selected_tile().map(|k| k.pane());
+    assert_eq!(picked, Some(PaneId::FIRST));
 }
 
 #[test]
@@ -299,4 +327,16 @@ fn a_hand_started_tile_on_screen() {
     wait(12);
     read(&mut a, PaneId::FIRST, agent("claude", 7));
     insta::assert_snapshot!(screen(&a, (140, 30)).join("\n"));
+}
+
+#[test]
+fn an_entry_with_no_tile_redraws_nothing() {
+    let mut a = launchable();
+    let pane = super::tasks::spawns(&choose_row(&mut a, 1, 1_000))[0].0;
+    first_output(&mut a, pane);
+    super::tasks::reopen(&mut a);
+    seen(&mut a, pane, "claude");
+    a.dirty = false;
+    read(&mut a, pane, agent("claude", 7));
+    assert!(!a.dirty);
 }

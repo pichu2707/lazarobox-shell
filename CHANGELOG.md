@@ -12,7 +12,7 @@ baseline.
 
 ### Added
 
-- **The task board shows the CLI agents you start by hand (#493, Linux only).** A `claude`, `codex`, `gemini` or `opencode` started in a terminal pane gets a tile with its program, tab, pane and folder, the screen of the pane and `running` since it was first seen; whether it waits for you, its tools and its usage read `no data`. `Enter` or `g` opens its tab; the other keys say why they do nothing there, and nothing is typed into it. Only the program name is kept from its command line. It is not seen inside tmux, ssh or containers, or through `npx`.
+- **The task board shows the CLI agents you start by hand (#493, Linux only).** A `claude`, `codex`, `gemini` or `opencode` started in a terminal pane gets a tile with its program, tab, pane and folder, the screen of the pane and `running` since it was first seen; whether it waits for you, its tools and its usage read `no data`. `Enter` or `g` opens its tab; the other keys say why they do nothing there, and nothing is typed into it. Only the program name is kept from its command line. It is not seen inside tmux, ssh or containers, through `npx`, or at the end of a pipeline.
 
 ### Fixed
 

@@ -82,6 +82,8 @@ const NO_CHAT_FOR_VIEW: &str = "tasks: no chat to show; Tab picks a chat tile";
 const NO_TILES: &str = "tasks: no agent has a tile yet; a launches one";
 const PICK_A_TILE: &str = "tasks: Tab picks a tile first";
 const NO_TILE: &str = "tasks: that tile is gone; Tab picks another";
+/// The same when there is no other one to pick.
+const LAST_TILE: &str = "tasks: that tile is gone; Tab goes back to the list";
 const TILE_OPEN: &str = "tasks: that chat is open; Enter goes to it";
 /// What `n` adds when there is nothing to deny: it was the key of `+`.
 const PLUS_CREATES: &str = "+ creates a task";
@@ -2125,6 +2127,8 @@ impl App {
             return;
         };
         board.away = false;
+        // With no tile left the arrows go back to the tasks.
+        board.tiles_focus &= !tiles.is_empty();
         let at = board
             .tile
             .and_then(|k| tiles.iter().position(|t| t.key == k));
@@ -2149,9 +2153,11 @@ impl App {
             self.notice = Some(why.to_owned());
             return None;
         };
-        let tile = self.board_tiles().into_iter().find(|t| t.key == key);
+        let tiles = self.board_tiles();
+        let none_left = tiles.is_empty();
+        let tile = tiles.into_iter().find(|t| t.key == key);
         if tile.is_none() {
-            self.notice = Some(NO_TILE.to_owned());
+            self.notice = Some([NO_TILE, LAST_TILE][usize::from(none_left)].to_owned());
         }
         tile
     }
