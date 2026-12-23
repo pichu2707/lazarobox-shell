@@ -2215,3 +2215,57 @@ async fn an_untouched_folder_runs_after_one_question() {
         assert!(text.contains(&format!("{sub}\n")), "{cwd}: {text}");
     }
 }
+
+/// Runs `npm install` for a project whose `package.json` has no scripts, with
+/// every run slot taken; `change` is done while the approved call waits.
+async fn npm_install_after_a_wait(change: impl FnOnce(&Path)) -> String {
+    let w = runnable(HELPER, RunGate::new(1, Duration::from_secs(30)));
+    // A program of the system, which the sandbox rules grant as it is.
+    symlink("/usr/bin/echo", w.base().join("cargo/bin/npm")).unwrap();
+    let manifest = w.proj.join("package.json");
+    std::fs::write(&manifest, r#"{"name":"a"}"#).unwrap();
+    let held = w
+        .host
+        .exec
+        .gate
+        .acquire(StageKey::Pane(PaneId::for_test(2)))
+        .await
+        .unwrap();
+    let asks = Asks::new(Decision::Sent);
+    let (d, _rx) = w.turn(&w.proj, asks.clone(), exec_set());
+    let running = tokio::spawn(async move { d.call(command("npm", &["install"], None)).await });
+    while !w.host.exec.gate.is_busy(key()) {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    change(&manifest);
+    drop(held);
+    let text = running.await.unwrap().text;
+    assert_eq!(asks.asked().len(), 1, "{text}");
+    text
+}
+
+const PACKAGE_CHANGED: &str = "package.json changed after the question; ask again";
+
+#[tokio::test]
+async fn a_package_json_edited_while_waiting_for_a_slot_is_not_run() {
+    let text = npm_install_after_a_wait(|manifest| {
+        std::fs::write(manifest, r#"{"scripts":{"preinstall":"true"}}"#).unwrap();
+    })
+    .await;
+    assert_eq!(text, PACKAGE_CHANGED);
+}
+
+#[tokio::test]
+async fn a_package_json_deleted_while_waiting_for_a_slot_is_not_run() {
+    let text = npm_install_after_a_wait(|manifest| {
+        std::fs::remove_file(manifest).unwrap();
+    })
+    .await;
+    assert_eq!(text, PACKAGE_CHANGED);
+}
+
+#[tokio::test]
+async fn an_untouched_package_json_runs_after_the_wait() {
+    let text = npm_install_after_a_wait(|_| ()).await;
+    assert!(text.starts_with("exit code 0 after "), "{text}");
+}

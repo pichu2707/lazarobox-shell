@@ -647,6 +647,13 @@ async fn attempt(host: &ToolHost, scope: &TurnScope, call: &Call, asked: Option<
     if !asked.folder.unchanged() {
         return fail(FOLDER_CHANGED);
     }
+    // So may the scripts. A manager with no `package.json` of its own walks
+    // up to a parent's, which nobody was shown.
+    let package = Package::read(&plan.folder.cwd);
+    let now = pin(&plan.request, &package);
+    if (now.is_some() && package.missing) || now != asked.pin {
+        return fail(PACKAGE_CHANGED);
+    }
     plan.folder = asked.folder;
     let done = go(host, plan, &nonce).await;
     drop(permit);
