@@ -29,6 +29,7 @@ use std::{cell::RefCell, collections::VecDeque};
 
 mod cleanup;
 mod deps;
+mod hand;
 mod launch;
 mod merge;
 pub(in crate::app) mod needs;
@@ -37,6 +38,9 @@ mod reach;
 mod result;
 mod side;
 mod usage;
+
+pub(in crate::app) use self::hand::HandAgent;
+use self::hand::{HAND_ASK, HAND_STOP, HAND_TASK, HAND_TEXT};
 pub(crate) use launch::{Mark, Opening};
 
 /// What a refused or unbound key says.
@@ -169,6 +173,7 @@ enum Mode {
 /// Why the agent of `tile` takes no text, when it does not.
 fn refuses_text(tile: &Tile) -> Option<&'static str> {
     match tile.chip {
+        _ if tile.hand => Some(HAND_TEXT),
         _ if matches!(tile.key, AgentKey::Worker(..)) => Some(WORKER),
         // A chat whose turn failed goes on with another message.
         Chip::Done | Chip::Failed | Chip::Cancelled if tile.term.is_some() => Some(ENDED),
@@ -866,6 +871,10 @@ impl App {
             })
         });
         tiles.extend(terms);
+        tiles.extend(self.hand_tiles().into_iter().map(|mut tile| {
+            tile.name = self.agent_name(tile.key);
+            tile
+        }));
         let lit = self.lit();
         for tile in &mut tiles {
             tile.lit = lit.contains(&tile.key);
@@ -1625,7 +1634,8 @@ impl App {
             return Vec::new();
         }
         // `+` is about no task: every other key follows the picked tile.
-        if key != '+' && !self.select_picked(NO_TASK) {
+        let by_hand = if key == 'x' { HAND_STOP } else { HAND_TASK };
+        if key != '+' && !self.select_picked(NO_TASK, by_hand) {
             return Vec::new();
         }
         let Some(board) = self.tasks.as_ref() else {
@@ -2148,7 +2158,8 @@ impl App {
 
     /// With a tile picked, a key about a task is about the task of its agent:
     /// selects it, or says why there is none and answers `false`.
-    pub(super) fn select_picked(&mut self, none: &'static str) -> bool {
+    /// `by_hand` is what a tile of a hand-started agent says instead.
+    pub(super) fn select_picked(&mut self, none: &'static str, by_hand: &'static str) -> bool {
         if !self.tiles_focused() {
             return true;
         }
@@ -2156,6 +2167,7 @@ impl App {
             return false;
         };
         let Some(owner) = tile.task else {
+            let none = if tile.hand { by_hand } else { none };
             self.notice = Some(self.no_task_line(tile.key.pane(), none).to_owned());
             return false;
         };
@@ -2401,6 +2413,9 @@ impl App {
 
     /// Why `y` and `n` do not answer the ask of `tile`, if they do not.
     fn card_refusal(&self, tile: &Tile) -> Option<&'static str> {
+        if tile.hand {
+            return Some(HAND_ASK);
+        }
         if tile.term.is_some() {
             return Some(TERM_NO_ASK);
         }

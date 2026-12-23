@@ -1252,8 +1252,9 @@ impl App {
         if chat.is_some() && !tab {
             return self.show_beside(pane);
         }
-        if let (false, Some(term)) = (tab, self.term_mut(pane)) {
-            let program = term.program;
+        let launched = self.term_mut(pane).map(|term| term.program);
+        let program = launched.or_else(|| self.hand_agent(pane).map(|a| a.program));
+        if let (false, Some(program)) = (tab, program) {
             self.notice = Some(format!(
                 "tasks: {program} is a terminal agent: it opens in its own tab"
             ));

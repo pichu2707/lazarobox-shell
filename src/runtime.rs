@@ -14,7 +14,7 @@ use std::{
     panic::{self, PanicHookInfo},
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
@@ -82,7 +82,10 @@ use crate::core::ai::tools::{
 };
 use crate::core::menu::feedback::{Request, SendReply};
 use crate::core::pty::Probe;
-use crate::core::tasks::launch::TaskGitReply;
+use crate::core::tasks::{
+    detect::{self, Reading},
+    launch::TaskGitReply,
+};
 use ai_detect::spawn_detection;
 use chat::Chats;
 use chat_store::StoreHandle;
@@ -1475,6 +1478,11 @@ async fn run_loop(
                 {
                     return Ok(());
                 }
+                if let Some(found) = panes.take_agents()
+                    && step(&mut app, AppEvent::Agents(found), panes)
+                {
+                    return Ok(());
+                }
                 // A desktop that did not show an alert: the status line does.
                 if let Some(body) = panes.take_lost_alert()
                     && step(&mut app, AppEvent::AlertUnshown(body), panes)
@@ -1498,6 +1506,9 @@ type DesktopSendFn = dyn FnMut(String, Option<Arc<AtomicBool>>);
 
 /// Starts the notification test: mode, sound flag, fallback flag.
 type TestSendFn = dyn FnMut(NotifyMode, bool, Option<Arc<AtomicBool>>);
+
+/// The terminal agents a reading of the panes found.
+type Agents = Arc<Mutex<Option<Vec<(PaneId, Reading)>>>>;
 
 /// Starts the managed llama-server with a model on a port.
 type ManageFn = dyn FnMut(PathBuf, u16);
@@ -1697,6 +1708,8 @@ struct Panes {
     roster: Option<(Roster, Option<PathBuf>)>,
     /// A background refresh of the roster is running.
     roster_busy: Arc<AtomicBool>,
+    /// What the last reading found in the panes, until the loop takes it.
+    agents: Agents,
     /// Turns the facts of a pane into its line; a test swaps in a slow one.
     roster_line: RosterLine,
 }
@@ -1751,6 +1764,7 @@ impl Panes {
             installer: None,
             roster: None,
             roster_busy: Arc::new(AtomicBool::new(false)),
+            agents: Agents::default(),
             roster_line: panes::line,
         }
     }
@@ -1761,16 +1775,16 @@ impl Panes {
         self
     }
 
-    /// The cheap step of reading the panes for `list_panes`, on the loop: per
-    /// pane its number, whether it is focused and a [`Probe`] (one ioctl so
+    /// The cheap step of reading the panes for `list_panes` and the
+    /// hand-started agents, on the loop: per pane its id, whether it is focused and a [`Probe`] (one ioctl so
     /// far). The `/proc` reads and the disk lookups run later, off the loop.
-    fn roster_probes(&self, focused: PaneId) -> Vec<(u32, bool, bool, Probe)> {
+    fn roster_probes(&self, focused: PaneId) -> Vec<(PaneId, bool, bool, Probe)> {
         let live = (self.handles.iter()).filter(|(id, _)| !self.ended.contains(id));
-        let live = live.map(|(id, h)| (id.number(), *id == focused, false, h.probe()));
+        let live = live.map(|(id, h)| (*id, *id == focused, false, h.probe()));
         // An ended pane has no program to read: its handle, if any, is dead.
         let gone = (self.ended.iter()).map(|id| {
             let nothing: Probe = Box::new(|| (None, None));
-            (id.number(), *id == focused, true, nothing)
+            (*id, *id == focused, true, nothing)
         });
         live.chain(gone).collect()
     }
@@ -1780,7 +1794,13 @@ impl Panes {
     fn refresh_roster(&self, focused: PaneId) {
         if let Some((roster, home)) = &self.roster {
             let probes = self.roster_probes(focused);
-            publish_roster(roster, home.as_deref(), probes, self.roster_line);
+            publish_roster(
+                roster,
+                home.as_deref(),
+                probes,
+                self.roster_line,
+                &self.agents,
+            );
         }
     }
 
@@ -1799,9 +1819,10 @@ impl Panes {
         let busy = BusyGuard(self.roster_busy.clone());
         let (roster, home, line) = (roster.clone(), home.clone(), self.roster_line);
         let probes = self.roster_probes(focused);
+        let agents = self.agents.clone();
         tokio::task::spawn_blocking(move || {
             let _busy = busy;
-            publish_roster(&roster, home.as_deref(), probes, line);
+            publish_roster(&roster, home.as_deref(), probes, line, &agents);
         });
     }
 
@@ -1822,6 +1843,11 @@ impl Panes {
         if std::mem::take(&mut self.bell) || late {
             self.host_out.push(BEL);
         }
+    }
+
+    /// The terminal agents of the last reading of the panes, once.
+    fn take_agents(&mut self) -> Option<Vec<(PaneId, Reading)>> {
+        self.agents.lock().ok()?.take()
     }
 
     /// The alert whose desktop notice did not go out, once.
@@ -2900,28 +2926,37 @@ impl Drop for BusyGuard {
 /// Turns the facts of one pane into its line.
 type RosterLine = fn(&Facts, Option<&Path>) -> String;
 
-/// Runs the probes, then stores one already-redacted line per pane, the
-/// focused one first and then in pane order: the raw argv never leaves this
-/// function. It reads `/proc` and looks files up on disk, so it runs off the
+/// Runs the probes, leaves in `agents` the terminal agent of each pane, then
+/// stores one already-redacted line per pane, the focused one first and then
+/// in pane order: the raw argv never leaves this function. It reads `/proc` and looks files up on disk, so it runs off the
 /// UI loop.
 fn publish_roster(
     roster: &Roster,
     home: Option<&Path>,
-    probes: Vec<(u32, bool, bool, Probe)>,
+    probes: Vec<(PaneId, bool, bool, Probe)>,
     line: RosterLine,
+    agents: &Agents,
 ) {
-    let mut facts: Vec<Facts> = (probes.into_iter())
-        .map(|(number, focused, ended, probe)| {
+    let read: Vec<(PaneId, Facts)> = (probes.into_iter())
+        .map(|(id, focused, ended, probe)| {
             let (cwd, fg) = probe();
-            Facts {
-                number,
+            let facts = Facts {
+                number: id.number(),
                 focused,
                 ended,
                 cwd,
                 fg,
-            }
+            };
+            (id, facts)
         })
         .collect();
+    // Before the disk lookups of the lines, which may stall.
+    let found = read.iter().filter(|(_, facts)| !facts.ended);
+    let found = found.map(|(id, f)| (*id, detect::reading(f.cwd.as_deref(), f.fg.as_ref())));
+    if let Ok(mut agents) = agents.lock() {
+        *agents = Some(found.collect());
+    }
+    let mut facts: Vec<Facts> = read.into_iter().map(|(_, facts)| facts).collect();
     facts.sort_by_key(|f| (!f.focused, f.number));
     roster.set(facts.iter().map(|f| line(f, home)).collect());
 }
@@ -4970,6 +5005,69 @@ mod tests {
             events,
             vec![AppEvent::Cwd(id(1), cwd.clone()), AppEvent::Cwd(id(2), cwd)]
         );
+    }
+
+    // #493: the argv of a hand-started agent is read to name it and goes no
+    // further than the reading.
+    #[test]
+    fn the_argv_of_a_hand_started_agent_reaches_no_event_notice_or_cell() {
+        const KEY: &str = "AAAABBBBZZZZZZZZ";
+        let (mut panes, _rx, _rec) = fake_panes(None);
+        panes.roster = Some((Roster::default(), None));
+        panes.spawn = Box::new(|_, _| {
+            Ok(Box::new(FakePty {
+                fg: Some(panes::Foreground {
+                    argv: vec!["claude".into(), "--api-key".into(), KEY.into()],
+                    cwd: Some("/srv/my-site".into()),
+                    group: 41,
+                }),
+                ..FakePty::default()
+            }))
+        });
+        panes.apply(vec![Effect::SpawnPane(PaneId::FIRST, spec())]);
+        let mut app = App::new(140, 30);
+        let key = |code, modifiers| AppEvent::Key(KeyEvent::new(code, modifiers));
+        app.update(AppEvent::Cwd(PaneId::FIRST, "/srv/my-site".into()));
+        app.update(key(KeyCode::Char(' '), KeyModifiers::CONTROL));
+        app.update(key(KeyCode::Char('B'), KeyModifiers::NONE));
+        assert!(app.board().is_some(), "{:?}", app.notice());
+        app.update(AppEvent::LocalMemory(
+            crate::core::ai::memory::local::port::LocalReply::Tasks {
+                pane: PaneId::FIRST,
+                seq: 1,
+                repo: Some("/srv/my-site".into()),
+                reply: crate::core::ai::memory::local::port::TasksReply::Loaded(
+                    crate::core::tasks::store::Store::empty(),
+                ),
+            },
+        ));
+        for _ in 0..2 {
+            panes.refresh_roster(PaneId::FIRST);
+            let found = panes.take_agents().expect("a reading");
+            assert_eq!(panes.take_agents(), None, "delivered once");
+            let event = AppEvent::Agents(found);
+            assert!(!format!("{event:?}").contains("AAAA"), "{event:?}");
+            app.update(event);
+        }
+        let tiles = app.board_tiles();
+        assert_eq!(tiles.len(), 1);
+        assert!(!format!("{tiles:?}").contains("AAAA"), "{tiles:?}");
+        app.update(key(KeyCode::Tab, KeyModifiers::NONE));
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 30)).unwrap();
+        for c in "ynidrmsaxcbhv".chars() {
+            app.update(key(KeyCode::Char(c), KeyModifiers::NONE));
+            let notice = app.notice().unwrap_or_default().to_owned();
+            assert!(!notice.contains("AAAA"), "{c}: {notice}");
+            terminal
+                .draw(|f| crate::ui::render(f, &app, &LazaroboxTheme::default()))
+                .unwrap();
+            let cells: String = (terminal.backend().buffer().content.iter())
+                .map(|cell| cell.symbol())
+                .collect();
+            assert!(cells.contains("claude"), "{c}");
+            assert!(!cells.contains("AAAA"), "{c}: {cells}");
+        }
     }
 
     // list_panes: the poll stores one already-redacted line per live pane, the

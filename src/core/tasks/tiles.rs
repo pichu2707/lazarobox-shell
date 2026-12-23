@@ -448,6 +448,8 @@ pub struct Tile {
     pub task: Option<TaskId>,
     /// The program of a terminal agent; `None` for a lazarobox chat.
     pub term: Option<&'static str>,
+    /// The user started that program in a shell: lazarobox only sees it run.
+    pub hand: bool,
     /// The approval the agent waits on, as the agents panel knows it.
     pub ask: Option<TileAsk>,
     /// The loadout chip of a task's agent: `ro · +1 mcp`; `None` with none.
@@ -464,10 +466,12 @@ impl Tile {
         (self.chip, self.status) = (chip, status_text(chip, elapsed));
     }
 
-    /// What a line to the agent is sent to: `#1`, `#1 claude`, `the chat`.
+    /// What a line to the agent is sent to: `#1`, `#1 claude`, `the chat`;
+    /// the name of a hand-started one has its program already.
     pub fn called(&self) -> String {
         let name = self.name.short();
-        (self.term).map_or(name.clone(), |program| format!("{name} {program}"))
+        let program = self.term.filter(|_| !self.hand);
+        program.map_or(name.clone(), |program| format!("{name} {program}"))
     }
 }
 
@@ -488,6 +492,9 @@ const USING_SECS: u64 = 2;
 
 /// What a waiting tile says when its ask is not shown whole.
 pub const ANSWER: &str = " · answer in the chat";
+
+/// Whether a hand-started agent waits for the user is not known.
+const WAITING_UNKNOWN: &str = " · waiting: no data";
 
 /// What the agent of a waiting tile asks, in at most `max` rows of `width`
 /// columns, and whether they show it whole: `y` and `n` answer only then. A
@@ -527,6 +534,9 @@ fn unbroken(text: &str, rows: &[String]) -> bool {
 
 /// The bottom row of a tile; `whole` is what [`ask_rows`] said of its ask.
 pub fn status_row(tile: &Tile, whole: bool) -> String {
+    if tile.hand {
+        return format!("{}{WAITING_UNKNOWN}", tile.status);
+    }
     let away = tile.chip == Chip::Waiting && !whole;
     format!("{}{}", tile.status, if away { ANSWER } else { "" })
 }
@@ -578,6 +588,7 @@ pub fn tile_of(row: &AgentRow, now: Instant) -> Tile {
         status: status_text(chip, row.elapsed(now)),
         task: row.task,
         term: None,
+        hand: false,
         ask: row.snap.ask.map(|ask| TileAsk {
             id: ask.id,
             full_view: ask.full_view,
@@ -610,10 +621,47 @@ pub fn term_tile(term: &Term, task: TaskId, tab: Option<usize>, now: Instant) ->
         status: status_text(chip, to.saturating_duration_since(from)),
         task: Some(task),
         term: Some(term.program),
+        hand: false,
         ask: None,
         loadout: None,
         lit: false,
         unseen: false,
+    }
+}
+
+/// The tile of a terminal agent the user started by hand: running for as
+/// long as it is seen, since `elapsed`. Nothing else is known of it.
+pub fn hand_tile(
+    program: &'static str,
+    pane: PaneId,
+    tab: Option<usize>,
+    elapsed: Duration,
+) -> Tile {
+    Tile {
+        key: AgentKey::Chat(pane),
+        chip: Chip::Running,
+        name: Name::default(),
+        place: place_of(tab, pane),
+        usage: Usage::of(program, "terminal"),
+        tools: None,
+        using: None,
+        status: status_text(Chip::Running, elapsed),
+        task: None,
+        term: Some(program),
+        hand: true,
+        ask: None,
+        loadout: None,
+        lit: false,
+        unseen: false,
+    }
+}
+
+/// `claude t1 p2 my-site`: with no task, its program, its place and its folder.
+pub fn hand_name(program: &str, pane: PaneId, tab: Option<usize>, folder: &str) -> Name {
+    Name {
+        project: String::new(),
+        number: format!("{program} {}", place_of(tab, pane)),
+        title: folder.to_owned(),
     }
 }
 

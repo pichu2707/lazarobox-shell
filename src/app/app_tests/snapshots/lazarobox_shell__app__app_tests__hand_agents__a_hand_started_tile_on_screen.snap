@@ -1,0 +1,34 @@
+---
+source: src/app/app_tests/hand_agents.rs
+expression: "screen(&a, (140, 30)).join(\"\\n\")"
+---
+Supervise · 2 tasks · 1 agents · 1 live · ✻ Claude 1 · these agents: no data
+#1 todo a                               ┌ claude t1 p1 my-site  ⠋ running ─────────────────────────────────────────────────────────────────┐
+  no live agent                         │thinking about the page                                                                           │
+#2 todo b                               │                                                                                                  │
+  no live agent                         │                                                                                                  │
+                                        │                                                                                                  │
+                                        │                                                                                                  │
+                                        │                                                                                                  │
+                                        │                                                                                                  │
+                                        │                                                                                                  │
+                                        │                                                                                                  │
+                                        │                                                                                                  │
+                                        │                                                                                                  │
+                                        │                                                                                                  │
+                                        │                                                                                                  │
+                                        │                                                                                                  │
+                                        │                                                                                                  │
+                                        │                                                                                                  │
+                                        │                                                                                                  │
+                                        │                                                                                                  │
+                                        │                                                                                                  │
+                                        │                                                                                                  │
+                                        │                                                                                                  │
+                                        │                                                                                                  │
+                                        │⚙ no data                                                                                         │
+                                        │✻ Claude · terminal · no data                                                                     │
+                                        │running 12s · waiting: no data                                                                    │
+                                        └──────────────────────────────────────────────────────────────────────────────────────────────────┘
+2 tasks · 1 agents · 1 live · Enter open · a agent · o chat · + new · i type · Tab tiles · 0-9 go to # · z chat size · Esc Esc close
+ ◐ TASKS  /launch                                                                                                                    zsh

@@ -133,6 +133,7 @@ mod tests {
             status: String::new(),
             task: task.map(TaskId),
             term: None,
+            hand: false,
             ask: None,
             loadout: None,
             lit: false,

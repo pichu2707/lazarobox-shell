@@ -261,6 +261,9 @@ impl App {
     /// the title of its chat with no task.
     pub fn agent_name(&self, agent: AgentKey) -> tiles::Name {
         let pane = agent.pane();
+        if let Some(name) = self.hand_name(pane) {
+            return name;
+        }
         let (key, board) = (self.task_key_of(pane), self.tasks.as_ref());
         let own = board.filter(|b| key.is_some_and(|key| b.repo() == key.repo));
         let project = match (key, own) {

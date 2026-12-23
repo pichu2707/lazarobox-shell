@@ -77,6 +77,8 @@ const KEYS_TILES: [&str; 11] = [
     "z chat size",
     "+ new",
 ];
+/// The keys that work on the tile of a hand-started agent.
+const KEYS_HAND: [&str; 4] = ["Enter open", "g its tab", "Tab tasks", "o chat"];
 /// The same while a line is typed in the card.
 const KEYS_TYPING: &str = "Enter sends · Esc cancels";
 const KEY_BOARD: &str = "Ctrl+Space h board";
@@ -854,8 +856,14 @@ impl<'a> TaskBoard<'a> {
         let drawn = self.app.drawn_chat().map(|(chat, _)| AgentKey::Chat(chat));
         let text = if let Some(to) = to.filter(|_| target != drawn) {
             // `+ new` still has room at 80 columns.
-            let lead = ["keys go to", "keys:"][usize::from(width < 100)];
-            footer_from(format!("{lead} {}", to.short()), totals, tiles, width)
+            // Nothing is typed to a hand-started agent.
+            if target.is_some_and(|key| self.app.is_hand(key)) {
+                let first = format!("keys: {}", to.short());
+                footer_keys(first, totals, (tiles, &KEYS_HAND), width)
+            } else {
+                let lead = ["keys go to", "keys:"][usize::from(width < 100)];
+                footer_from(format!("{lead} {}", to.short()), totals, tiles, width)
+            }
         } else if totals.waiting > others {
             let chat = self.app.drawn_chat().map(|(chat, _)| chat);
             let way = ["open it", "o"][usize::from(self.app.is_board_chat(chat))];
@@ -1374,6 +1382,7 @@ mod tests {
             status: status.into(),
             task: None,
             term: None,
+            hand: false,
             ask: None,
         }
     }

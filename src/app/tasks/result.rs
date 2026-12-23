@@ -139,7 +139,8 @@ impl App {
             return Vec::new();
         };
         let Some(owner) = tile.task else {
-            self.notice = Some(self.no_task_line(tile.key.pane(), NO_TASK).to_owned());
+            let none = if tile.hand { HAND_TASK } else { NO_TASK };
+            self.notice = Some(self.no_task_line(tile.key.pane(), none).to_owned());
             return Vec::new();
         };
         let store = self
@@ -224,7 +225,7 @@ impl App {
 
     /// `v`: the result line of the selected task, or the picked tile's.
     pub(super) fn open_result(&mut self) {
-        if !self.select_picked(NO_TASK) {
+        if !self.select_picked(NO_TASK, HAND_TASK) {
             return;
         }
         let Some(board) = self.tasks.as_mut() else {

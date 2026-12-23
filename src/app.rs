@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -61,6 +61,7 @@ use crate::core::{
     pty::{PtyEvent, SpawnSpec},
     tasks::{
         TaskId,
+        detect::Reading,
         launch::{Link, TaskGitCmd, TaskGitReply, TaskKey},
     },
     update::{Fallback, InstallEnv, UpdateAction},
@@ -223,6 +224,9 @@ pub enum AppEvent {
     Pty(PaneId, PtyEvent),
     /// A pane's child working directory, as last read by the runtime.
     Cwd(PaneId, PathBuf),
+    /// Which terminal agent each pane runs in the foreground, as the runtime
+    /// classified it: never the argv.
+    Agents(Vec<(PaneId, Reading)>),
     /// Spawning the child of a pane failed; carries the error text.
     SpawnFailed(PaneId, String),
     /// The runtime wrote the menu draft to `config.toml`.
@@ -1406,6 +1410,8 @@ pub struct App {
     launch_reads: u64,
     /// The agents of each task of any repository, in memory only.
     task_links: HashMap<TaskKey, Vec<Link>>,
+    /// The terminal agents started by hand, by their pane (#493).
+    hand_agents: BTreeMap<PaneId, tasks::HandAgent>,
     /// The shell opened beside the chat of each task, by the task's worktree:
     /// a task number is only unique within one repository.
     task_shells: HashMap<PathBuf, PaneId>,
@@ -1542,6 +1548,7 @@ impl App {
                 })
             },
             task_links: HashMap::new(),
+            hand_agents: BTreeMap::new(),
             task_shells: HashMap::new(),
             board_chats: HashMap::new(),
             task_opening: HashMap::new(),
@@ -2553,7 +2560,7 @@ impl App {
         // Output, the mouse and the animation move no agent between states.
         let observes = !matches!(
             event,
-            AppEvent::Pty(..) | AppEvent::Mouse(_) | AppEvent::AnimTick
+            AppEvent::Pty(..) | AppEvent::Mouse(_) | AppEvent::AnimTick | AppEvent::Agents(_)
         );
         let by_key = matches!(event, AppEvent::Key(_));
         let beside = self.board_split();
@@ -2578,6 +2585,7 @@ impl App {
             }
             AppEvent::Cwd(id, cwd) if self.is_shell(id) => self.on_cwd(id, cwd),
             AppEvent::Pty(..) | AppEvent::Cwd(..) => Vec::new(),
+            AppEvent::Agents(found) => self.on_agents_seen(found),
             AppEvent::Run(id, event) => self.on_run(id, event),
             AppEvent::FolderProbed {
                 pane,
@@ -4463,7 +4471,9 @@ impl App {
             }
             PtyEvent::Output(bytes) => {
                 // Panes of hidden tabs are not on screen: feed them, don't redraw.
-                self.dirty |= self.tab().tree.leaves().contains(&id);
+                // The board shows the screen of a hand-started agent.
+                self.dirty |= self.tab().tree.leaves().contains(&id)
+                    || self.tasks.is_some() && self.hand_agent(id).is_some();
                 let now = (self.clock)();
                 let mut cwd_changed = false;
                 let reply = self
@@ -10163,6 +10173,7 @@ mod app_tests {
     mod board_scroll;
     mod board_usage;
     mod board_zero;
+    mod hand_agents;
     /// The GitHub star prompt (goal #744).
     mod star;
     mod task_brief;

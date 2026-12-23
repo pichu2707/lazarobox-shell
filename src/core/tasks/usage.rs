@@ -279,6 +279,7 @@ mod tests {
             status: String::new(),
             task: None,
             term: None,
+            hand: false,
             ask: None,
             loadout: None,
             unseen: false,
