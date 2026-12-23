@@ -2281,7 +2281,7 @@ fn every_hint() -> Vec<Hint> {
 
 /// The hints of a commit or a push that ran.
 fn after_hints() -> Vec<Hint> {
-    use super::git::{commit_finished, head_unmoved, head_unreadable};
+    use super::git::{commit_finished, commit_unproven, head_unmoved, head_unreadable};
     use crate::core::ai::tools::git::remote::notice::{NetFailure, PushEnd};
     let url =
         crate::core::ai::tools::git::remote::url::check_url("ssh://git@hosts.invalid/o/r.git")
@@ -2294,6 +2294,7 @@ fn after_hints() -> Vec<Hint> {
         PushEnd::Unclear,
     ];
     let mut all = vec![
+        commit_unproven("lazarobox lost track of git after it ran", true),
         commit_finished("0123456789", "a hook or the 120 s limit", ""),
         commit_finished(
             "0123456789",
@@ -2334,6 +2335,10 @@ fn unconfirmed_never_asks_for_a_repeat() {
             "do not push again",
             "do not push this commit again",
             "do not commit again",
+            "commit again only if the approved commit is not in the log",
+            "push again only if they ask",
+            "commit again only if the approved commit is not in the log",
+            "push again only if they ask",
         ] {
             rest = rest.replace(said, "");
         }

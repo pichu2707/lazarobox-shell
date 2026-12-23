@@ -410,7 +410,13 @@ fn before_any_data(raw: &str, exit: Option<i32>) -> Option<NetFailure> {
     let text = own_words(raw);
     let any = |signs: &[&str]| signs.iter().any(|sign| text.contains(sign));
     // These say the data was already going out, whatever follows them.
-    if any(&["rpc failed", "unexpected disconnect"]) {
+    let went_out = [
+        "rpc failed",
+        "unexpected disconnect",
+        "hung up unexpectedly",
+        "early eof",
+    ];
+    if any(&went_out) {
         return None;
     }
     // A network error alone can also end a connection that was already in use.
@@ -469,7 +475,11 @@ impl PushEnd {
 pub fn push_unclear(branch: &str, sha: &str) -> Hint {
     let why =
         "the push ended without a clear answer for the branch; it may have reached the remote";
-    push_answered(why.to_owned(), branch, Some(sha))
+    let sha = sha.get(..7).unwrap_or(sha);
+    let fix = format!(
+        "read any server words below and run git_fetch: if origin/{branch} is at {sha} it arrived; if not, tell the user why and push again only if they ask"
+    );
+    Hint::model(Cond::PushAnswered, why, fix)
 }
 
 fn no_answer(host: &str, limit: Duration) -> String {
@@ -1232,6 +1242,35 @@ mod tests {
         }
     }
 
+    // A connection that ended on git was made, whatever another line says.
+    #[test]
+    fn a_dropped_connection_is_never_told_as_unsent() {
+        for said in [
+            "ssh: connect to host h port 22: Connection refused",
+            "git@h: Permission denied (publickey).",
+        ] {
+            for drop in [
+                "fatal: the remote end hung up unexpectedly",
+                "fatal: early EOF",
+            ] {
+                let raw = format!("{said}\n{drop}");
+                let end = judge_push(&raw, Some(128), None, false);
+                assert_eq!(end, PushEnd::Unclear, "{raw}");
+            }
+        }
+    }
+
+    // The words below may be a plain refusal, so both ways are said.
+    #[test]
+    fn an_unclear_push_says_to_read_the_server_words_and_when_to_push_again() {
+        let text = push_unclear("feat/x", "0123456789").to_string();
+        let (_, fix) = text.split_once(". Fix: ").expect(&text);
+        assert_eq!(
+            fix,
+            "read any server words below and run git_fetch: if origin/feat/x is at 0123456 it arrived; if not, tell the user why and push again only if they ask"
+        );
+    }
+
     // Each end of a push that is not a success has its hint.
     #[test]
     fn the_hint_of_a_push_end_says_what_happened_and_what_to_look_at() {
@@ -1243,15 +1282,25 @@ mod tests {
         for end in [PushEnd::Pushed, PushEnd::UpToDate] {
             assert_eq!(hint(end), None);
         }
-        for (end, why) in [
-            (PushEnd::TimedOut, "may or may not have reached it"),
-            (PushEnd::Unclear, "without a clear answer"),
+        for (end, why, arrived, again) in [
+            (
+                PushEnd::TimedOut,
+                "may or may not have reached it",
+                "origin/feat/x at 0123456 means",
+                "do not push again",
+            ),
+            (
+                PushEnd::Unclear,
+                "without a clear answer",
+                "origin/feat/x is at 0123456 it arrived",
+                "push again only if they ask",
+            ),
         ] {
             let text = hint(end).unwrap();
             assert!(text.starts_with("unconfirmed: push_answered: "), "{text}");
             assert!(text.contains(why), "{text}");
-            assert!(text.contains("origin/feat/x at 0123456 means"), "{text}");
-            assert!(text.contains("do not push again"), "{text}");
+            assert!(text.contains(arrived), "{text}");
+            assert!(text.contains(again), "{text}");
         }
         let text = hint(PushEnd::Rejected(NetFailure::NonFastForward)).unwrap();
         assert!(text.starts_with("refused: remote_took_it: "), "{text}");

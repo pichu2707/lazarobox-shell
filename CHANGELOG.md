@@ -13,7 +13,7 @@ baseline.
 ### Changed
 
 - **`git_commit` says when a commit may exist (#1067, third part).** HEAD is read before and after the commit. A commit that was made while git did not end well (a hook that hangs, the 120 s limit), a success that left HEAD where it was, and a HEAD that cannot be read afterwards are `unconfirmed:` results that say to look with `git_log` and `git_status` before committing again, instead of `git failed` or a plain success. A HEAD that moved is told as your commit, and a reset is suggested, only when its parent and message are the approved ones.
-- **`git_push` says whether the push happened (#1067, third part).** It is judged by what the remote answered for the branch. A rejection and a failure before any data went out are `refused:`; a timeout while sending, an end with no clear answer and a push whose tip lazarobox could not record are `unconfirmed:` and say to run `git_fetch` and not to push again. A `remote failed to report status` is no longer told as a rejection.
+- **`git_push` says whether the push happened (#1067, third part).** It is judged by what the remote answered for the branch. A rejection and a failure before any data went out are `refused:`; a timeout while sending, an end with no clear answer and a push whose tip lazarobox could not record are `unconfirmed:` and say to run `git_fetch` to look before any new push. A `remote failed to report status` is no longer told as a rejection.
 
 ## [1.65.0] - 2026-12-23
 
