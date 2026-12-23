@@ -143,7 +143,7 @@ plan ──> ready ──> plan_remote ──> prepare ── Err(Hint) ──> 
 
 1. Read HEAD (`head_commit_argv`): a commit, or none on an unborn branch. If it cannot be read, stop with `git failed`: nothing ran.
 2. `write-tree`, the byte-for-byte recheck and `git commit`, as today.
-3. Read HEAD again, **whatever way git ended**, with the 30 s read limit. This includes an `Err` from `exec`: the runner can fail to reap the process after git ran (`runner.rs:424`), and today the `?` at `git.rs:749` then reports `could not run git`. That counts as "ended badly".
+3. Read HEAD again, **whatever way git ended**, with the 30 s read limit. Both reads name the git dir the preflight verified (`--git-dir`): with a broken `HEAD`, discovery would go on to a repository further up and report its commit. This includes an `Err` from `exec`: the runner can fail to reap the process after git ran (`runner.rs:424`), and today the `?` at `git.rs:749` then reports `could not run git`. That counts as "ended badly".
 4. Judge with a pure function, `judge_commit(ended_well, before, after)`.
 
 | git ended | HEAD after | Result |
