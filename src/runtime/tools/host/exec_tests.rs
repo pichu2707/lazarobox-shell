@@ -507,6 +507,19 @@ async fn an_approved_command_with_an_absolute_cwd_runs_in_that_folder() {
     assert!(out.text.contains(&format!("{sub}\n")), "{}", out.text);
 }
 
+// A resolved folder that would not show as it is cannot be asked about.
+#[tokio::test]
+async fn a_folder_that_would_not_show_as_it_is_is_refused_before_it_asks() {
+    let w = world();
+    std::fs::create_dir_all(w.proj.join("two  spaces")).unwrap();
+    std::os::unix::fs::symlink(w.proj.join("two  spaces"), w.proj.join("link")).unwrap();
+    let asks = Asks::new(Decision::Sent);
+    let (d, _rx) = w.turn(&w.proj, asks.clone(), exec_set());
+    let out = d.call(command("cargo", &["test"], Some("link"))).await;
+    assert_eq!(out.text, "command cannot be shown safely");
+    assert!(asks.asked().is_empty());
+}
+
 // What the user reads is what runs: text that would not show as it is is refused.
 #[tokio::test]
 async fn an_argument_that_would_not_show_as_it_is_is_refused() {
