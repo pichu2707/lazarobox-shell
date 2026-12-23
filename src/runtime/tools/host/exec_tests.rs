@@ -2294,3 +2294,35 @@ async fn a_folder_that_may_not_be_listed_still_runs() {
         );
     }
 }
+
+/// A `run_command` as the engines parse it, with `cwd` as the model wrote it.
+fn parsed(cwd: Option<&str>) -> Call {
+    let mut args = json!({"program": "cargo", "args": ["test"]});
+    if let Some(cwd) = cwd {
+        args["cwd"] = Value::from(cwd);
+    }
+    let none = Default::default();
+    crate::core::ai::tools::parse_call_in("run_command", &args, &none, exec_set()).unwrap()
+}
+
+// Spec ("Empty cwd"): `""` is the call that leaves `cwd` out, in the record
+// of the call, in the question and in where it starts.
+#[tokio::test]
+async fn an_empty_cwd_is_the_same_call_as_none() {
+    assert_eq!(parsed(Some("")), parsed(None));
+    assert_ne!(parsed(Some(" ")), parsed(None));
+    let w = runnable(HELPER, gate());
+    let mut seen = Vec::new();
+    for cwd in [None, Some("")] {
+        let asks = Asks::new(Decision::Sent);
+        let (d, _rx) = w.turn(&w.proj, asks.clone(), exec_set());
+        let out = d.call(parsed(cwd)).await;
+        assert!(
+            out.text.contains(&format!("{}\n", w.proj.display())),
+            "{cwd:?}: {}",
+            out.text
+        );
+        seen.push(asks.asked());
+    }
+    assert_eq!(seen[0], seen[1]);
+}

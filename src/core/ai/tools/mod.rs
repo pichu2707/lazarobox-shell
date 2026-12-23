@@ -1453,7 +1453,15 @@ fn parse_built_in(name: &str, args: &Value, set: FamilySet) -> Result<Call, Tool
         }),
         "propose_batch" => Ok(Call::ProposeBatch),
         "needs_specification" => Ok(Call::NeedsSpecification { what: text }),
-        "run_command" => Ok(Call::RunCommand { args: args.clone() }),
+        "run_command" => {
+            let mut args = args.clone();
+            // `cwd: ""` names no folder. It is left out here, so that whoever
+            // reads the call meets one form of it.
+            if args["cwd"] == "" {
+                args.as_object_mut().map(|args| args.remove("cwd"));
+            }
+            Ok(Call::RunCommand { args })
+        }
         "list_panes" => Ok(Call::ListPanes),
         "read_pane" => Ok(Call::ReadPane {
             pane: int(&parsed, "pane").unwrap_or_default(),

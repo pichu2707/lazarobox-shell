@@ -345,7 +345,7 @@ pub fn parse_run(args: &Value, scripts: &[String]) -> Result<RunRequest, RunErro
     };
     let program =
         check(text("program").unwrap_or_default(), &list, scripts).map_err(RunError::Refused)?;
-    let cwd = match text("cwd") {
+    let cwd = match text("cwd").filter(|cwd| !cwd.is_empty()) {
         Some(cwd) => plain_relative(cwd).ok_or(RunError::Refused(Refusal::Path))?,
         None => PathBuf::new(),
     };
@@ -933,6 +933,15 @@ mod tests {
         assert_eq!(dot.cwd, std::path::PathBuf::new());
     }
 
+    // Spec ("Empty cwd"): the empty string is no folder named, so the root.
+    #[test]
+    fn an_empty_cwd_is_the_root() {
+        let args = serde_json::json!({"program": "cargo", "args": ["test"]});
+        let mut empty = args.clone();
+        empty["cwd"] = "".into();
+        assert_eq!(req(empty), req(args));
+    }
+
     // Spec (Refusals before start, "Cwd outside the root"): refused with
     // `path not available`.
     #[test]
@@ -944,7 +953,6 @@ mod tests {
             "a/../..",
             "~",
             "~/x",
-            "",
             "  ",
             "a\u{200b}b",
         ] {
