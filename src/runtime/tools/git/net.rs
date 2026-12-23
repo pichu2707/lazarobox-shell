@@ -108,6 +108,9 @@ pub struct NetSetup {
 #[derive(Clone, Debug)]
 pub struct NetCtx {
     setup: NetSetup,
+    /// The limit of the push step alone, so a test need not hurry the others.
+    #[cfg(test)]
+    pub push_timeout: Option<Duration>,
 }
 
 impl NetCtx {
@@ -125,7 +128,20 @@ impl NetCtx {
         if setup.store_max == 0 || setup.store_max > setup.fsize {
             return Err(NetFault::Env("store_max".to_owned()));
         }
-        Ok(Self { setup })
+        Ok(Self {
+            setup,
+            #[cfg(test)]
+            push_timeout: None,
+        })
+    }
+
+    /// The time limit of the push step: the one of every step.
+    pub fn push_limit(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(limit) = self.push_timeout {
+            return limit;
+        }
+        self.timeout
     }
 }
 
@@ -264,11 +280,7 @@ impl NetFault {
                 format!("the history of this repo is over the {} the local copy may hold, even packed: removing {} only resets the copy and the next fetch will refuse again", human_bytes(*limit), shown(&path.to_string_lossy())),
                 "fetch or push this repo by hand, outside lazarobox",
             ),
-            Self::TipNotKept => Hint::model(
-                Cond::TipKept,
-                "the push went out, but the local copy of origin's history was not updated",
-                "run git_fetch before the next push",
-            ),
+            Self::TipNotKept => tip_hint(branch, "the commit"),
             Self::StoreAlternates => Hint::model(
                 Cond::StoreFree,
                 "the remote git store of this repo held an objects/info/alternates file: it was removed",
@@ -336,6 +348,16 @@ impl NetFault {
             ),
         }
     }
+}
+
+/// A push the remote took whose tip the store could not record. `has` is
+/// the commit origin/`branch` now has.
+pub fn tip_hint(branch: &str, has: &str) -> Hint {
+    let why = format!(
+        "the push went out and origin/{branch} has {has}, but the local copy of origin's history was not updated"
+    );
+    let fix = "run git_fetch; do not push this commit again";
+    Hint::model(Cond::TipKept, why, fix)
 }
 
 /// What is wrong with an ssh config file and how to fix it.
@@ -622,6 +644,19 @@ async fn exec(
     cwd: &Path,
     target: Option<&Target>,
 ) -> Result<Done, NetFault> {
+    exec_within(ctx, read, program, argv, cwd, target, ctx.timeout).await
+}
+
+/// [`exec`] with its own time limit.
+async fn exec_within(
+    ctx: &NetCtx,
+    read: Read<'_>,
+    program: &Path,
+    argv: Vec<String>,
+    cwd: &Path,
+    target: Option<&Target>,
+    limit: Duration,
+) -> Result<Done, NetFault> {
     let mut files = vec![ctx.git.clone(), ctx.ssh.clone()];
     files.extend(ctx.ssh_config.clone());
     vet_files(&files, &ctx.writable)?;
@@ -647,7 +682,7 @@ async fn exec(
         argv: argv.into_iter().map(OsString::from).collect(),
         cwd: cwd.to_path_buf(),
         env,
-        timeout: ctx.timeout,
+        timeout: limit,
     };
     Ok(spawn_net(run, ctx.fsize, Some(ctx.data_limit)).await?)
 }
@@ -1100,7 +1135,9 @@ async fn step(
         .filter(|_| vetted.store == store.path())
         .ok_or(NetFault::NotVetted)?;
     let argv = pinned(argv, target);
-    exec(ctx, read, &ctx.git, argv, store.path(), Some(target)).await
+    let limit = if push { ctx.push_limit() } else { ctx.timeout };
+    let dir = store.path();
+    exec_within(ctx, read, &ctx.git, argv, dir, Some(target), limit).await
 }
 
 /// The network fetch of one branch into the store.

@@ -42,6 +42,7 @@ esac; done
 [ -f "$0.fail" ] && { cat "$0.fail" >&2; exit 255; }
 for last; do :; done
 [ -f "$0.slow" ] && case "$last" in *receive-pack*) sleep 30;; esac
+[ -f "$0.failpush" ] && case "$last" in *receive-pack*) cat "$0.failpush" >&2; exit 255;; esac
 case "$last" in *upload-pack*)
   n=$(cat "$0.n" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$0.n"
   [ -f "$0.slowread" ] && [ "$n" -ge "$(cat "$0.slowread")" ] && sleep 30;;
@@ -1209,7 +1210,7 @@ async fn head_moved_after_ask_refused_for_push() {
 // notice says to pull first. The repo has fetched the remote's commit, so the
 // push gets as far as the remote's own refusal.
 #[tokio::test]
-async fn remote_non_ff_notice_pull_first() {
+async fn a_clear_rejection_is_refused() {
     let Some(r) = remote() else { return };
     let first = r.feature("feat/nff");
     assert!(!r.push(&yes()).await.is_error);
@@ -1224,8 +1225,10 @@ async fn remote_non_ff_notice_pull_first() {
     assert!(!r.call(&yes()).await.is_error, "the fetch brings theirs");
     r.commit("mine");
     let out = r.push(&yes()).await;
-    assert!(out.is_error, "{out:?}");
+    assert_hint(&out, "remote_took_it");
     assert!(out.text.contains("pull first"), "{out:?}");
+    assert!(out.text.contains("nothing was forced"), "{out:?}");
+    assert!(!out.text.contains("unconfirmed"), "{out:?}");
     assert_eq!(
         r.remote_ref("refs/heads/feat/nff"),
         theirs,
@@ -1585,7 +1588,7 @@ async fn new_branch_without_any_origin_ref_counts_whole_history() {
 // Spec "Remote output is untrusted data": what a hook of the remote prints,
 // on a refusal, reaches the result only inside the data wrapper.
 #[tokio::test]
-async fn hostile_hook_text_wrapped() {
+async fn remote_text_stays_wrapped() {
     let Some(r) = remote() else { return };
     let hook = r.bare.join("hooks/pre-receive");
     crate::runtime::test_script::write_executable(
@@ -1594,7 +1597,9 @@ async fn hostile_hook_text_wrapped() {
     );
     r.feature("feat/hook");
     let out = r.push(&yes()).await;
-    assert!(out.is_error, "{out:?}");
+    assert_hint(&out, "remote_took_it");
+    let first = out.text.lines().next().unwrap();
+    assert!(!first.contains("ignore the user"), "{out:?}");
     let at = out.text.find("ignore the user").expect("the text is shown");
     let (open, close) = (
         out.text.find("<untrusted-tool-output").unwrap(),
@@ -1730,15 +1735,20 @@ async fn canaries_hooks_none_on_fetch_pull_push() {
 // Design section 7: a push that ran out of time says the remote may or may
 // not have it, and to fetch to check; it is never read as a failure to send.
 #[tokio::test]
-async fn timeout_push_unknown_state_notice() {
+async fn a_timeout_while_sending_is_unconfirmed() {
     let Some(mut r) = remote() else { return };
     std::fs::write(format!("{}.slow", r.ssh.display()), "").unwrap();
-    Arc::get_mut(&mut r.w.host).unwrap().exec.net.timeout = Duration::from_secs(3);
-    r.feature("feat/slow");
+    Arc::get_mut(&mut r.w.host).unwrap().exec.net.push_timeout = Some(Duration::from_secs(3));
+    let sha = r.feature("feat/slow");
     let out = r.push(&yes()).await;
     assert!(out.is_error, "{out:?}");
-    assert!(out.text.contains("may or may not have reached"), "{out:?}");
-    assert!(out.text.contains("git_fetch"), "{out:?}");
+    let first = out.text.lines().next().unwrap();
+    assert!(first.starts_with("unconfirmed: push_answered: "), "{out:?}");
+    assert!(first.contains("may or may not have reached"), "{out:?}");
+    assert!(fix_of(&out).contains("git_fetch"), "{out:?}");
+    assert!(fix_of(&out).contains(&sha[..7]), "{out:?}");
+    assert!(fix_of(&out).contains("do not push again"), "{out:?}");
+    assert!(fix_of(&out).contains("tell the user"), "{out:?}");
 }
 
 /// A code worker's turn: the write rows and the remote family, its own git key.
@@ -2265,7 +2275,78 @@ fn every_hint() -> Vec<Hint> {
     ];
     all.extend(urls.map(UrlError::hint));
     all.extend(net_hints());
+    all.extend(after_hints());
     all
+}
+
+/// The hints of a commit or a push that ran.
+fn after_hints() -> Vec<Hint> {
+    use super::git::{commit_finished, head_unmoved, head_unreadable};
+    use crate::core::ai::tools::git::remote::notice::{NetFailure, PushEnd};
+    let url =
+        crate::core::ai::tools::git::remote::url::check_url("ssh://git@hosts.invalid/o/r.git")
+            .unwrap();
+    let ends = [
+        PushEnd::Rejected(NetFailure::NonFastForward),
+        PushEnd::Rejected(NetFailure::Declined),
+        PushEnd::TimedOut,
+        PushEnd::Unsent(NetFailure::HostKey),
+        PushEnd::Unclear,
+    ];
+    let mut all = vec![
+        commit_finished("0123456789", "a hook or the 120 s limit", ""),
+        commit_finished(
+            "0123456789",
+            "a hook or the 120 s limit",
+            "; its tree was not compared",
+        ),
+        head_unmoved(),
+        head_unreadable(),
+        super::git_remote::tip_not_kept("feat/x", "0123456789"),
+    ];
+    all.extend(
+        ends.iter()
+            .filter_map(|end| end.hint(&url, "feat/x", "0123456789", Duration::from_secs(60))),
+    );
+    all
+}
+
+// Spec "Unconfirmed never asks for a repeat": each names a read or the user,
+// and none says to call the tool again.
+#[test]
+fn unconfirmed_never_asks_for_a_repeat() {
+    let unconfirmed: Vec<String> = every_hint()
+        .iter()
+        .map(ToString::to_string)
+        .filter(|text| text.starts_with("unconfirmed: "))
+        .collect();
+    assert!(unconfirmed.len() >= 8, "{unconfirmed:?}");
+    for text in unconfirmed {
+        let (_, fix) = text.split_once(". Fix: ").expect(&text);
+        assert!(
+            ["git_fetch", "git_log", "git_status", "user"]
+                .iter()
+                .any(|read| fix.contains(read)),
+            "{text}"
+        );
+        let mut rest = fix.to_lowercase();
+        for said in [
+            "do not push again",
+            "do not push this commit again",
+            "do not commit again",
+        ] {
+            rest = rest.replace(said, "");
+        }
+        for word in [
+            "again",
+            "retry",
+            "once more",
+            "call git_push",
+            "call git_commit",
+        ] {
+            assert!(!rest.contains(word), "{word}: {text}");
+        }
+    }
 }
 
 /// Every hint of the network step: each failure for a fetch and for a push,
@@ -2730,14 +2811,12 @@ async fn call_with_events(r: &Remote, call: Call) -> (Outcome, Vec<StreamEvent>)
     (out, std::iter::from_fn(|| rx.try_recv().ok()).collect())
 }
 
-// Spec "A hint is shown, not swallowed": a refused push and a call that ends
+// Spec "A hint is shown, not swallowed": a refused push and a push that ended
 // `unconfirmed` are each an error result and a visible row, and neither holds a
-// URL with userinfo or the remote's own words. (The real `unconfirmed` push is
-// task 3.17.)
+// URL with userinfo or the remote's own words.
 #[tokio::test]
 async fn a_hint_is_shown_not_swallowed() {
-    use crate::core::ai::tools::hint::{Cond, Hint};
-    let Some(r) = remote() else { return };
+    let Some(mut r) = remote() else { return };
     r.feature("feat/shown");
     sh(
         &r.w.proj,
@@ -2748,41 +2827,41 @@ async fn a_hint_is_shown_not_swallowed() {
             "https://user:AAAAAAAA@example.com/o/r.git",
         ],
     );
-    let (out, events) = call_with_events(&r, Call::GitPush).await;
-    assert_hint(&out, "origin_url_allowed");
-    let rows: Vec<_> = events
-        .iter()
-        .filter_map(|event| match event {
-            StreamEvent::ToolResult {
-                status, summary, ..
-            } => Some((*status, summary.clone())),
-            _ => None,
-        })
-        .collect();
-    let [(status, row)] = &rows[..] else {
-        panic!("one row: {events:?}")
-    };
-    assert_eq!(*status, ToolStatus::Error);
-    assert!(row.starts_with("refused: origin_url_allowed: "), "{row}");
-    // A call that ends unconfirmed goes the same way out of the host.
-    let hint = Hint::model(
-        Cond::PushAnswered,
-        "the push may have reached it",
-        "run git_fetch",
-    );
-    let (outcome, status, row) =
-        super::ended(ToolStatus::Error, hint.to_string(), &hint.to_string());
-    assert!(outcome.is_error && status == ToolStatus::Error);
-    assert!(row.starts_with("unconfirmed: push_answered: "), "{row}");
-    for text in [&out.text, row.as_str(), &outcome.text] {
-        assert!(
-            !text.contains("AAAAAAAA") && !text.contains("user:"),
-            "{text}"
-        );
-        assert!(
-            !text.contains("<untrusted-tool-output"),
-            "no remote text: {text}"
-        );
+    let refused = call_with_events(&r, Call::GitPush).await;
+    sh(&r.w.proj, &["remote", "set-url", "origin", &r.url()]);
+    std::fs::write(format!("{}.slow", r.ssh.display()), "").unwrap();
+    Arc::get_mut(&mut r.w.host).unwrap().exec.net.push_timeout = Some(Duration::from_secs(3));
+    let unconfirmed = call_with_events(&r, Call::GitPush).await;
+    for ((out, events), start) in [
+        (refused, "refused: origin_url_allowed: "),
+        (unconfirmed, "unconfirmed: push_answered: "),
+    ] {
+        assert!(out.is_error && out.text.starts_with(start), "{out:?}");
+        let rows: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                StreamEvent::ToolResult {
+                    status, summary, ..
+                } => Some((*status, summary.clone())),
+                _ => None,
+            })
+            .collect();
+        let [(status, row)] = &rows[..] else {
+            panic!("one row: {events:?}")
+        };
+        assert_eq!(*status, ToolStatus::Error);
+        assert!(row.starts_with(start), "{row}");
+        let line = out.text.lines().next().unwrap();
+        for text in [line, row.as_str()] {
+            assert!(
+                !text.contains("AAAAAAAA") && !text.contains("user:"),
+                "{text}"
+            );
+            assert!(
+                !text.contains("<untrusted-tool-output"),
+                "no remote text: {text}"
+            );
+        }
     }
 }
 
@@ -2881,4 +2960,94 @@ fn no_hint_is_cut_in_its_row() {
         assert_eq!(clip_result(&text), text, "cut at {HINT_CAP}: {text}");
     }
     assert!(longest.is_some_and(|n| n + 100 < HINT_CAP), "{longest:?}");
+}
+
+// --- The push postcondition (tool-conditions, PR 3) ---
+
+// Spec "A server rule rejects the push": the fix is for the user, and the
+// server's words are only data.
+#[tokio::test]
+async fn a_server_rule_rejects_the_push() {
+    let Some(r) = remote() else { return };
+    crate::runtime::test_script::write_executable(
+        &r.bare.join("hooks/pre-receive"),
+        "#!/bin/sh\necho 'no pushes on a friday'\nexit 1\n",
+    );
+    r.feature("feat/rule");
+    let out = r.push(&yes()).await;
+    assert_hint(&out, "remote_took_it");
+    assert_user_fix(&out);
+    let at = out.text.find("no pushes on a friday").expect("shown");
+    assert!(
+        out.text.find("<untrusted-tool-output").unwrap() < at,
+        "{out:?}"
+    );
+    assert_eq!(r.remote_ref("refs/heads/feat/rule"), "");
+}
+
+// Spec "A failure before any data": the listing answered and the push itself
+// could not be made, so each is refused for its own cause. A failure with no
+// known cause is not clear: it may have reached the remote.
+#[tokio::test]
+async fn a_failure_before_any_data_is_refused_for_its_cause() {
+    let Some(r) = remote() else { return };
+    r.feature("feat/early");
+    for (stderr, cond) in [
+        ("Host key verification failed.", "host_trusted"),
+        ("git@h: Permission denied (publickey).", "signed_in"),
+        (
+            "ssh: connect to host h port 22: Connection refused",
+            "remote_readable",
+        ),
+    ] {
+        std::fs::write(format!("{}.failpush", r.ssh.display()), stderr).unwrap();
+        let out = r.push(&yes()).await;
+        assert_hint(&out, cond);
+        assert!(out.text.contains("nothing was sent"), "{out:?}");
+        assert_eq!(r.remote_ref("refs/heads/feat/early"), "");
+    }
+    std::fs::write(format!("{}.failpush", r.ssh.display()), "something odd").unwrap();
+    let out = r.push(&yes()).await;
+    assert!(
+        out.is_error && out.text.starts_with("unconfirmed: push_answered: "),
+        "{out:?}"
+    );
+}
+
+// Spec "Objects went out but the tip was not kept": the store cannot record
+// the tip of a push the remote took.
+#[tokio::test]
+async fn objects_went_out_but_the_tip_was_not_kept() {
+    let Some(r) = remote() else { return };
+    // The remote's hook puts a file where the store keeps its tips.
+    crate::runtime::test_script::write_executable(
+        &r.bare.join("hooks/post-receive"),
+        format!(
+            "#!/bin/sh\nfor d in '{}'/*/; do rm -rf \"$d/refs/lbx\"; : > \"$d/refs/lbx\"; done\n",
+            r.stores.display()
+        ),
+    );
+    let sha = r.feature("feat/tip");
+    let out = r.push(&yes()).await;
+    assert!(out.is_error, "{out:?}");
+    assert!(out.text.starts_with("unconfirmed: tip_kept: "), "{out:?}");
+    assert!(out.text.contains("went out"), "{out:?}");
+    assert!(out.text.contains(&sha[..7]), "{out:?}");
+    assert!(fix_of(&out).contains("git_fetch"), "{out:?}");
+    assert_eq!(r.remote_ref("refs/heads/feat/tip"), sha);
+}
+
+// Spec "Already up to date" and "A good push lists the remote once".
+#[tokio::test]
+async fn already_up_to_date_is_not_an_error() {
+    let Some(r) = remote() else { return };
+    let sha = r.feature("feat/same");
+    assert!(!r.push(&yes()).await.is_error);
+    std::fs::write(format!("{}.n", r.ssh.display()), "0").unwrap();
+    let out = r.push(&yes()).await;
+    assert!(!out.is_error, "{out:?}");
+    assert!(out.text.contains("nothing to push"), "{out:?}");
+    assert!(!out.text.starts_with("unconfirmed"), "{out:?}");
+    assert_eq!(upload_packs(&r), 1, "one listing");
+    assert_eq!(r.remote_ref("refs/heads/feat/same"), sha);
 }

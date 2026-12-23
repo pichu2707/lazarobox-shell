@@ -124,6 +124,17 @@ pub enum NetFailure {
     Other,
 }
 
+/// `stderr` in lower case without the remote's own words (`remote:` lines),
+/// which never decide a cause.
+fn own_words(stderr: &str) -> String {
+    stderr
+        .lines()
+        .filter(|l| !l.trim_start().to_ascii_lowercase().starts_with("remote:"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .to_ascii_lowercase()
+}
+
 /// Maps the stderr of a network step (run with `LC_ALL=C`), its exit status
 /// and whether it hit the timeout to a cause. The first match wins, so the
 /// narrow signs come before the wide ones.
@@ -131,13 +142,7 @@ pub fn classify(stderr: &str, exit: Option<i32>, timed_out: bool) -> NetFailure 
     if timed_out {
         return NetFailure::Timeout;
     }
-    // The remote's own words (`remote:` lines) never decide the cause.
-    let text: String = stderr
-        .lines()
-        .filter(|l| !l.trim_start().to_ascii_lowercase().starts_with("remote:"))
-        .collect::<Vec<_>>()
-        .join("\n")
-        .to_ascii_lowercase();
+    let text = own_words(stderr);
     let any = |signs: &[&str]| signs.iter().any(|s| text.contains(s));
     let table: [(&[&str], NetFailure); 12] = [
         (
@@ -283,7 +288,9 @@ impl NetFailure {
             ),
             Self::NonFastForward => Hint::model(
                 Cond::RemoteTookIt,
-                format!("origin/{branch} has commits you do not have; nothing was forced"),
+                format!(
+                    "the remote did not take the commit: origin/{branch} has commits you do not have; nothing was forced"
+                ),
                 "pull first with git_pull, then call git_push again; if git_pull says the branches diverged, the user must merge or rebase",
             ),
             Self::Declined => Hint::user(
@@ -311,15 +318,9 @@ impl NetFailure {
                 "not enough space for the download",
                 "tell the user to free disk space",
             ),
-            Self::Timeout if op == RemoteOp::Push => Hint::model(
-                Cond::PushAnswered,
-                format!(
-                    "{host} did not answer in {secs} s; the push may or may not have reached it"
-                ),
-                format!(
-                    "run git_fetch and look at origin/{branch}; do not push again, and tell the user what you found"
-                ),
-            ),
+            Self::Timeout if op == RemoteOp::Push => {
+                push_answered(no_answer(&host, limit), branch, None)
+            }
             Self::Timeout => Hint::model(
                 Cond::RemoteReadable,
                 format!("{host} did not answer in {secs} s; nothing changed locally"),
@@ -370,8 +371,125 @@ pub enum PushResult {
     Pushed,
     UpToDate,
     Rejected(NetFailure),
+    /// A ref line that is neither taken, up to date nor rejected.
+    Unclear,
 }
 
+/// What a push that started came to (design section 7).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum PushEnd {
+    Pushed,
+    UpToDate,
+    /// The remote said it did not take the ref.
+    Rejected(NetFailure),
+    TimedOut,
+    /// It failed for a cause that comes before any data is sent.
+    Unsent(NetFailure),
+    /// Not clearly any of the others: it may have reached the remote.
+    Unclear,
+}
+
+/// Judges a push from what git reported for the ref, never from the exit code
+/// alone. The first match wins.
+pub fn judge_push(raw: &str, exit: Option<i32>, signal: Option<i32>, timed_out: bool) -> PushEnd {
+    let good = exit == Some(0) && !timed_out;
+    match parse_push_porcelain(raw) {
+        Some(PushResult::Rejected(failure)) if !good => PushEnd::Rejected(failure),
+        _ if timed_out => PushEnd::TimedOut,
+        Some(PushResult::Pushed) if good => PushEnd::Pushed,
+        Some(PushResult::UpToDate) if good => PushEnd::UpToDate,
+        None if !good && signal.is_none() => {
+            before_any_data(raw, exit).map_or(PushEnd::Unclear, PushEnd::Unsent)
+        }
+        _ => PushEnd::Unclear,
+    }
+}
+
+/// The cause of a push that failed before any data was sent, or `None`.
+fn before_any_data(raw: &str, exit: Option<i32>) -> Option<NetFailure> {
+    let text = own_words(raw);
+    let any = |signs: &[&str]| signs.iter().any(|sign| text.contains(sign));
+    // These say the data was already going out, whatever follows them.
+    if any(&["rpc failed", "unexpected disconnect"]) {
+        return None;
+    }
+    // A network error alone can also end a connection that was already in use.
+    let unreached = never_connected(&text);
+    match classify(raw, exit, false) {
+        NetFailure::Unreachable(_) | NetFailure::Other if unreached => {
+            Some(NetFailure::Unreachable(None))
+        }
+        NetFailure::Unreachable(_) => None,
+        failure @ (NetFailure::HostKey
+        | NetFailure::HostKeyChanged
+        | NetFailure::Redirect
+        | NetFailure::PublicKey
+        | NetFailure::Fido
+        | NetFailure::NoCredentials) => Some(failure),
+        _ => None,
+    }
+}
+
+/// Whether a line of `words` says a connect failed: ssh's own, or curl's for
+/// the first request of a push (a later one ends as `RPC failed`). Server
+/// text that is no `remote:` line can look like it, but a server that reads
+/// the push can as well answer that it rejected it.
+fn never_connected(words: &str) -> bool {
+    const CURL: [&str; 6] = [
+        "failed to connect to ",
+        "couldn't connect to ",
+        "could not resolve host",
+        "connection refused",
+        "connection timed out",
+        "network is unreachable",
+    ];
+    words.lines().any(|line| {
+        line.starts_with("ssh: connect to host ")
+            || line.starts_with("ssh: could not resolve host")
+            || line.starts_with("fatal: unable to access ")
+                && CURL.iter().any(|sign| line.contains(sign))
+    })
+}
+
+impl PushEnd {
+    /// The hint of an end that is not a success, for the push of `sha`.
+    pub fn hint(&self, url: &RemoteUrl, branch: &str, sha: &str, limit: Duration) -> Option<Hint> {
+        let op = RemoteOp::Push;
+        Some(match self {
+            Self::Pushed | Self::UpToDate => return None,
+            Self::Rejected(failure) => failure.hint(url, op, branch, limit),
+            Self::Unsent(failure) => failure.unsent_hint(url, op, branch, limit),
+            Self::TimedOut => push_answered(no_answer(&url.host(), limit), branch, Some(sha)),
+            Self::Unclear => push_unclear(branch, sha),
+        })
+    }
+}
+
+/// A push that ended without a clear answer for its branch.
+pub fn push_unclear(branch: &str, sha: &str) -> Hint {
+    let why =
+        "the push ended without a clear answer for the branch; it may have reached the remote";
+    push_answered(why.to_owned(), branch, Some(sha))
+}
+
+fn no_answer(host: &str, limit: Duration) -> String {
+    let secs = limit.as_secs_f64().ceil() as u64;
+    format!("{host} did not answer in {secs} s; the push may or may not have reached it")
+}
+
+/// A push that may have reached the remote: look, never push it again.
+fn push_answered(why: String, branch: &str, sha: Option<&str>) -> Hint {
+    let look = match sha {
+        Some(sha) => format!(
+            "look: origin/{branch} at {} means it arrived",
+            sha.get(..7).unwrap_or(sha)
+        ),
+        None => format!("look at origin/{branch}"),
+    };
+    let fix =
+        format!("run git_fetch and {look}; do not push again, and tell the user what you found");
+    Hint::model(Cond::PushAnswered, why, fix)
+}
 /// The ref line of `push --porcelain`: a flag, a tab, `from:to`, a tab and
 /// the summary. Only the bracketed token and the parenthesised reason of the
 /// summary decide a rejection, never the ref names. A forced update (`+`) is
@@ -385,21 +503,22 @@ pub fn parse_push_porcelain(out: &str) -> Option<PushResult> {
         b'=' => Some(PushResult::UpToDate),
         b'!' => {
             let summary = line.splitn(3, '\t').nth(2).unwrap_or("");
-            let between = |open: char, close: char| {
-                let rest = summary.split_once(open)?.1;
-                Some(rest.split_once(close)?.0)
+            // Only these two tokens say the remote did not take it: a
+            // `[remote failure]` is a connection that died after the data.
+            let rest = ["[rejected]", "[remote rejected]"]
+                .iter()
+                .find_map(|token| summary.strip_prefix(token));
+            let Some(rest) = rest else {
+                return Some(PushResult::Unclear);
             };
-            let signs = format!(
-                "[{}] ({})",
-                between('[', ']').unwrap_or(""),
-                between('(', ')').unwrap_or("")
-            );
-            match classify(&signs, None, false) {
-                NetFailure::Other => Some(PushResult::Rejected(NetFailure::Declined)),
-                failure => Some(PushResult::Rejected(failure)),
-            }
+            let reason = rest.split_once('(').and_then(|(_, r)| r.split_once(')'));
+            let failure = match classify(reason.map_or("", |(r, _)| r), None, false) {
+                NetFailure::NonFastForward => NetFailure::NonFastForward,
+                _ => NetFailure::Declined,
+            };
+            Some(PushResult::Rejected(failure))
         }
-        _ => Some(PushResult::Rejected(NetFailure::Other)),
+        _ => Some(PushResult::Unclear),
     }
 }
 
@@ -576,7 +695,9 @@ mod tests {
         assert_eq!(parse_push_porcelain("To x\nDone\n"), None);
         let nff = NetFailure::NonFastForward.notice(&url(), RemoteOp::Push, "feat/x", LIMIT);
         assert!(
-            nff.starts_with("origin/feat/x has commits you do not have"),
+            nff.starts_with(
+                "the remote did not take the commit: origin/feat/x has commits you do not have"
+            ),
             "{nff}"
         );
         assert!(nff.contains("Fix: pull first with git_pull"), "{nff}");
@@ -953,10 +1074,194 @@ mod tests {
             Some(PushResult::Rejected(NetFailure::NonFastForward))
         );
         let forced = "+\trefs/heads/b:refs/heads/b\t1a2b3c4...5d6e7f8 (forced update)\n";
+        assert_eq!(parse_push_porcelain(forced), Some(PushResult::Unclear));
+    }
+
+    #[test]
+    fn parse_push_porcelain_does_not_read_remote_failure_as_a_rejection() {
+        let lost =
+            "!\trefs/heads/b:refs/heads/b\t[remote failure] (remote failed to report status)\n";
+        assert_eq!(parse_push_porcelain(lost), Some(PushResult::Unclear));
+        for token in ["[rejected]", "[remote rejected]"] {
+            let line = format!("!\trefs/heads/b:refs/heads/b\t{token} (no reason given)\n");
+            assert_eq!(
+                parse_push_porcelain(&line),
+                Some(PushResult::Rejected(NetFailure::Declined)),
+                "{token}"
+            );
+        }
+    }
+
+    const REF: &str = "\trefs/heads/b:refs/heads/b\t";
+
+    /// The exit code, the signal and whether git ran out of time.
+    type Ending = (Option<i32>, Option<i32>, bool);
+
+    // Design section 7: the first row that matches wins.
+    #[test]
+    fn judge_push_reads_git_answer_for_the_ref_not_the_exit_code_alone() {
+        let line = |flag: &str, summary: &str| format!("To x\n{flag}{REF}{summary}\nDone\n");
+        let pushed = line(" ", "1a2b3c4..5d6e7f8");
+        let same = line("=", "[up to date]");
+        let nff = line("!", "[rejected] (non-fast-forward)");
+        let hook = line("!", "[remote rejected] (pre-receive hook declined)");
+        let lost = line("!", "[remote failure] (remote failed to report status)");
+        let forced = line("+", "1a2b3c4...5d6e7f8 (forced update)");
+        let ok = (Some(0), None, false);
+        let failed = (Some(1), None, false);
+        let timed_out = (None, Some(9), true);
+        let signal = (None, Some(9), false);
+        let rejected = PushEnd::Rejected;
+        let unsent = PushEnd::Unsent;
+        let cases: &[(&str, Ending, PushEnd)] = &[
+            (&nff, failed, rejected(NetFailure::NonFastForward)),
+            (&hook, failed, rejected(NetFailure::Declined)),
+            (&nff, timed_out, rejected(NetFailure::NonFastForward)),
+            // A rejection with a good exit is not clear.
+            (&nff, ok, PushEnd::Unclear),
+            (&pushed, timed_out, PushEnd::TimedOut),
+            ("", timed_out, PushEnd::TimedOut),
+            (&pushed, ok, PushEnd::Pushed),
+            (&same, ok, PushEnd::UpToDate),
+            (&pushed, failed, PushEnd::Unclear),
+            (&same, failed, PushEnd::Unclear),
+            (&lost, failed, PushEnd::Unclear),
+            (&forced, ok, PushEnd::Unclear),
+            ("To x\nDone\n", ok, PushEnd::Unclear),
+            ("something odd", failed, PushEnd::Unclear),
+            ("Host key verification failed.", signal, PushEnd::Unclear),
+            ("Host key verification failed.", ok, PushEnd::Unclear),
+            (
+                "Host key verification failed.",
+                failed,
+                unsent(NetFailure::HostKey),
+            ),
+            (
+                "Permission denied (publickey).",
+                failed,
+                unsent(NetFailure::PublicKey),
+            ),
+            (
+                "The requested URL returned error: 301",
+                failed,
+                unsent(NetFailure::Redirect),
+            ),
+            (
+                "ssh: connect to host h port 22: Connection refused",
+                failed,
+                unsent(NetFailure::Unreachable(None)),
+            ),
+            // The data was going out when this failed.
+            (
+                "error: RPC failed; curl 7 Connection refused",
+                failed,
+                PushEnd::Unclear,
+            ),
+            (
+                "send-pack: unexpected disconnect while reading sideband packet\n\
+                 ssh: Could not resolve host: h",
+                failed,
+                PushEnd::Unclear,
+            ),
+            // The remote's own words decide nothing.
+            (
+                "remote: Permission denied (publickey).",
+                failed,
+                PushEnd::Unclear,
+            ),
+        ];
+        for (raw, (exit, signal, timed_out), want) in cases {
+            assert_eq!(
+                &judge_push(raw, *exit, *signal, *timed_out),
+                want,
+                "{raw:?} {exit:?} {signal:?} {timed_out}"
+            );
+        }
+    }
+
+    #[test]
+    fn connection_timed_out_counts_as_never_made_only_next_to_a_connect_error() {
+        let judge = |raw| judge_push(raw, Some(128), None, false);
         assert_eq!(
-            parse_push_porcelain(forced),
-            Some(PushResult::Rejected(NetFailure::Other))
+            judge("fatal: write: Connection timed out"),
+            PushEnd::Unclear
         );
+        for raw in [
+            "ssh: connect to host h port 22: Connection timed out",
+            "fatal: unable to access 'https://h/': Failed to connect to h: Connection timed out",
+        ] {
+            assert_eq!(
+                judge(raw),
+                PushEnd::Unsent(NetFailure::Unreachable(None)),
+                "{raw}"
+            );
+        }
+    }
+
+    // A network error says nothing was sent only on the line of a connect:
+    // ssh, or curl asking the server for the first time.
+    #[test]
+    fn a_network_error_counts_as_never_made_only_on_a_connect_line() {
+        let judge = |raw| judge_push(raw, Some(128), None, false);
+        for raw in [
+            "fatal: write: Network is unreachable",
+            "ssh_dispatch_run_fatal: Connection to 203.0.113.7 port 22: Network is unreachable",
+            "send-pack: Connection refused",
+            "fatal: write: No route to host",
+            // Text of the server, even with git's own line about it: a server
+            // can write both after it took the push.
+            "ERROR: Permission to o/r.git denied to X.\n\
+             fatal: Could not read from remote repository.",
+        ] {
+            assert_eq!(judge(raw), PushEnd::Unclear, "{raw}");
+        }
+        for raw in [
+            "ssh: connect to host h port 22: Network is unreachable",
+            "ssh: connect to host h port 22: Operation timed out",
+            "ssh: connect to host h port 22: No route to host",
+            "ssh: Could not resolve hostname h: Name or service not known",
+            "fatal: unable to access 'https://h/': Failed to connect to h port 443 after 5 ms: Could not connect to server",
+            "fatal: unable to access 'https://h/': Failed to connect to h port 443: Couldn't connect to server",
+            "fatal: unable to access 'https://h/': Could not resolve host: h",
+        ] {
+            assert_eq!(
+                judge(raw),
+                PushEnd::Unsent(NetFailure::Unreachable(None)),
+                "{raw}"
+            );
+        }
+    }
+
+    // Each end of a push that is not a success has its hint.
+    #[test]
+    fn the_hint_of_a_push_end_says_what_happened_and_what_to_look_at() {
+        let sha = "0123456789abcdef";
+        let hint = |end: PushEnd| {
+            end.hint(&url(), "feat/x", sha, LIMIT)
+                .map(|hint| hint.to_string())
+        };
+        for end in [PushEnd::Pushed, PushEnd::UpToDate] {
+            assert_eq!(hint(end), None);
+        }
+        for (end, why) in [
+            (PushEnd::TimedOut, "may or may not have reached it"),
+            (PushEnd::Unclear, "without a clear answer"),
+        ] {
+            let text = hint(end).unwrap();
+            assert!(text.starts_with("unconfirmed: push_answered: "), "{text}");
+            assert!(text.contains(why), "{text}");
+            assert!(text.contains("origin/feat/x at 0123456 means"), "{text}");
+            assert!(text.contains("do not push again"), "{text}");
+        }
+        let text = hint(PushEnd::Rejected(NetFailure::NonFastForward)).unwrap();
+        assert!(text.starts_with("refused: remote_took_it: "), "{text}");
+        assert!(
+            text.contains("did not take the commit") && text.contains("nothing was forced"),
+            "{text}"
+        );
+        let text = hint(PushEnd::Unsent(NetFailure::HostKey)).unwrap();
+        assert!(text.starts_with("refused: host_trusted: "), "{text}");
+        assert!(text.contains("nothing was sent"), "{text}");
     }
 
     // Review W4: the ssh hint carries the user and the port of the origin.
