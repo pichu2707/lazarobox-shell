@@ -1608,18 +1608,19 @@ impl App {
     /// `+`, `r`, `m`, `d` or `s`: opens the field, chooser or confirmation, or says
     /// why it cannot.
     fn begin(&mut self, key: char) -> Vec<Effect> {
-        // With a tile picked, `b` is about that agent's task.
-        if key == 'b' && self.tiles_focused() {
-            let Some(tile) = self.picked_tile() else {
-                return Vec::new();
-            };
-            let Some(owner) = tile.task else {
-                self.notice = Some(self.no_task_line(tile.key.pane(), NO_TASK).to_owned());
-                return Vec::new();
-            };
-            if let Some(board) = self.tasks.as_mut() {
-                board.select(owner);
+        let Some(board) = self.tasks.as_ref() else {
+            return Vec::new();
+        };
+        if matches!(board.view, View::NoRepo(_)) {
+            match key {
+                '+' => self.plus_without_repo(),
+                _ => self.notice = Some(prepare::NO_REPO_HERE.to_owned()),
             }
+            return Vec::new();
+        }
+        // `+` is about no task: every other key follows the picked tile.
+        if key != '+' && !self.select_picked(NO_TASK) {
+            return Vec::new();
         }
         let Some(board) = self.tasks.as_ref() else {
             return Vec::new();
@@ -1629,13 +1630,6 @@ impl App {
                 .as_ref()
                 .is_some_and(|w| self.gone_trees.contains(w))
         };
-        if matches!(board.view, View::NoRepo(_)) {
-            match key {
-                '+' => self.plus_without_repo(),
-                _ => self.notice = Some(prepare::NO_REPO_HERE.to_owned()),
-            }
-            return Vec::new();
-        }
         let task = board.selected().map(|n| board.tasks()[n]);
         let refusal = match (board.store(), task) {
             _ if board.creating.is_some() => Some(CREATING),
@@ -2150,6 +2144,30 @@ impl App {
             self.notice = Some(NO_TILE.to_owned());
         }
         tile
+    }
+
+    /// With a tile picked, a key about a task is about the task of its agent:
+    /// selects it, or says why there is none and answers `false`.
+    pub(super) fn select_picked(&mut self, none: &'static str) -> bool {
+        if !self.tiles_focused() {
+            return true;
+        }
+        let Some(tile) = self.picked_tile() else {
+            return false;
+        };
+        let Some(owner) = tile.task else {
+            self.notice = Some(self.no_task_line(tile.key.pane(), none).to_owned());
+            return false;
+        };
+        let store = self.tasks.as_ref().and_then(Board::store);
+        if store.is_some_and(|store| !store.tasks.iter().any(|t| t.id == owner)) {
+            self.notice = Some(GONE.to_owned());
+            return false;
+        }
+        if let Some(board) = self.tasks.as_mut() {
+            board.select(owner);
+        }
+        true
     }
 
     /// Why the tile of `pane` has no task on this board: `none` when its agent

@@ -1041,6 +1041,19 @@ Answering approvals from a tile MUST follow layer 1's "approve only what was sho
 - WHEN the board is closed and the store is read
 - THEN the text is in no file
 
+### Requirement: A key about a task follows the picked tile
+With the tiles in focus, `d`, `r`, `m`, `s`, `a`, `x`, `c`, `b`, `h` and `v` MUST act on the task of the agent of the picked tile, never on the task that was selected in the list before. When that agent has no task on this board, or its task is gone from the tasks file, the key MUST show a notice and change nothing. `+` is about no task and is not affected.
+
+#### Scenario: A tile with no task [auto]
+- GIVEN the tile of a chat opened by hand picked and #1 selected in the list
+- WHEN `d`, `r`, `m`, `s`, `a`, `x`, `c` or `b` is pressed
+- THEN the notice reads `tasks: that chat has no task`, no question or field opens and no task changes
+
+#### Scenario: A tile with a task [auto]
+- GIVEN the tile of the agent of #2 picked and #1 selected in the list
+- WHEN `d` is pressed
+- THEN #2 is selected and the question is about deleting #2
+
 ### Requirement: Refused keys and actions never fail silently (S1-S7)
 Every key pressed while the board is open MUST either act or show a visible notice through the existing notice slot. This includes: keys with no binding in the current mode, selection keys on an empty board, `y`/`n` with nothing to answer, `Enter` on a vanished target, page keys at an end, an action on a row it does not apply to, a refused delete, a refused launch, and every refused worktree, cleanup or merge-check step. A notice MUST be a fixed text that never includes task titles or notes, message content, output tails, paths with user data beyond the repo-relative worktree name, or secrets. Alerts MUST NOT include task content. Repeat and Release follow modal-input.
 

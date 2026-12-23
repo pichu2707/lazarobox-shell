@@ -224,17 +224,8 @@ impl App {
 
     /// `v`: the result line of the selected task, or the picked tile's.
     pub(super) fn open_result(&mut self) {
-        if self.tiles_focused() {
-            let Some(tile) = self.picked_tile() else {
-                return;
-            };
-            let Some(owner) = tile.task else {
-                self.notice = Some(self.no_task_line(tile.key.pane(), NO_TASK).to_owned());
-                return;
-            };
-            if let Some(board) = self.tasks.as_mut() {
-                board.select(owner);
-            }
+        if !self.select_picked(NO_TASK) {
+            return;
         }
         let Some(board) = self.tasks.as_mut() else {
             return;

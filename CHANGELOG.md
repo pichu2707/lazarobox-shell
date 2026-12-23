@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A task board key on a tile no longer acts on another task.** With the tiles in focus, `d`, `r`, `m`, `s`, `a`, `x` and `c` acted on the task still selected in the list, so `d` on the tile of a chat opened by hand asked to delete a task you were not pointing at. They now act on the task of the picked tile, as `b` did, and when it has none a notice says so and nothing changes.
+
 ## [1.65.0] - 2026-12-23
 
 ### Added

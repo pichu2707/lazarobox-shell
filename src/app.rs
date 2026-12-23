@@ -10173,6 +10173,7 @@ mod app_tests {
     mod task_stack;
     mod tasks;
     mod tile_input;
+    mod tile_keys;
     mod tiles;
 
     /// Enter on the Updates row: the install pane and the copy fallback.
