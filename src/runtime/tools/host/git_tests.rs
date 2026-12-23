@@ -6,16 +6,21 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
+use std::time::Duration;
 
 use super::{
     exec::Exec,
     exec_tests::{Asks, LANDLOCK, ThreeWorkers, World, key, world_with},
-    git::{NO_GIT, REPO_REFUSED, fault_text, find_git, short_paths},
+    git::{
+        Judged, NO_GIT, NOT_CHECKED, REPO_REFUSED, fault_text, find_git, judge_commit, short_paths,
+        unclean_end,
+    },
     *,
 };
 use crate::core::ai::{
     jail::{JailOff, JailSupport},
     tools::git::GitError,
+    tools::hint,
     tools::registry::{Family, FamilySet},
 };
 use crate::runtime::tools::git::{self as runtime, Fault};
@@ -2712,4 +2717,217 @@ async fn a_name_that_is_not_utf8_is_named_and_the_way_on_is_said() {
         out.text
     );
     assert_eq!(staged_names(&w.proj), Vec::<String>::new());
+}
+
+// --- The commit postcondition (tool-conditions, PR 3) ---
+
+/// A helper that fails the read of HEAD when its `.nohead` file exists.
+const NO_HEAD_READ: &str = "#!/bin/sh\nwhile [ \"$1\" != \"--\" ]; do shift; done\nshift\nfor a; do [ \"$a\" = 'HEAD^{commit}' ] && [ -f \"$0.nohead\" ] && exit 128; done\nexec \"$@\"\n";
+
+/// Gives the commit 3 s, so a hook that hangs does not take two minutes.
+fn hurry(w: &mut World) {
+    Arc::get_mut(&mut w.host).unwrap().exec.commit_timeout = Duration::from_secs(3);
+}
+
+async fn approved_commit(w: &World) -> Outcome {
+    turn(w, Locality::Local, Asks::new(Decision::Sent), write_set())
+        .call(commit("feat: two"))
+        .await
+}
+
+/// The result is the `unconfirmed` hint of `cond`: it says not to commit
+/// again, and to look with the two reads.
+fn assert_unconfirmed(out: &Outcome, cond: &str) {
+    assert!(out.is_error, "{out:?}");
+    let first = out.text.lines().next().unwrap_or_default();
+    assert!(
+        first.starts_with(&format!("unconfirmed: {cond}: ")),
+        "{out:?}"
+    );
+    let (_, fix) = first.split_once(". Fix: ").expect(first);
+    assert!(
+        fix.contains("git_log")
+            && fix.contains("git_status")
+            && fix.contains("do not commit again"),
+        "{out:?}"
+    );
+}
+
+fn head_id(w: &World) -> String {
+    out_of(&w.proj, &["rev-parse", "HEAD"])
+}
+
+// Spec "A hanging post-commit hook": the commit exists, so the time limit is
+// not told as a failed commit.
+#[tokio::test]
+async fn a_post_commit_hook_that_hangs_is_unconfirmed() {
+    let Some(mut w) = staged_world() else { return };
+    hurry(&mut w);
+    hook(&w, "post-commit", "sleep 30");
+    let out = approved_commit(&w).await;
+    assert_unconfirmed(&out, "commit_finished");
+    assert!(history(&w.proj).contains("feat: two"));
+    assert!(out.text.contains(&head_id(&w)[..7]), "{out:?}");
+    assert!(out.text.contains("did not end well"), "{out:?}");
+}
+
+// Spec "A post-commit hook that exits with an error": git ignores its status.
+#[tokio::test]
+async fn a_post_commit_hook_that_exits_with_an_error_is_a_success() {
+    let Some(w) = staged_world() else { return };
+    hook(&w, "post-commit", "exit 1");
+    let out = approved_commit(&w).await;
+    assert!(!out.is_error, "{out:?}");
+    assert!(!out.text.contains("unconfirmed"), "{out:?}");
+}
+
+// Spec "The runner fails to reap git after the commit": git ran and the
+// runner then failed. HEAD is read again, so it is not "could not run git".
+#[tokio::test]
+async fn the_runner_failing_to_reap_git_is_unconfirmed() {
+    let Some(mut w) = staged_world() else { return };
+    Arc::get_mut(&mut w.host).unwrap().exec.commit_unreaped = true;
+    let out = approved_commit(&w).await;
+    assert_unconfirmed(&out, "commit_finished");
+    assert!(!out.text.contains("could not run git"), "{out:?}");
+    assert!(history(&w.proj).contains("feat: two"));
+}
+
+// Spec "HEAD cannot be read before the commit": nothing runs.
+#[tokio::test]
+async fn head_unreadable_before_the_commit_runs_nothing() {
+    let Some(mut w) = staged_world() else { return };
+    let helper = w.home.parent().unwrap().join("no-head-helper");
+    crate::runtime::test_script::write_executable(&helper, NO_HEAD_READ);
+    std::fs::write(format!("{}.nohead", helper.display()), "").unwrap();
+    Arc::get_mut(&mut w.host).unwrap().exec.helper = Some(helper);
+    let head = head_id(&w);
+    let out = approved_commit(&w).await;
+    assert!(
+        out.is_error && out.text.starts_with("git failed"),
+        "{out:?}"
+    );
+    assert_eq!(head_id(&w), head, "nothing ran");
+    assert!(!history(&w.proj).contains("feat: two"));
+}
+
+// Spec "A failed commit that made nothing": today's failure, not unconfirmed.
+#[tokio::test]
+async fn a_failed_commit_that_made_nothing_is_todays_failure() {
+    let Some(w) = staged_world() else { return };
+    hook(&w, "pre-commit", "exit 1");
+    let head = head_id(&w);
+    let out = approved_commit(&w).await;
+    assert!(
+        out.is_error && out.text.starts_with("git failed"),
+        "{out:?}"
+    );
+    assert!(!out.text.contains("unconfirmed"), "{out:?}");
+    assert_eq!(head_id(&w), head);
+}
+
+// Spec "A good commit moves HEAD": also on a branch with no commit yet.
+#[tokio::test]
+async fn a_good_commit_moves_head() {
+    let Some(w) = staged_world() else { return };
+    let before = head_id(&w);
+    let out = approved_commit(&w).await;
+    assert!(!out.is_error, "{out:?}");
+    assert_ne!(head_id(&w), before);
+    assert!(!hint::is_hint(&out.text), "{out:?}");
+    sh(&w.proj, &["checkout", "-q", "--orphan", "fresh"]);
+    let out = approved_commit(&w).await;
+    assert!(!out.is_error, "{out:?}");
+}
+
+// Spec "Success without a new HEAD": git ends well and HEAD is where it was.
+#[tokio::test]
+async fn a_good_end_with_head_where_it_was_is_unconfirmed() {
+    let Some(w) = staged_world() else { return };
+    hook(&w, "post-commit", "git reset -q --soft HEAD~1");
+    let out = approved_commit(&w).await;
+    assert_unconfirmed(&out, "head_moved");
+}
+
+// Spec "HEAD cannot be read afterwards": nothing is undone.
+#[tokio::test]
+async fn head_unreadable_after_the_commit_is_unconfirmed() {
+    let Some(w) = staged_world() else { return };
+    hook(&w, "post-commit", "echo junk > .git/HEAD");
+    let out = approved_commit(&w).await;
+    assert_unconfirmed(&out, "head_readable");
+    assert_eq!(
+        std::fs::read_to_string(w.proj.join(".git/HEAD")).unwrap(),
+        "junk\n",
+        "nothing is repaired"
+    );
+}
+
+// Spec "A different tree still warns": no marker, the paths are named, and a
+// bad end is said too.
+#[tokio::test]
+async fn a_commit_with_a_different_tree_keeps_todays_text_without_a_marker() {
+    for hangs in [false, true] {
+        let Some(mut w) = staged_world() else { return };
+        hook(&w, "pre-commit", "echo x > extra.txt\ngit add extra.txt");
+        if hangs {
+            hurry(&mut w);
+            hook(&w, "post-commit", "sleep 30");
+        }
+        let out = approved_commit(&w).await;
+        assert!(out.is_error && out.text.contains("extra.txt"), "{out:?}");
+        assert!(!hint::is_hint(&out.text), "{out:?}");
+        assert_eq!(out.text.contains("did not end well"), hangs, "{out:?}");
+        assert!(history(&w.proj).contains("feat: two"));
+    }
+}
+
+// The table of design section 6, one case per row.
+#[test]
+fn judge_commit_follows_the_table_of_how_git_ended_and_where_head_is() {
+    let (a, b) = (Some("a"), Some("b"));
+    let moved = Some(b);
+    for (well, before, after, want) in [
+        (true, a, moved, Judged::Compare),
+        (true, a, Some(a), Judged::Unmoved),
+        (false, a, moved, Judged::Unclean("b")),
+        (false, a, Some(a), Judged::Failed),
+        (true, a, None, Judged::Unreadable),
+        (false, a, None, Judged::Unreadable),
+        // An unborn branch: the first commit moves HEAD.
+        (true, None, moved, Judged::Compare),
+        (false, None, Some(None), Judged::Failed),
+        // A HEAD that had a commit and reads as none cannot be read.
+        (true, a, Some(None), Judged::Unreadable),
+    ] {
+        assert_eq!(
+            judge_commit(well, before, after),
+            want,
+            "{well} {before:?} {after:?}"
+        );
+    }
+}
+
+// The rows after a bad end that moved HEAD: the same tree, a tree that could
+// not be compared, and a different one, which takes precedence over the hint.
+#[test]
+fn a_bad_end_that_made_the_commit_is_told_by_its_tree() {
+    let sha = "0123456789abcdef";
+    let (summary, text) = unclean_end(sha, 120, None);
+    assert_eq!(summary, text);
+    assert!(text.starts_with("unconfirmed: commit_finished: "), "{text}");
+    assert!(text.contains("0123456 was made"), "{text}");
+    assert!(text.contains("120 s"), "{text}");
+    assert!(!text.contains("not compared"), "{text}");
+    let (_, text) = unclean_end(sha, 120, Some((NOT_CHECKED.to_owned(), false)));
+    assert!(text.starts_with("unconfirmed: commit_finished: "), "{text}");
+    assert!(text.contains("not compared"), "{text}");
+    for secret in [false, true] {
+        let drift = Some(("the commit differs: x".to_owned(), secret));
+        let (summary, text) = unclean_end(sha, 120, drift);
+        assert!(text.starts_with("the commit differs: x\n"), "{text}");
+        assert!(text.contains("did not end well"), "{text}");
+        assert!(!hint::is_hint(&text), "{text}");
+        assert_eq!(summary.contains("secret path"), secret, "{summary}");
+    }
 }

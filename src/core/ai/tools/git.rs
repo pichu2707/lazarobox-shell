@@ -245,6 +245,15 @@ fn base(dir: &GitDir) -> Vec<String> {
     argv
 }
 
+/// The commit HEAD points at, read from this git dir only: with a broken
+/// `HEAD`, discovery would go on to a repository further up.
+pub fn pinned_head_argv(dir: &GitDir) -> Vec<String> {
+    let mut argv = base(dir);
+    argv.push(format!("--git-dir={}", dir.git));
+    argv.extend(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"].map(str::to_owned));
+    argv
+}
+
 /// The environment of a call, as pairs. `read` adds `GIT_OPTIONAL_LOCKS=0`.
 pub fn env(read: bool) -> Vec<(&'static str, &'static str)> {
     let mut pairs = vec![

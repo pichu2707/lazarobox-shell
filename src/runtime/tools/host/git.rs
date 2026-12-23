@@ -30,6 +30,7 @@ use crate::{
         tools::{
             Call, ToolError,
             git::{self as pure, GitError, remote::RemoteOp},
+            hint::{Cond, Hint},
             label,
             mcp::refusal_text,
             paths::REFUSED,
@@ -66,8 +67,8 @@ const STAGED_CHANGED: &str = "the staged changes changed after the question; ask
 /// How long one read verb may take.
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a commit may take: its hooks may run linters.
-const COMMIT_TIMEOUT: Duration = Duration::from_secs(120);
-const NOT_CHECKED: &str = "the commit could not be checked against the reviewed changes";
+pub(super) const COMMIT_TIMEOUT: Duration = Duration::from_secs(120);
+pub(super) const NOT_CHECKED: &str = "the commit could not be checked against the reviewed changes";
 const NO_HEAD: &str = "the repository has no commit to re-author";
 const STAGED_FOR_REAUTHOR: &str =
     "changes are staged; a re-author would fold them into the commit: commit or unstage them first";
@@ -834,6 +835,105 @@ async fn reauthor(
     ))
 }
 
+/// What to make of a `git commit`, from how git ended and where HEAD is.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Judged<'a> {
+    /// Git ended well and HEAD moved: the tree is compared.
+    Compare,
+    /// Git ended well and HEAD is where it was.
+    Unmoved,
+    /// Git ended badly and HEAD moved to this commit.
+    Unclean(&'a str),
+    /// Git ended badly and nothing moved.
+    Failed,
+    /// HEAD could not be read afterwards.
+    Unreadable,
+}
+
+/// Judges a commit (design section 6). `before` is the commit of HEAD, `None`
+/// on an unborn branch; `after` is `None` when HEAD cannot be read.
+pub(super) fn judge_commit<'a>(
+    ended_well: bool,
+    before: Option<&str>,
+    after: Option<Option<&'a str>>,
+) -> Judged<'a> {
+    match after {
+        None => Judged::Unreadable,
+        Some(after) if after == before && ended_well => Judged::Unmoved,
+        Some(after) if after == before => Judged::Failed,
+        // A HEAD that had a commit and now names none is not a move.
+        Some(None) => Judged::Unreadable,
+        Some(Some(_)) if ended_well => Judged::Compare,
+        Some(Some(sha)) => Judged::Unclean(sha),
+    }
+}
+
+const LOOK: &str = "run git_log and git_status to look; do not commit again";
+const LOOK_AND_TELL: &str =
+    "run git_log and git_status to look, then tell the user; do not commit again";
+
+pub(super) fn commit_finished(sha: &str, secs: u64, note: &str) -> Hint {
+    let sha = sha.get(..7).unwrap_or(sha);
+    let why = format!(
+        "the commit {sha} was made, but git did not end well (a hook or the {secs} s limit){note}"
+    );
+    Hint::model(Cond::CommitFinished, why, LOOK)
+}
+
+pub(super) fn head_unmoved() -> Hint {
+    let why = "git said the commit went well but HEAD did not move; the commit may exist elsewhere";
+    Hint::model(Cond::HeadMoved, why, LOOK_AND_TELL)
+}
+
+pub(super) fn head_unreadable() -> Hint {
+    let why = "the commit may have been made, but HEAD could not be read afterwards";
+    Hint::model(Cond::HeadReadable, why, LOOK_AND_TELL)
+}
+
+/// The row and the first lines of a commit that git did not end well after
+/// HEAD moved to `sha`. A different tree takes precedence over the hint.
+pub(super) fn unclean_end(sha: &str, secs: u64, drift: Option<(String, bool)>) -> (String, String) {
+    let hint = |note| commit_finished(sha, secs, note).to_string();
+    let (notice, secret) = match drift {
+        None => return (hint(""), hint("")),
+        Some((notice, _)) if notice == NOT_CHECKED => {
+            let text = hint("; its tree was not compared with the reviewed changes");
+            return (text.clone(), text);
+        }
+        Some(drift) => drift,
+    };
+    let text = format!(
+        "{}\ngit did not end well (a hook or the {secs} s limit): the commit was made, do not commit again",
+        redact(&notice).text
+    );
+    (drifted(secret).to_owned(), text)
+}
+
+/// The row of a commit that is not the reviewed tree.
+fn drifted(secret: bool) -> &'static str {
+    if secret {
+        "commit differs from the reviewed changes; a secret path was committed"
+    } else {
+        "commit differs from the reviewed changes"
+    }
+}
+
+/// The commit HEAD points at, `Some(None)` on an unborn branch; `None` when
+/// it cannot be read.
+async fn read_head(opened: &Opened) -> Option<Option<String>> {
+    let ran = exec(opened, pure::pinned_head_argv(&opened.repo.dir), true)
+        .await
+        .ok()?;
+    match (ran.done.ended.exit, ran.done.ended.timed_out) {
+        (Some(0), false) => match runtime::status_output(&ran.done) {
+            Output::Text(raw) => Some(Some(raw.trim().to_owned())),
+            _ => None,
+        },
+        (Some(1), false) => Some(None),
+        _ => None,
+    }
+}
+
 /// The approved commit: only if the index is what the user read.
 async fn commit(
     host: &ToolHost,
@@ -848,6 +948,8 @@ async fn commit(
     let mut opened = open(host, scope).await?;
     opened.ctx.timeout = COMMIT_TIMEOUT;
     let who = repo_identity(&opened, scope)?;
+    // Where HEAD is before anything runs; unreadable means nothing runs.
+    let head = read_head(&opened).await.ok_or(FAILED)?;
     // The tree is taken BEFORE the byte-for-byte recheck, so an index change
     // between the two cannot become the "reviewed" tree: the recheck sees it.
     let tree = exec(&opened, pure::write_tree_argv(&opened.repo.dir), false).await?;
@@ -860,49 +962,73 @@ async fn commit(
         return Err(STAGED_CHANGED);
     }
     let argv = pure::commit_argv(&opened.repo.dir, &who, message).map_err(GitError::reason)?;
-    let ran = exec(&opened, argv, false).await?;
-    let ended = &ran.done.ended;
-    let ok = ended.exit == Some(0) && !ended.timed_out;
-    // The output holds the hooks' words: data, wrapped like any other.
-    let body = label::wrap(nonce, &ran.done.capture.text());
-    if !ok {
-        let reason = failed_with(&ran.done.capture.text(), FAILED);
-        let mut text = format!("{FAILED}\n{body}");
-        if let Some(note) = index_drift(&opened, &before).await {
-            text = format!("{FAILED}: {note}\n{body}");
+    opened.ctx.timeout = host.exec.commit_timeout;
+    let ran = exec(&opened, argv, false).await;
+    #[cfg(test)]
+    let ran = match host.exec.commit_unreaped {
+        true => ran.and(Err(COULD_NOT)),
+        false => ran,
+    };
+    opened.ctx.timeout = TIMEOUT;
+    // A runner that failed may have run git first: HEAD decides, not the error.
+    let (ok, raw, changes, fault) = match ran {
+        Ok(ran) => {
+            let ended = &ran.done.ended;
+            let ok = ended.exit == Some(0) && !ended.timed_out;
+            (ok, ran.done.capture.text(), ran.changes, None)
         }
-        return Ok(finish(
-            &opened,
-            ran.changes,
-            (ToolStatus::Error, &reason),
-            text,
-            nonce,
-        ));
-    }
-    // Warn, never undo (user decision 2026-10-28): a hook may have changed
-    // what was committed after the review.
-    let Some(drift) = drift_of(&opened, &before, false).await else {
-        return Ok(finish(
-            &opened,
-            ran.changes,
-            (ToolStatus::Ok, "git commit"),
-            body,
-            nonce,
-        ));
+        Err(why) => (false, String::new(), Vec::new(), Some(why)),
     };
-    let text = format!("{}\n{body}", redact(&drift.0).text);
-    let summary = if drift.1 {
-        "commit differs from the reviewed changes; a secret path was committed"
-    } else {
-        "commit differs from the reviewed changes"
+    let after = read_head(&opened).await;
+    // The output holds the hooks' words: data, wrapped like any other.
+    let body = match fault {
+        None => label::wrap(nonce, &raw),
+        Some(_) => String::new(),
     };
-    Ok(finish(
-        &opened,
-        ran.changes,
-        (ToolStatus::Error, summary),
-        text,
-        nonce,
-    ))
+    let (status, summary, lead) =
+        match judge_commit(ok, head.as_deref(), after.as_ref().map(Option::as_deref)) {
+            Judged::Failed => {
+                if let Some(why) = fault {
+                    return Err(why);
+                }
+                let mut text = format!("{FAILED}\n{body}");
+                if let Some(note) = index_drift(&opened, &before).await {
+                    text = format!("{FAILED}: {note}\n{body}");
+                }
+                let reason = failed_with(&raw, FAILED);
+                let done = (ToolStatus::Error, reason.as_str());
+                return Ok(finish(&opened, changes, done, text, nonce));
+            }
+            // Warn, never undo (user decision 2026-10-28): a hook may have
+            // changed what was committed after the review.
+            Judged::Compare => match drift_of(&opened, &before, false).await {
+                None => (ToolStatus::Ok, "git commit".to_owned(), String::new()),
+                Some((notice, secret)) => {
+                    let summary = drifted(secret).to_owned();
+                    (ToolStatus::Error, summary, redact(&notice).text)
+                }
+            },
+            Judged::Unclean(sha) => {
+                let drift = drift_of(&opened, &before, false).await;
+                let secs = host.exec.commit_timeout.as_secs();
+                let (summary, lead) = unclean_end(sha, secs, drift);
+                (ToolStatus::Error, summary, lead)
+            }
+            Judged::Unmoved => hinted(head_unmoved()),
+            Judged::Unreadable => hinted(head_unreadable()),
+        };
+    let text = match (lead.is_empty(), body.is_empty()) {
+        (true, _) => body,
+        (false, true) => lead,
+        (false, false) => format!("{lead}\n{body}"),
+    };
+    Ok(finish(&opened, changes, (status, &summary), text, nonce))
+}
+
+/// A hint as the status, the row and the first line of a result.
+fn hinted(hint: Hint) -> (ToolStatus, String, String) {
+    let text = hint.to_string();
+    (ToolStatus::Error, text.clone(), text)
 }
 
 /// The text of a git run that ended well, or `None`.

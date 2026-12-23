@@ -12,6 +12,7 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
+    time::Duration,
 };
 
 use serde_json::Value;
@@ -90,6 +91,11 @@ pub(super) struct Exec {
     pub(super) sinks: Mutex<HashMap<StageKey, Unreported>>,
     /// What the network git steps (`git_fetch`) use; a test replaces it.
     pub(super) net: super::git_remote::Net,
+    /// How long `git commit` may take; a test shortens it.
+    pub(super) commit_timeout: Duration,
+    /// A test makes the runner fail after `git commit` ran.
+    #[cfg(test)]
+    pub(super) commit_unreaped: bool,
 }
 
 impl Exec {
@@ -103,6 +109,9 @@ impl Exec {
             build_env: Mutex::default(),
             sinks: Mutex::default(),
             net: super::git_remote::Net::system(),
+            commit_timeout: super::git::COMMIT_TIMEOUT,
+            #[cfg(test)]
+            commit_unreaped: false,
         }
     }
 
