@@ -10,7 +10,8 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     env, fs,
     io::{self, Write, stdout},
-    panic,
+    mem::ManuallyDrop,
+    panic::{self, PanicHookInfo},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -92,7 +93,7 @@ use orchestra::{OrchestraEvent, RunManager};
 use ratatui::{
     DefaultTerminal,
     crossterm::{
-        cursor::SetCursorStyle,
+        cursor::{SetCursorStyle, Show},
         event::{
             DisableBracketedPaste, DisableFocusChange, EnableBracketedPaste, EnableFocusChange,
             Event, EventStream, MouseButton, MouseEventKind,
@@ -894,8 +895,7 @@ pub async fn run(start_args: crate::core::start::StartArgs) -> io::Result<()> {
     panes.spawn_pane(id, &spec)?;
     panes.apply(startup_effects(&mut app));
 
-    let mut terminal = ratatui::init();
-    install_panic_hook();
+    let mut terminal = init_terminal();
     // The pending start-up capture leaves right after the modes, before the
     // first frame.
     let entered =
@@ -946,7 +946,8 @@ pub async fn run(start_args: crate::core::start::StartArgs) -> io::Result<()> {
             .await
             .unwrap_or_default();
     if let Some(report) = jobs::report(&left) {
-        eprint!("{report}");
+        // Not `eprint!`, which panics once the terminal is gone.
+        let _ = write!(io::stderr(), "{report}");
     }
     result
 }
@@ -3014,6 +3015,8 @@ fn restore_to<W: Write>(out: &mut W) -> io::Result<()> {
         .and_then(|()| out.write_all(MODIFY_OTHER_KEYS_DEFAULT));
     let rest = execute!(
         out,
+        // Here because the `Drop` that would show it never runs.
+        Show,
         SetCursorStyle::DefaultUserShape,
         DisableBracketedPaste,
         DisableFocusChange
@@ -3032,9 +3035,8 @@ fn enter_modes<W: Write>(out: &mut W) -> io::Result<()> {
 fn restore() {
     // Best effort: there is nowhere left to report a failure. Not
     // `ratatui::restore`, which reports one with `eprintln!`: once the
-    // terminal is gone (its tab was closed) that write fails and panics, the
-    // panic hook restores again and panics inside the panic, and the process
-    // aborts before the quit stops the chat servers it started.
+    // terminal is gone (its tab was closed) that write fails and panics, and
+    // a panic inside the panic hook aborts the process.
     let _ = restore_to(&mut stdout());
     let _ = ratatui::try_restore();
 }
@@ -3057,20 +3059,39 @@ fn should_restore() -> bool {
         && !mcp::in_dispatch()
 }
 
-/// Restores the cursor, bracketed paste, focus reporting and mouse capture before the previous hook (which
-/// `ratatui::init` set up to leave raw mode and the alternate screen) runs.
-/// Panics inside a chat adapter or an MCP dispatch are caught elsewhere and skip all of it,
-/// including the previous hook's output, which would scribble over the TUI.
-fn install_panic_hook() {
-    let previous = panic::take_hook();
+/// Takes the host terminal over and installs the panic hook that gives it back.
+///
+/// Neither the hook nor the `Drop` of the terminal that ratatui provides is
+/// used: both report a failure with `eprintln!`, which panics once the terminal
+/// is gone. The `Drop` only shows the cursor, which [`restore`] does.
+fn init_terminal() -> ManuallyDrop<DefaultTerminal> {
+    // Taken first: `ratatui::init` wraps the current hook in its own.
+    let plain = panic::take_hook();
+    let terminal = ratatui::init();
+    install_panic_hook(plain);
+    ManuallyDrop::new(terminal)
+}
+
+/// Restores the terminal before `plain`, the hook that prints the message.
+/// Panics inside a chat adapter or an MCP dispatch are caught elsewhere and skip
+/// all of it, including the output of `plain`, which would scribble over the TUI.
+fn install_panic_hook(plain: PanicHook) {
     panic::set_hook(Box::new(move |info| {
         if !should_restore() {
             return;
         }
-        let _ = restore_to(&mut stdout());
-        previous(info);
+        restore();
+        plain(info);
     }));
 }
+
+/// What `std::panic::take_hook` returns.
+type PanicHook = Box<dyn Fn(&PanicHookInfo<'_>) + Send + Sync>;
+
+/// Shared with `tests/terminal_close.rs`.
+#[cfg(test)]
+#[path = "../tests/support/pty_host.rs"]
+mod pty_host;
 
 #[cfg(test)]
 mod tests {
@@ -7320,5 +7341,73 @@ mod tests {
             Some("discarded 2 staged entries")
         );
         assert!(!proj.join("a.txt").exists(), "a quit writes nothing");
+    }
+
+    const PANIC_CHILD: &str = "LAZAROBOX_TEST_PANIC_CHILD";
+    const PANIC_MESSAGE: &str = "boom on the host terminal";
+
+    /// The child of the two tests below: it does nothing in a normal run. It
+    /// takes over its terminal, waits for a line or for the terminal to close,
+    /// and panics. A panic inside the panic hook aborts it.
+    #[test]
+    fn panic_child_process() {
+        if env::var_os(PANIC_CHILD).is_none() {
+            return;
+        }
+        // Closing the pty hangs up its leader; only the writes should fail.
+        // SAFETY: this process runs this one test and then exits.
+        unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN) };
+        let _terminal = init_terminal();
+        let _ = writeln!(stdout(), "LZRREADY");
+        let _ = io::stdin().read_line(&mut String::new());
+        let caught = panic::catch_unwind(|| panic!("{PANIC_MESSAGE}"));
+        // Not through the test harness: it prints, and printing may fail here.
+        std::process::exit(if caught.is_err() { 0 } else { 2 });
+    }
+
+    fn panic_child() -> pty_host::PtyHost {
+        let mut command = std::process::Command::new(env::current_exe().unwrap());
+        command
+            .args([
+                "runtime::tests::panic_child_process",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(PANIC_CHILD, "1")
+            .env("RUST_BACKTRACE", "0");
+        let mut host = pty_host::PtyHost::spawn(command);
+        host.read_until("the child ready", |text| text.contains("LZRREADY"));
+        host
+    }
+
+    #[test]
+    fn a_panic_after_the_terminal_closed_does_not_abort() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let mut host = panic_child();
+        host.close();
+        let status = host.wait();
+
+        assert_eq!(status.signal(), None, "{status:?}");
+        assert_eq!(status.code(), Some(0), "{status:?}");
+    }
+
+    #[test]
+    fn a_panic_restores_the_terminal_and_then_prints_its_message() {
+        let mut host = panic_child();
+        host.send(b"\n");
+        let status = host.wait();
+
+        assert_eq!(status.code(), Some(0), "{status:?}: {:?}", host.text());
+        let text = host.text();
+        let message = text.find(PANIC_MESSAGE).expect("the panic message");
+        for restored in ["\x1b[?25h", "\x1b[?1049l"] {
+            let at = text.find(restored).expect("the terminal is restored");
+            assert!(
+                at < message,
+                "{restored:?} comes after the message: {text:?}"
+            );
+        }
     }
 }
