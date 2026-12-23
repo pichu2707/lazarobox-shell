@@ -1,5 +1,6 @@
 //! Closing the host terminal ends lazarobox cleanly: once the terminal is gone
-//! every write to stdout and stderr fails, and none of them may panic.
+//! every write to stdout and stderr fails, and none of them may panic. It ends
+//! too when no SIGHUP reaches it, which leaves only the descriptor to tell.
 //!
 //! The binary runs for real on a pty of its own, in an isolated home, with a
 //! stand-in for the shell of its pane.
@@ -14,6 +15,7 @@ use std::{
     os::unix::{fs::PermissionsExt, process::ExitStatusExt},
     path::PathBuf,
     process::Command,
+    time::Duration,
 };
 
 use pty_host::PtyHost;
@@ -25,16 +27,24 @@ const READY: &str = "LZRREADY";
 const LEFT_RUNNING: &str = "still running from your panes";
 
 /// Hides the cursor, so the UI has one to show again, and leaves a job in its
-/// own process group, so quitting has one to report.
+/// own process group, so quitting has one to report. Both outlive
+/// [`pty_host::DEADLINE`]: a pane that ended would end lazarobox by itself.
 const PANE_SHELL: &str = r#"#!/bin/sh
 # The login PATH probes pass arguments; the pane does not.
 [ "$#" -gt 1 ] && exit 0
 set -m
-(trap '' HUP TERM; exec sleep 30) </dev/null >/dev/null 2>&1 &
+(trap '' HUP TERM; exec sleep 120) </dev/null >/dev/null 2>&1 &
 echo $! > "$HOME/job.pid"
 printf '\033[?25lLZRREADY'
-exec sleep 30
+exec sleep 120
 "#;
+
+/// Runs lazarobox (`$0`) under a shell that ignores SIGHUP and stays the
+/// session leader, so closing the terminal signals nothing to lazarobox. Its
+/// stderr goes to a file, to show what it did after the terminal was gone.
+const NO_SIGHUP: &str = r#"trap '' HUP
+/bin/sh -c 'echo $$ > "$HOME/app.pid"; exec "$0" 2> "$HOME/stderr"' "$0"
+exit $?"#;
 
 struct Home(PathBuf);
 
@@ -53,10 +63,20 @@ impl Home {
     }
 
     fn start(&self) -> PtyHost {
+        self.run(Command::new(env!("CARGO_BIN_EXE_lazarobox-shell")))
+    }
+
+    /// As [`Self::start`], through `script` (see [`NO_SIGHUP`]).
+    fn start_without_sighup(&self, script: &str) -> PtyHost {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", script, env!("CARGO_BIN_EXE_lazarobox-shell")]);
+        self.run(command)
+    }
+
+    fn run(&self, mut command: Command) -> PtyHost {
         let shell = self.0.join("pane-shell");
         fs::write(&shell, PANE_SHELL).unwrap();
         fs::set_permissions(&shell, fs::Permissions::from_mode(0o700)).unwrap();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_lazarobox-shell"));
         command
             .current_dir(&self.0)
             .env_clear()
@@ -79,13 +99,16 @@ impl Home {
 
 impl Drop for Home {
     fn drop(&mut self) {
-        // The job the pane left behind is ours to stop.
-        if let Some(pid) = fs::read_to_string(self.0.join("job.pid"))
-            .ok()
-            .and_then(|pid| pid.trim().parse::<libc::pid_t>().ok())
-        {
-            // SAFETY: a signal to the job this test's own pane started.
-            unsafe { libc::kill(pid, libc::SIGKILL) };
+        // The job the pane left behind is ours to stop, and so is a lazarobox
+        // that outlived the shell it ran under.
+        for file in ["job.pid", "app.pid"] {
+            if let Some(pid) = fs::read_to_string(self.0.join(file))
+                .ok()
+                .and_then(|pid| pid.trim().parse::<libc::pid_t>().ok())
+            {
+                // SAFETY: a signal to a process this test started.
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            }
         }
         let _ = fs::remove_dir_all(&self.0);
     }
@@ -123,5 +146,68 @@ fn quitting_with_a_live_terminal_restores_it_and_names_the_jobs() {
             at < report,
             "{restored:?} comes after the report: {after:?}"
         );
+    }
+}
+
+/// The report of the jobs left is the last step of the quit work.
+fn assert_quit_work_done(home: &Home) {
+    let stderr = fs::read_to_string(home.0.join("stderr")).unwrap_or_default();
+    assert!(stderr.contains(LEFT_RUNNING), "{stderr:?}");
+}
+
+/// Idle, it is the thread waiting for input that meets the dead terminal.
+fn closing_idle_without_sighup(name: &str, script: &str) {
+    let home = Home::new(name);
+    let mut host = home.start_without_sighup(script);
+    // A redraw still to come would fail and end the loop by itself. The only
+    // one is the first-run prefix check giving up, so answer it: Ctrl+Space,
+    // then Esc.
+    host.send(b"\0");
+    host.read_until("the prefix mode", |text| text.contains("PREFIX"));
+    host.send(b"\x1b");
+    host.read_until_quiet(Duration::from_secs(2));
+
+    host.close();
+    let status = host.wait();
+
+    // As with SIGHUP.
+    assert_eq!(status.code(), Some(0), "{status:?}");
+    assert_quit_work_done(&home);
+}
+
+#[test]
+fn closing_the_terminal_without_sighup_runs_the_quit_work() {
+    closing_idle_without_sighup("no-sighup", NO_SIGHUP);
+}
+
+/// With stdin redirected, the input is read from `/dev/tty`.
+#[cfg(target_os = "linux")]
+#[test]
+fn closing_the_terminal_without_sighup_or_a_tty_on_stdin_runs_the_quit_work() {
+    let script = NO_SIGHUP.replace("2> \"$HOME/stderr\"", "2> \"$HOME/stderr\" </dev/null");
+    closing_idle_without_sighup("no-sighup-stdin", &script);
+}
+
+/// Input that arrives right before the close can leave the event loop itself,
+/// not its input thread, to meet the dead terminal. Which one does is a race,
+/// so it is run several times with the close at different moments.
+#[test]
+fn closing_the_terminal_during_input_without_sighup_runs_the_quit_work() {
+    for attempt in 0..10 {
+        let home = Home::new(&format!("busy-{attempt}"));
+        let mut host = home.start_without_sighup(NO_SIGHUP);
+        // Focus reports: input that changes nothing.
+        host.send(&b"\x1b[I\x1b[O".repeat(600));
+        std::thread::sleep(Duration::from_micros(400 * attempt));
+
+        host.close();
+        let status = host.wait();
+
+        // A redraw may meet the closed terminal first (1).
+        assert!(
+            matches!(status.code(), Some(0 | 1)),
+            "attempt {attempt}: {status:?}"
+        );
+        assert_quit_work_done(&home);
     }
 }

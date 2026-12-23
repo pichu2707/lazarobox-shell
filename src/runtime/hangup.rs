@@ -1,0 +1,98 @@
+//! Notices that the terminal on stdin hung up, with or without SIGHUP.
+//!
+//! crossterm 0.29 reads the terminal until `WouldBlock` or an event, and a
+//! hung-up terminal gives neither, so whichever thread is reading it (its
+//! input thread or the event loop itself) never returns. A thread of its own
+//! therefore swaps stdin for an empty non-blocking pipe, which ends that loop
+//! wherever it runs, and raises SIGHUP so the app quits as usual.
+//!
+//! The descriptor is looked at every [`PERIOD`] instead of being waited on:
+//! a wait for input would spin while input is waiting to be read, and macOS
+//! `poll` may not report a hangup to a wait that asks for no events.
+
+use std::{
+    io::{self, PipeReader, PipeWriter},
+    os::fd::{AsRawFd, IntoRawFd},
+    thread,
+    time::Duration,
+};
+
+const PERIOD: Duration = Duration::from_millis(100);
+
+/// Starts watching. SIGHUP must have a handler by now.
+pub(super) fn watch() -> io::Result<()> {
+    // With stdin redirected, crossterm reads a `/dev/tty` descriptor of its
+    // own, which cannot be swapped: put the terminal on stdin for it. Linux
+    // only: macOS `poll` does not work on `/dev/tty`, so there a redirected
+    // stdin is left as it is, and a hangup without SIGHUP is not noticed.
+    #[cfg(target_os = "linux")]
+    if !stdin_is_terminal()
+        && let Ok(tty) = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open("/dev/tty")
+    {
+        replace_stdin(&tty)?;
+    }
+    if !stdin_is_terminal() {
+        return Ok(());
+    }
+    // Made now: at the hangup nothing may fail.
+    let (empty, writer) = silent_pipe()?;
+    thread::Builder::new()
+        .name("hangup-watch".into())
+        .spawn(move || {
+            if !hung_up() {
+                return;
+            }
+            // Never closed: without a writer the pipe would read as ended.
+            let _ = writer.into_raw_fd();
+            if replace_stdin(&empty).is_ok() {
+                // SAFETY: raises a signal that has a handler.
+                unsafe { libc::raise(libc::SIGHUP) };
+            }
+        })?;
+    Ok(())
+}
+
+fn stdin_is_terminal() -> bool {
+    // SAFETY: a plain query of a descriptor number.
+    unsafe { libc::isatty(libc::STDIN_FILENO) == 1 }
+}
+
+fn silent_pipe() -> io::Result<(PipeReader, PipeWriter)> {
+    let (reader, writer) = io::pipe()?;
+    // SAFETY: fcntl on a descriptor owned here; a new pipe has no other flags.
+    if unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((reader, writer))
+}
+
+fn replace_stdin(with: &impl AsRawFd) -> io::Result<()> {
+    // SAFETY: stdin stays open, and nothing owns it as a Rust handle.
+    if unsafe { libc::dup2(with.as_raw_fd(), libc::STDIN_FILENO) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Blocks until stdin hangs up (`true`) or cannot be watched (`false`).
+fn hung_up() -> bool {
+    loop {
+        thread::sleep(PERIOD);
+        let mut stdin = libc::pollfd {
+            fd: libc::STDIN_FILENO,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one valid `pollfd` and a zero timeout.
+        unsafe { libc::poll(&mut stdin, 1, 0) };
+        if stdin.revents & libc::POLLNVAL != 0 {
+            return false;
+        }
+        if stdin.revents & libc::POLLHUP != 0 {
+            return true;
+        }
+    }
+}

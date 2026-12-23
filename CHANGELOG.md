@@ -14,6 +14,11 @@ baseline.
 
 - **Start a project from zero on the task board.** In a folder with no git repo the board stays open and `+` asks to run `git init` with an empty first commit (`chore: start`); in a repo with no commit, launching a task asks to make that commit before its worktree. Nothing runs without `y`, every outcome is a notice (a missing git identity says how to set it), and `git init` is refused in your home folder, `/`, `/tmp` and any folder the chat's jail does not take as a project.
 
+### Fixed
+
+- **Closing the terminal no longer crashes lazarobox (#1115).** With the terminal gone, an error that could not be printed ended the process with SIGABRT, sometimes before it had stopped what it had started. It now quits as usual.
+- **lazarobox no longer stays behind using a full CPU core when its terminal closes (#1116).** This happened when the signal of the close did not reach it, for example under a shell that ignores it. It now notices that the terminal is gone and quits as usual. On macOS this does not cover a lazarobox started with its input redirected.
+
 ## [1.64.0] - 2026-12-20
 
 ### Added

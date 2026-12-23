@@ -38,6 +38,7 @@ pub mod gguf;
 pub mod gh;
 pub mod google_client;
 pub mod gpu;
+mod hangup;
 pub mod hf;
 pub mod jail;
 pub mod jobs;
@@ -313,6 +314,8 @@ pub async fn run(start_args: crate::core::start::StartArgs) -> io::Result<()> {
     let (id, spec) = app.initial_spawn();
 
     let shutdown = Shutdown::new()?;
+    // After `Shutdown`, whose SIGHUP handler it relies on.
+    hangup::watch()?;
     let (tx, rx) = mpsc::channel(PTY_CHANNEL);
     let (ai_tx, ai_rx) = mpsc::channel(1);
     // One machine for detection and chat turns: the login shell's `PATH`
