@@ -903,7 +903,7 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
     let mut scoped = None;
     let mut sealed = None;
     let mut approves = None;
-    let mut pinned = None;
+    let mut asked = None;
     let mut reviewed = None;
     // The text of `list_panes`, as the ask showed it.
     let mut listed = None;
@@ -1035,7 +1035,7 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                                 *worker = read_scope.as_ref().map(|w| (w.key(), w.ask_label()));
                             }
                         }
-                        pinned = plan.pin;
+                        asked = Some(plan.asked());
                     }
                     // A worker's refusal is also told in the pane, naming
                     // the worker (W6): its row is in the worker's view.
@@ -1518,7 +1518,7 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                 // Only after `y`: the sandbox starts here and nowhere else.
                 (Decision::Sent, call @ Call::RunCommand { .. }) => {
                     denied_command = None;
-                    let (done, work) = exec::run(&host, &scope, &call, pinned.take()).await;
+                    let (done, work) = exec::run(&host, &scope, &call, asked.take()).await;
                     owed.work = work;
                     done
                 }

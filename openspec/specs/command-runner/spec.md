@@ -114,10 +114,17 @@ Every `run_command` call MUST need an explicit user `y`, every time, in every ap
 
 #### Scenario: Folder of a run [auto]
 `cwd` is a folder relative to the root (the chat's folder, resolved: in a task's worktree it is the worktree), or an absolute path that is that root or is below it, part by part, as written. An absolute one MUST be turned into the relative form before any other use, so both forms get the same checks and the same texts. Everything else MUST get `path not available` without looking at the disk: `..` anywhere, `~`, an empty or unshowable text, and any other spelling of the root (a link to it, another case, `/var` for `/private/var`). The approval prompt MUST name the resolved folder the command starts in, relative to the root (`.` for the root), never the text of the call; a folder that would not show as it is MUST be refused.
+A command MUST start in the folder the user approved, or not start. That folder is held open from the question on and the program starts from that descriptor. After the `y`, and again after any wait for a run slot, the call MUST be refused with `the folder of the command changed after the question: nothing ran; call run_command again` when the path of the approved folder no longer leads to that same folder, or when the call would now resolve to another folder or root.
 - GIVEN the root `/p/app` and `cwd` `/p/app/src`
 - THEN it is judged, shown and run as `src`
 - GIVEN `cwd` `/p/app-other`, `/p/app/../app` or a link to `/p/app` from outside
 - THEN it is refused with `path not available` and nothing is asked
+
+#### Scenario: Folder changed after the question [auto]
+- GIVEN an approval prompt for a run
+- WHEN, before it starts, the folder is replaced, or a link now leads the call elsewhere
+- THEN nothing runs and the model is told so
+- AND an untouched folder runs after that one question
 
 #### Scenario: Cwd outside the root [auto]
 - GIVEN `cwd` `..` and `cwd` `/tmp`

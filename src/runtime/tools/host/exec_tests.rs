@@ -2076,3 +2076,142 @@ async fn a_worker_with_a_staged_batch_and_a_typo_cwd_gets_the_folder_named() {
     );
     assert!(!out.text.contains("propose them first"), "{out:?}");
 }
+
+// --- the folder that was approved is the folder that runs ---
+
+use std::os::unix::fs::symlink;
+
+const FOLDER_CHANGED: &str = "the folder of the command changed after the question: nothing ran; \
+                              call run_command again";
+
+/// Says yes after `change` ran, as if the disk changed while the question was
+/// open.
+struct Meanwhile {
+    change: Box<dyn Fn() + Send + Sync>,
+    asked: Mutex<Vec<ApprovalAsk>>,
+}
+
+impl Meanwhile {
+    fn new(change: impl Fn() + Send + Sync + 'static) -> Arc<Self> {
+        Arc::new(Self {
+            change: Box::new(change),
+            asked: Mutex::default(),
+        })
+    }
+}
+
+impl Approver for Meanwhile {
+    fn ask(&self, _: CallId, ask: &ApprovalAsk) -> BoxFuture<'static, Answer> {
+        self.asked.lock().unwrap().push(ask.clone());
+        (self.change)();
+        async { Decision::Sent.into() }.boxed()
+    }
+}
+
+/// Runs `cargo test` in `cwd` from a chat of `origin`, with `change` done
+/// while the question is open: the text of the result.
+async fn changed_while_asked(
+    w: &World,
+    origin: &Path,
+    cwd: &str,
+    change: impl Fn() + Send + Sync + 'static,
+) -> String {
+    let asks = Meanwhile::new(change);
+    let (d, _rx) = w.turn(origin, asks.clone(), exec_set());
+    let out = d.call(command("cargo", &["test"], Some(cwd))).await;
+    assert_eq!(asks.asked.lock().unwrap().len(), 1, "{out:?}");
+    out.text
+}
+
+fn retarget(link: &Path, target: &Path) {
+    std::fs::remove_file(link).unwrap();
+    symlink(target, link).unwrap();
+}
+
+#[tokio::test]
+async fn a_link_retargeted_while_the_question_is_open_runs_nothing() {
+    let w = runnable(HELPER, gate());
+    let (a, b, link) = (w.proj.join("a"), w.proj.join("b"), w.proj.join("link"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    symlink(&a, &link).unwrap();
+    let text = changed_while_asked(&w, &w.proj, "link", move || retarget(&link, &b)).await;
+    assert_eq!(text, FOLDER_CHANGED);
+}
+
+#[tokio::test]
+async fn a_chat_folder_link_retargeted_while_the_question_is_open_runs_nothing() {
+    let w = runnable(HELPER, gate());
+    let (other, alias) = (w.home.join("other"), w.home.join("alias"));
+    std::fs::create_dir_all(w.proj.join("sub")).unwrap();
+    std::fs::create_dir_all(other.join("sub")).unwrap();
+    symlink(&w.proj, &alias).unwrap();
+    let link = alias.clone();
+    let text = changed_while_asked(&w, &alias, "sub", move || retarget(&link, &other)).await;
+    assert_eq!(text, FOLDER_CHANGED);
+}
+
+#[tokio::test]
+async fn a_root_moved_and_replaced_by_a_link_runs_nothing() {
+    let w = runnable(HELPER, gate());
+    let (proj, moved, other) = (w.proj.clone(), w.home.join("moved"), w.home.join("other"));
+    std::fs::create_dir_all(proj.join("sub")).unwrap();
+    std::fs::create_dir_all(other.join("sub")).unwrap();
+    let text = changed_while_asked(&w, &w.proj, "sub", move || {
+        std::fs::rename(&proj, &moved).unwrap();
+        symlink(&other, &proj).unwrap();
+    })
+    .await;
+    assert_eq!(text, FOLDER_CHANGED);
+}
+
+#[tokio::test]
+async fn a_folder_replaced_by_another_of_the_same_name_runs_nothing() {
+    let w = runnable(HELPER, gate());
+    let (sub, old) = (w.proj.join("sub"), w.proj.join("old"));
+    std::fs::create_dir_all(&sub).unwrap();
+    let text = changed_while_asked(&w, &w.proj, "sub", move || {
+        std::fs::rename(&sub, &old).unwrap();
+        std::fs::create_dir(&sub).unwrap();
+    })
+    .await;
+    assert_eq!(text, FOLDER_CHANGED);
+}
+
+#[tokio::test]
+async fn a_folder_replaced_while_waiting_for_a_slot_runs_nothing() {
+    let w = runnable(HELPER, RunGate::new(1, Duration::from_secs(30)));
+    let (sub, outside) = (w.proj.join("sub"), w.home.join("outside"));
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let held = w
+        .host
+        .exec
+        .gate
+        .acquire(StageKey::Pane(PaneId::for_test(2)))
+        .await
+        .unwrap();
+    let (d, _rx) = w.turn(&w.proj, Asks::new(Decision::Sent), exec_set());
+    let running =
+        tokio::spawn(async move { d.call(command("cargo", &["test"], Some("sub"))).await });
+    // The chat is claimed once the call waits for the slot.
+    while !w.host.exec.gate.is_busy(key()) {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    std::fs::rename(&sub, w.proj.join("old")).unwrap();
+    symlink(&outside, &sub).unwrap();
+    drop(held);
+    assert_eq!(running.await.unwrap().text, FOLDER_CHANGED);
+}
+
+#[tokio::test]
+async fn an_untouched_folder_runs_after_one_question() {
+    let w = runnable(HELPER, gate());
+    std::fs::create_dir_all(w.proj.join("sub")).unwrap();
+    symlink(w.proj.join("sub"), w.proj.join("link")).unwrap();
+    let sub = format!("{}/sub", w.proj.display());
+    for cwd in [sub.as_str(), "sub", "link"] {
+        let text = changed_while_asked(&w, &w.proj, cwd, || ()).await;
+        assert!(text.contains(&format!("{sub}\n")), "{cwd}: {text}");
+    }
+}

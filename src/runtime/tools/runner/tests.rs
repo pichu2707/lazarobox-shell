@@ -2,7 +2,9 @@
 //! allow-list, so these are programs the allow-list would never let through.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::os::fd::OwnedFd;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use super::*;
@@ -244,12 +246,31 @@ impl Fixture {
             argv: vec![OsString::from("-c"), OsString::from(script)],
             root: self.root.clone(),
             cwd: self.root.clone(),
+            dir: held(&self.root),
             scratch: Scratch::unique(&self.tmp_parent, "run").unwrap(),
             timeout: Duration::from_secs(30),
             build_env: Vec::new(),
             unreported: Unreported::default(),
         }
     }
+}
+
+fn held(dir: &Path) -> Arc<OwnedFd> {
+    Arc::new(std::fs::File::open(dir).unwrap().into())
+}
+
+// The path of the folder leads elsewhere by the time the program starts.
+#[tokio::test]
+async fn a_job_starts_in_the_folder_it_holds_whatever_its_path_leads_to() {
+    let fx = fixture();
+    let (sub, moved) = (fx.root.join("sub"), fx.root.join("moved"));
+    std::fs::create_dir(&sub).unwrap();
+    let mut job = fx.job(Program::Cargo, "pwd -P");
+    (job.cwd, job.dir) = (sub.clone(), held(&sub));
+    std::fs::rename(&sub, &moved).unwrap();
+    std::fs::create_dir(&sub).unwrap();
+    let done = run_jailed(job, &parent).await.unwrap().done;
+    assert_eq!(lines(&done).last().map(String::as_str), moved.to_str());
 }
 
 /// The parent's environment: a secret, the session token, and the usual.

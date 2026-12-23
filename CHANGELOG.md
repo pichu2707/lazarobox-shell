@@ -18,6 +18,7 @@ baseline.
 ### Fixed
 
 - **A command accepts an absolute `cwd` inside the project (#441).** Models that copy a full path no longer get `path not available`; paths outside the project are refused as before, and the question names the folder the command will run in.
+- **A command starts in the folder you approved, or does not start.** If that folder changes while the question is open, nothing runs and the model is told to call again.
 
 ## [1.65.0] - 2026-12-23
 
