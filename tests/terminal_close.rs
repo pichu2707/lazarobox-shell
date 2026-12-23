@@ -47,6 +47,8 @@ impl Home {
         let config = dir.join(".config/lazarobox");
         fs::create_dir_all(&config).unwrap();
         fs::set_permissions(&config, fs::Permissions::from_mode(0o700)).unwrap();
+        // No network calls from a test.
+        fs::write(config.join("config.toml"), "[updates]\ncheck = false\n").unwrap();
         Self(dir)
     }
 
