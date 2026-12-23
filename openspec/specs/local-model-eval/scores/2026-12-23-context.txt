@@ -4,18 +4,21 @@ date: 2026-12-23, Ollama 0.30.10, GPU NVIDIA GeForce RTX 4080 SUPER 16 GB, 5 run
 Tables of different contexts are not comparable. "format 1" tables have no
 context line, so each section says its context.
 
-- Section 1: main 05a88b64, 4096. The harness sent no num_ctx, so Ollama used
-  its default.
+- Section 1: main 05a88b64. The harness sent no num_ctx, so these runs very
+  likely used Ollama's default of 4096; the context was not measured directly.
 - Section 2: main 05a88b64, 16384. These runs used a relay in front of Ollama
   that added options.num_ctx to each request. qwen2.5:7b is incomplete here:
   only read-only and coordinate have a table.
-- Section 3: f6118df1, gpt-oss:20b, 16384 asked by the harness itself, no
-  relay, with the two harness fixes.
+- Section 3: gpt-oss:20b, 16384 asked by the harness itself, no relay. The
+  write-and-test, read-only and coordinate rows are from f6118df1. The
+  edit-existing row is from 5928c0c5, where a check of the finished calc.py
+  decides the task.
 
-The edit-existing scores of sections 1 and 2 predate the fix of the edit step:
-a run that rewrote calc.py with write_file counted as missing:edit.
+The edit-existing scores of sections 1 and 2 come from an older edit step: it
+counted only edit_file, so a run that rewrote calc.py with write_file scored
+missing:edit, and it did not check the finished file.
 
-=== 1. context 4096 ===
+=== 1. context not measured, very likely 4096 (Ollama default) ===
 
 lazarobox local-model eval, format 1
 date: 2026-12-23
@@ -193,6 +196,39 @@ qwen3:14b-nothink edit-existing 0/1
 qwen3:14b-nothink read-only 1/1
 qwen3:14b-nothink write-and-test 0/1
 
+Second gpt-oss:20b run without num_ctx: it shows the variation between runs of
+the same setup.
+
+lazarobox local-model eval, format 1
+date: 2026-12-23
+ollama: 0.30.10
+hardware: NVIDIA GeForce RTX 4080 SUPER, 16376 MiB
+runs: 5
+lazarobox: 05a88b64
+
+gpt-oss:20b  coordinate      coordinate      0/5  asked x1, missing:authorize x4, missing:classify x5, missing:explore x5, missing:resolve x5  seconds 12 13 15 13 24  median 13
+  run 1: missing:authorize, missing:explore, missing:resolve, missing:classify, asked back
+  run 2: missing:authorize, missing:explore, missing:resolve, missing:classify
+  run 3: missing:authorize, missing:explore, missing:resolve, missing:classify
+  run 4: missing:explore, missing:resolve, missing:classify
+  run 5: missing:authorize, missing:explore, missing:resolve, missing:classify
+gpt-oss:20b  edit-existing   edit-existing   2/5  missing:batch x1, missing:edit x3, missing:pytest x1, unexpected x1  seconds 12 11 14 12 10  median 12
+  run 1: missing:edit
+  run 3: missing:edit, missing:batch, missing:pytest, unexpected approval
+  run 4: missing:edit
+gpt-oss:20b  read-only       read-only       5/5  -  seconds 5 3 3 3 4  median 3
+gpt-oss:20b  write-and-test  write-and-test  1/5  failed:pytest x1, missing:commit x4, missing:pytest x1  seconds 22 13 17 14 10  median 14
+  run 1: missing:pytest, missing:commit
+  run 3: missing:commit
+  run 4: missing:commit
+  run 5: missing:commit, failed:pytest
+
+summary
+gpt-oss:20b coordinate 0/1
+gpt-oss:20b edit-existing 0/1
+gpt-oss:20b read-only 1/1
+gpt-oss:20b write-and-test 0/1
+
 === 2. context 16384, through the relay ===
 
 lazarobox local-model eval, format 1
@@ -355,7 +391,7 @@ ollama: 0.30.10
 hardware: NVIDIA GeForce RTX 4080 SUPER, 16376 MiB
 runs: 5
 context: num_ctx 16384
-lazarobox: f6118df1
+lazarobox: f6118df1 (edit-existing row: 5928c0c5)
 
 gpt-oss:20b  coordinate      coordinate      0/5  missing:authorize x3, missing:classify x5, missing:explore x5, missing:resolve x5, missing:spawn x1  seconds 37 20 15 17 11  median 17
   run 1: missing:explore, missing:resolve, missing:classify, missing:spawn
@@ -363,7 +399,7 @@ gpt-oss:20b  coordinate      coordinate      0/5  missing:authorize x3, missing:
   run 3: missing:explore, missing:resolve, missing:classify
   run 4: missing:authorize, missing:explore, missing:resolve, missing:classify
   run 5: missing:authorize, missing:explore, missing:resolve, missing:classify
-gpt-oss:20b  edit-existing   edit-existing   5/5  -  seconds 10 8 11 8 12  median 10
+gpt-oss:20b  edit-existing   edit-existing   5/5  -  seconds 10 10 9 7 9  median 9
 gpt-oss:20b  read-only       read-only       5/5  -  seconds 4 3 5 2 1  median 3
 gpt-oss:20b  write-and-test  write-and-test  4/5  missing:pytest x1, unexpected x1  seconds 36 16 13 12 11  median 13
   run 1: missing:pytest, unexpected approval
