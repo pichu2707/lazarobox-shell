@@ -2269,3 +2269,28 @@ async fn an_untouched_package_json_runs_after_the_wait() {
     let text = npm_install_after_a_wait(|_| ()).await;
     assert!(text.starts_with("exit code 0 after "), "{text}");
 }
+
+// A folder the user may enter but not list is a folder all the same: it is
+// asked about and the command starts in it.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_folder_that_may_not_be_listed_still_runs() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = runnable(HELPER, gate());
+    let (outer, inner) = (w.proj.join("a"), w.proj.join("a/b"));
+    std::fs::create_dir_all(&inner).unwrap();
+    let mode = |path: &Path, bits| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits)).unwrap();
+    };
+    for bits in [0o100, 0o300] {
+        mode(&inner, bits);
+        mode(&outer, bits);
+        let text = changed_while_asked(&w, &w.proj, "a/b", || ()).await;
+        mode(&outer, 0o700);
+        mode(&inner, 0o700);
+        assert!(
+            text.contains(&format!("{}\n", inner.display())),
+            "{bits:o}: {text}"
+        );
+    }
+}

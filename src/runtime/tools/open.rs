@@ -69,6 +69,25 @@ mod unix {
         open_with(Strategy::Walk, home, rel, dir)
     }
 
+    /// [`open_beneath`] for a folder that is only held to start a program in:
+    /// `O_PATH`, so one the user may enter but not list is held too. It cannot
+    /// be read through.
+    #[cfg(target_os = "linux")]
+    pub fn hold_beneath(home: &Path, rel: &Path) -> io::Result<OwnedFd> {
+        let joined = plain_names(rel)?.join(&b"/"[..]);
+        let path = cstring(if joined.is_empty() { b"." } else { &joined })?;
+        let base = cstring(home.as_os_str().as_bytes())?;
+        let base = open_raw(libc::AT_FDCWD, &base, base_flags())?;
+        let held = openat2(base.as_raw_fd(), &path, base_flags());
+        with_fallback(held, home, rel, true)
+    }
+
+    /// macOS has no `O_PATH`: a held folder is opened like any other.
+    #[cfg(target_os = "macos")]
+    pub fn hold_beneath(home: &Path, rel: &Path) -> io::Result<OwnedFd> {
+        open_beneath(home, rel, true)
+    }
+
     /// Keeps the `openat2` outcome unless it says the call itself is unavailable.
     #[cfg(target_os = "linux")]
     fn with_fallback(
@@ -508,6 +527,11 @@ mod other {
 
     /// Always fails: see the module docs.
     pub fn open_beneath(_home: &Path, _rel: &Path, _dir: bool) -> io::Result<OwnedFd> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+
+    /// Always fails: see the module docs.
+    pub fn hold_beneath(_home: &Path, _rel: &Path) -> io::Result<OwnedFd> {
         Err(io::Error::from(io::ErrorKind::Unsupported))
     }
 

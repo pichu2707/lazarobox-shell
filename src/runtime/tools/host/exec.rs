@@ -49,7 +49,7 @@ use crate::{
         fs::load_roots,
         integrity::{Change, Kind},
         new_nonce,
-        open::{fd_path, open_beneath},
+        open::{fd_path, hold_beneath},
         runner::{Job, Unreported, run_jailed},
         scratch::Scratch,
         stage::Stages,
@@ -183,7 +183,7 @@ pub(super) struct Folder {
 impl Folder {
     /// Opens `cwd` below `root`, both resolved, with no link on the way.
     fn open(root: &Path, cwd: &Path) -> Option<Self> {
-        let dir = open_beneath(root, cwd.strip_prefix(root).ok()?, true).ok()?;
+        let dir = hold_beneath(root, cwd.strip_prefix(root).ok()?).ok()?;
         (fd_path(&dir).ok()? == cwd).then(|| Self {
             root: root.to_path_buf(),
             cwd: cwd.to_path_buf(),
