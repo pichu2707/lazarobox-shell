@@ -2751,7 +2751,10 @@ fn the_stop_confirmation_never_stops_another_agent() {
     assert!(effects.is_empty(), "{effects:?}");
     assert!(a.pane(first).is_some(), "the claude is not the codex");
     assert!(term_of_pane(&a, first).end.is_none());
-    assert!(a.notice().is_some_and(|n| n.contains("no live agent")));
+    assert!(
+        a.notice()
+            .is_some_and(|n| n.contains("that agent has gone"))
+    );
 }
 
 fn term_of_pane(a: &App, pane: PaneId) -> crate::core::tasks::launch::Term {
