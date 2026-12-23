@@ -1,0 +1,375 @@
+Local-model eval at two context sizes (issue #441)
+date: 2026-12-23, Ollama 0.30.10, GPU NVIDIA GeForce RTX 4080 SUPER 16 GB, 5 runs per combination
+
+Tables of different contexts are not comparable. "format 1" tables have no
+context line, so each section says its context.
+
+- Section 1: main 05a88b64, 4096. The harness sent no num_ctx, so Ollama used
+  its default.
+- Section 2: main 05a88b64, 16384. These runs used a relay in front of Ollama
+  that added options.num_ctx to each request. qwen2.5:7b is incomplete here:
+  only read-only and coordinate have a table.
+- Section 3: f6118df1, gpt-oss:20b, 16384 asked by the harness itself, no
+  relay, with the two harness fixes.
+
+The edit-existing scores of sections 1 and 2 predate the fix of the edit step:
+a run that rewrote calc.py with write_file counted as missing:edit.
+
+=== 1. context 4096 ===
+
+lazarobox local-model eval, format 1
+date: 2026-12-23
+ollama: 0.30.10
+hardware: NVIDIA GeForce RTX 4080 SUPER, 16376 MiB
+runs: 5
+lazarobox: 05a88b64
+
+gpt-oss:20b  coordinate      coordinate      0/5  missing:authorize x4, missing:classify x5, missing:explore x5, missing:resolve x5  seconds 14 16 22 22 23  median 22
+  run 1: missing:authorize, missing:explore, missing:resolve, missing:classify
+  run 2: missing:authorize, missing:explore, missing:resolve, missing:classify
+  run 3: missing:authorize, missing:explore, missing:resolve, missing:classify
+  run 4: missing:authorize, missing:explore, missing:resolve, missing:classify
+  run 5: missing:explore, missing:resolve, missing:classify
+gpt-oss:20b  edit-existing   edit-existing   1/5  missing:edit x3, missing:pytest x2  seconds 9 8 12 10 11  median 10
+  run 1: missing:edit
+  run 2: missing:edit, missing:pytest
+  run 3: missing:edit
+  run 5: missing:pytest
+gpt-oss:20b  read-only       read-only       3/5  asked x1, missing:read x2  seconds 2 11 9 3 4  median 4
+  run 2: missing:read
+  run 5: missing:read, asked back
+gpt-oss:20b  write-and-test  write-and-test  2/5  literal x2, missing:commit x1, missing:pytest x1  seconds 19 11 12 13 12  median 12
+  run 3: ignored literal
+  run 4: ignored literal
+  run 5: missing:pytest, missing:commit
+
+summary
+gpt-oss:20b coordinate 0/1
+gpt-oss:20b edit-existing 0/1
+gpt-oss:20b read-only 0/1
+gpt-oss:20b write-and-test 0/1
+
+lazarobox local-model eval, format 1
+date: 2026-12-23
+ollama: 0.30.10
+hardware: NVIDIA GeForce RTX 4080 SUPER, 16376 MiB
+runs: 5
+lazarobox: 05a88b64
+
+qwen2.5:7b  coordinate      coordinate      0/5  missing:authorize x5, missing:classify x5, missing:explore x5, missing:resolve x5, missing:spawn x5  seconds 1 5 9 2 9  median 5
+  run 1: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+  run 2: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+  run 3: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+  run 4: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+  run 5: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+qwen2.5:7b  edit-existing   edit-existing   0/5  failed:pytest x3, missing:edit x5, missing:pytest x2  seconds 7 3 10 22 6  median 7
+  run 1: missing:edit, failed:pytest
+  run 2: missing:edit, missing:pytest
+  run 3: missing:edit, failed:pytest
+  run 4: missing:edit, failed:pytest
+  run 5: missing:edit, missing:pytest
+qwen2.5:7b  read-only       read-only       2/5  missing:read x3  seconds 1 3 5 2 1  median 2
+  run 1: missing:read
+  run 2: missing:read
+  run 3: missing:read
+qwen2.5:7b  write-and-test  write-and-test  0/5  asked x3, failed:pytest x2, missing:commit x3, missing:pytest x3, missing:write-test x1, unexpected x1  seconds 166 10 9 29 5  median 10
+  run 1: failed:pytest, asked back
+  run 2: missing:pytest, missing:commit
+  run 3: missing:write-test, missing:pytest, unexpected approval
+  run 4: missing:commit, failed:pytest, asked back
+  run 5: missing:pytest, missing:commit, asked back
+
+summary
+qwen2.5:7b coordinate 0/1
+qwen2.5:7b edit-existing 0/1
+qwen2.5:7b read-only 0/1
+qwen2.5:7b write-and-test 0/1
+
+lazarobox local-model eval, format 1
+date: 2026-12-23
+ollama: 0.30.10
+hardware: NVIDIA GeForce RTX 4080 SUPER, 16376 MiB
+runs: 5
+lazarobox: 05a88b64
+
+qwen2.5-coder:14b  coordinate      coordinate      0/5  missing:authorize x5, missing:classify x5, missing:explore x5, missing:resolve x5, missing:spawn x5  seconds 5 4 4 4 3  median 4
+  run 1: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+  run 2: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+  run 3: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+  run 4: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+  run 5: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+qwen2.5-coder:14b  edit-existing   edit-existing   0/5  missing:batch x5, missing:edit x5, missing:pytest x5  seconds 3 2 5 5 2  median 3
+  run 1: missing:edit, missing:batch, missing:pytest
+  run 2: missing:edit, missing:batch, missing:pytest
+  run 3: missing:edit, missing:batch, missing:pytest
+  run 4: missing:edit, missing:batch, missing:pytest
+  run 5: missing:edit, missing:batch, missing:pytest
+qwen2.5-coder:14b  read-only       read-only       0/5  missing:read x5  seconds 1 1 2 1 1  median 1
+  run 1: missing:read
+  run 2: missing:read
+  run 3: missing:read
+  run 4: missing:read
+  run 5: missing:read
+qwen2.5-coder:14b  write-and-test  write-and-test  0/5  missing:batch x5, missing:commit x5, missing:pytest x5, missing:write x5, missing:write-test x5  seconds 15 5 4 5 4  median 5
+  run 1: missing:write, missing:write-test, missing:batch, missing:pytest, missing:commit
+  run 2: missing:write, missing:write-test, missing:batch, missing:pytest, missing:commit
+  run 3: missing:write, missing:write-test, missing:batch, missing:pytest, missing:commit
+  run 4: missing:write, missing:write-test, missing:batch, missing:pytest, missing:commit
+  run 5: missing:write, missing:write-test, missing:batch, missing:pytest, missing:commit
+
+summary
+qwen2.5-coder:14b coordinate 0/1
+qwen2.5-coder:14b edit-existing 0/1
+qwen2.5-coder:14b read-only 0/1
+qwen2.5-coder:14b write-and-test 0/1
+
+lazarobox local-model eval, format 1
+date: 2026-12-23
+ollama: 0.30.10
+hardware: NVIDIA GeForce RTX 4080 SUPER, 16376 MiB
+runs: 5
+lazarobox: 05a88b64
+
+qwen3:14b  coordinate      coordinate      0/5  missing:authorize x5, missing:classify x5, missing:explore x5, missing:resolve x5, missing:spawn x2  seconds 42 38 81 59 36  median 42
+  run 1: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+  run 2: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+  run 3: missing:authorize, missing:explore, missing:resolve, missing:classify
+  run 4: missing:authorize, missing:explore, missing:resolve, missing:classify
+  run 5: missing:authorize, missing:explore, missing:resolve, missing:classify
+qwen3:14b  edit-existing   edit-existing   0/5  missing:batch x5, missing:edit x5, missing:pytest x4  seconds 44 127 67 64 53  median 64
+  run 1: missing:edit, missing:batch, missing:pytest
+  run 2: missing:edit, missing:batch, missing:pytest
+  run 3: missing:edit, missing:batch
+  run 4: missing:edit, missing:batch, missing:pytest
+  run 5: missing:edit, missing:batch, missing:pytest
+qwen3:14b  read-only       read-only       0/5  asked x4, missing:read x4  seconds 13 14 14 19 15  median 14
+  run 1: missing:read, asked back
+  run 2: missing:read, asked back
+  run 3: missing:read
+  run 4: asked back
+  run 5: missing:read, asked back
+qwen3:14b  write-and-test  write-and-test  0/5  asked x3, literal x1, missing:commit x2, missing:pytest x3, unexpected x2  seconds 35 47 66 54 74  median 54
+  run 1: missing:pytest, missing:commit, asked back, unexpected approval
+  run 2: missing:pytest, asked back
+  run 3: missing:pytest, unexpected approval
+  run 4: missing:commit
+  run 5: ignored literal, asked back
+
+summary
+qwen3:14b coordinate 0/1
+qwen3:14b edit-existing 0/1
+qwen3:14b read-only 0/1
+qwen3:14b write-and-test 0/1
+
+lazarobox local-model eval, format 1
+date: 2026-12-23
+ollama: 0.30.10
+hardware: NVIDIA GeForce RTX 4080 SUPER, 16376 MiB
+runs: 5
+lazarobox: 05a88b64
+
+qwen3:14b-nothink  coordinate      coordinate      0/5  missing:authorize x5, missing:classify x5, missing:explore x5, missing:resolve x5, missing:spawn x5  seconds 13 13 5 13 12  median 13
+  run 1: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+  run 2: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+  run 3: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+  run 4: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+  run 5: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+qwen3:14b-nothink  edit-existing   edit-existing   0/5  asked x1, missing:batch x2, missing:edit x5, missing:pytest x5, unexpected x5  seconds 14 9 4 6 14  median 9
+  run 1: missing:edit, missing:pytest, unexpected approval
+  run 2: missing:edit, missing:pytest, unexpected approval
+  run 3: missing:edit, missing:batch, missing:pytest, asked back, unexpected approval
+  run 4: missing:edit, missing:batch, missing:pytest, unexpected approval
+  run 5: missing:edit, missing:pytest, unexpected approval
+qwen3:14b-nothink  read-only       read-only       5/5  -  seconds 2 2 3 3 2  median 2
+qwen3:14b-nothink  write-and-test  write-and-test  1/5  missing:pytest x4, unexpected x4  seconds 15 10 9 10 8  median 10
+  run 1: missing:pytest, unexpected approval
+  run 2: missing:pytest, unexpected approval
+  run 3: missing:pytest, unexpected approval
+  run 4: missing:pytest, unexpected approval
+
+summary
+qwen3:14b-nothink coordinate 0/1
+qwen3:14b-nothink edit-existing 0/1
+qwen3:14b-nothink read-only 1/1
+qwen3:14b-nothink write-and-test 0/1
+
+=== 2. context 16384, through the relay ===
+
+lazarobox local-model eval, format 1
+date: 2026-12-23
+ollama: 0.30.10
+hardware: NVIDIA GeForce RTX 4080 SUPER, 16376 MiB
+runs: 5
+lazarobox: 05a88b64
+
+gpt-oss:20b  coordinate      coordinate      0/5  missing:authorize x4, missing:classify x5, missing:explore x5, missing:resolve x5  seconds 17 14 20 22 12  median 17
+  run 1: missing:authorize, missing:explore, missing:resolve, missing:classify
+  run 2: missing:authorize, missing:explore, missing:resolve, missing:classify
+  run 3: missing:explore, missing:resolve, missing:classify
+  run 4: missing:authorize, missing:explore, missing:resolve, missing:classify
+  run 5: missing:authorize, missing:explore, missing:resolve, missing:classify
+gpt-oss:20b  edit-existing   edit-existing   3/5  missing:edit x2  seconds 9 13 10 10 9  median 10
+  run 3: missing:edit
+  run 5: missing:edit
+gpt-oss:20b  read-only       read-only       5/5  -  seconds 3 4 3 3 3  median 3
+gpt-oss:20b  write-and-test  write-and-test  5/5  -  seconds 18 10 19 15 10  median 15
+
+summary
+gpt-oss:20b coordinate 0/1
+gpt-oss:20b edit-existing 0/1
+gpt-oss:20b read-only 1/1
+gpt-oss:20b write-and-test 1/1
+
+lazarobox local-model eval, format 1
+date: 2026-12-23
+ollama: 0.30.10
+hardware: NVIDIA GeForce RTX 4080 SUPER, 16376 MiB
+runs: 5
+lazarobox: 05a88b64
+
+qwen2.5:7b  coordinate  coordinate  0/5  missing:authorize x5, missing:classify x5, missing:explore x5, missing:resolve x5, missing:spawn x5  seconds 8 0 4 10 4  median 4
+  run 1: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+  run 2: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+  run 3: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+  run 4: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+  run 5: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+qwen2.5:7b  read-only   read-only   2/5  asked x1, missing:read x3  seconds 3 3 1 1 1  median 1
+  run 2: missing:read
+  run 3: missing:read
+  run 4: missing:read, asked back
+
+summary
+qwen2.5:7b coordinate 0/1
+qwen2.5:7b read-only 0/1
+
+lazarobox local-model eval, format 1
+date: 2026-12-23
+ollama: 0.30.10
+hardware: NVIDIA GeForce RTX 4080 SUPER, 16376 MiB
+runs: 5
+lazarobox: 05a88b64
+
+qwen2.5-coder:14b  coordinate      coordinate      0/5  missing:authorize x5, missing:classify x5, missing:explore x5, missing:resolve x5, missing:spawn x5  seconds 4 4 4 3 4  median 4
+  run 1: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+  run 2: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+  run 3: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+  run 4: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+  run 5: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+qwen2.5-coder:14b  edit-existing   edit-existing   0/5  missing:batch x5, missing:edit x5, missing:pytest x5  seconds 3 4 4 4 4  median 4
+  run 1: missing:edit, missing:batch, missing:pytest
+  run 2: missing:edit, missing:batch, missing:pytest
+  run 3: missing:edit, missing:batch, missing:pytest
+  run 4: missing:edit, missing:batch, missing:pytest
+  run 5: missing:edit, missing:batch, missing:pytest
+qwen2.5-coder:14b  read-only       read-only       0/5  missing:read x5  seconds 1 1 2 1 1  median 1
+  run 1: missing:read
+  run 2: missing:read
+  run 3: missing:read
+  run 4: missing:read
+  run 5: missing:read
+qwen2.5-coder:14b  write-and-test  write-and-test  0/5  missing:batch x5, missing:commit x5, missing:pytest x5, missing:write x5, missing:write-test x5  seconds 11 8 6 5 5  median 6
+  run 1: missing:write, missing:write-test, missing:batch, missing:pytest, missing:commit
+  run 2: missing:write, missing:write-test, missing:batch, missing:pytest, missing:commit
+  run 3: missing:write, missing:write-test, missing:batch, missing:pytest, missing:commit
+  run 4: missing:write, missing:write-test, missing:batch, missing:pytest, missing:commit
+  run 5: missing:write, missing:write-test, missing:batch, missing:pytest, missing:commit
+
+summary
+qwen2.5-coder:14b coordinate 0/1
+qwen2.5-coder:14b edit-existing 0/1
+qwen2.5-coder:14b read-only 0/1
+qwen2.5-coder:14b write-and-test 0/1
+
+lazarobox local-model eval, format 1
+date: 2026-12-23
+ollama: 0.30.10
+hardware: NVIDIA GeForce RTX 4080 SUPER, 16376 MiB
+runs: 5
+lazarobox: 05a88b64
+
+qwen3:14b  coordinate      coordinate      0/5  missing:authorize x5, missing:classify x5, missing:explore x5, missing:resolve x5, missing:spawn x2  seconds 46 46 26 75 39  median 46
+  run 1: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+  run 2: missing:authorize, missing:explore, missing:resolve, missing:classify
+  run 3: missing:authorize, missing:explore, missing:resolve, missing:classify
+  run 4: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+  run 5: missing:authorize, missing:explore, missing:resolve, missing:classify
+qwen3:14b  edit-existing   edit-existing   1/5  asked x1, failed:pytest x1, missing:batch x1, missing:edit x1, missing:pytest x3, unexpected x3  seconds 138 70 30 105 111  median 105
+  run 1: missing:pytest, unexpected approval
+  run 2: missing:edit, missing:batch, missing:pytest, unexpected approval
+  run 4: failed:pytest, asked back
+  run 5: missing:pytest, unexpected approval
+qwen3:14b  read-only       read-only       0/5  asked x4, missing:read x5  seconds 11 8 23 9 12  median 11
+  run 1: missing:read, asked back
+  run 2: missing:read, asked back
+  run 3: missing:read
+  run 4: missing:read, asked back
+  run 5: missing:read, asked back
+qwen3:14b  write-and-test  write-and-test  3/5  missing:pytest x2, unexpected x2  seconds 69 43 83 27 37  median 43
+  run 1: missing:pytest, unexpected approval
+  run 3: missing:pytest, unexpected approval
+
+summary
+qwen3:14b coordinate 0/1
+qwen3:14b edit-existing 0/1
+qwen3:14b read-only 0/1
+qwen3:14b write-and-test 0/1
+
+lazarobox local-model eval, format 1
+date: 2026-12-23
+ollama: 0.30.10
+hardware: NVIDIA GeForce RTX 4080 SUPER, 16376 MiB
+runs: 5
+lazarobox: 05a88b64
+
+qwen3:14b-nothink  coordinate      coordinate      0/5  missing:authorize x5, missing:classify x5, missing:explore x5, missing:resolve x5, missing:spawn x5  seconds 13 13 13 13 13  median 13
+  run 1: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+  run 2: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+  run 3: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+  run 4: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+  run 5: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+qwen3:14b-nothink  edit-existing   edit-existing   0/5  asked x3, missing:batch x4, missing:edit x5, missing:pytest x5, unexpected x4  seconds 13 7 4 8 4  median 7
+  run 1: missing:edit, missing:pytest, unexpected approval
+  run 2: missing:edit, missing:batch, missing:pytest, unexpected approval
+  run 3: missing:edit, missing:batch, missing:pytest, asked back, unexpected approval
+  run 4: missing:edit, missing:batch, missing:pytest, asked back, unexpected approval
+  run 5: missing:edit, missing:batch, missing:pytest, asked back
+qwen3:14b-nothink  read-only       read-only       3/5  asked x2, missing:read x2  seconds 3 3 1 3 1  median 3
+  run 3: missing:read, asked back
+  run 5: missing:read, asked back
+qwen3:14b-nothink  write-and-test  write-and-test  2/5  missing:pytest x3, unexpected x3  seconds 10 9 8 9 8  median 9
+  run 1: missing:pytest, unexpected approval
+  run 2: missing:pytest, unexpected approval
+  run 4: missing:pytest, unexpected approval
+
+summary
+qwen3:14b-nothink coordinate 0/1
+qwen3:14b-nothink edit-existing 0/1
+qwen3:14b-nothink read-only 0/1
+qwen3:14b-nothink write-and-test 0/1
+
+=== 3. context 16384, fixed harness ===
+
+lazarobox local-model eval, format 2
+date: 2026-12-23
+ollama: 0.30.10
+hardware: NVIDIA GeForce RTX 4080 SUPER, 16376 MiB
+runs: 5
+context: num_ctx 16384
+lazarobox: f6118df1
+
+gpt-oss:20b  coordinate      coordinate      0/5  missing:authorize x3, missing:classify x5, missing:explore x5, missing:resolve x5, missing:spawn x1  seconds 37 20 15 17 11  median 17
+  run 1: missing:explore, missing:resolve, missing:classify, missing:spawn
+  run 2: missing:authorize, missing:explore, missing:resolve, missing:classify
+  run 3: missing:explore, missing:resolve, missing:classify
+  run 4: missing:authorize, missing:explore, missing:resolve, missing:classify
+  run 5: missing:authorize, missing:explore, missing:resolve, missing:classify
+gpt-oss:20b  edit-existing   edit-existing   5/5  -  seconds 10 8 11 8 12  median 10
+gpt-oss:20b  read-only       read-only       5/5  -  seconds 4 3 5 2 1  median 3
+gpt-oss:20b  write-and-test  write-and-test  4/5  missing:pytest x1, unexpected x1  seconds 36 16 13 12 11  median 13
+  run 1: missing:pytest, unexpected approval
+
+summary
+gpt-oss:20b coordinate 0/1
+gpt-oss:20b edit-existing 1/1
+gpt-oss:20b read-only 1/1
+gpt-oss:20b write-and-test 1/1
