@@ -11,6 +11,7 @@ fn facts(number: u32, focused: bool, cwd: &str, words: Option<&[&str]>) -> Facts
         ended: false,
         cwd: Some(PathBuf::from(cwd)),
         fg: words.map(|w| Foreground {
+            group: 1,
             argv: argv(w),
             cwd: None,
         }),
@@ -202,6 +203,7 @@ fn a_line_is_cut_at_the_cap() {
         fg: Some(Foreground {
             argv: words,
             cwd: None,
+            group: 1,
         }),
     };
     assert_eq!(line(&f, None).chars().count(), LINE_CAP);

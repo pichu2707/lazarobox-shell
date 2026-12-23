@@ -9,6 +9,7 @@ use crate::core::ai::sanitize::drop_format;
 pub mod cleanup;
 pub mod context;
 pub mod deps;
+pub mod detect;
 pub mod field;
 pub mod groups;
 pub mod launch;

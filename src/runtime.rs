@@ -4985,6 +4985,7 @@ mod tests {
                 fg: Some(panes::Foreground {
                     argv: vec!["nvim".into(), "/home/ana/p/prueba.rs".into()],
                     cwd: None,
+                    group: 1,
                 }),
                 ..FakePty::default()
             }))

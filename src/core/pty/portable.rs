@@ -72,6 +72,7 @@ fn read_foreground(pgid: libc::pid_t) -> Option<Foreground> {
     Some(Foreground {
         argv: parse_cmdline(&raw)?,
         cwd: std::fs::read_link(format!("/proc/{pgid}/cwd")).ok(),
+        group: pgid,
     })
 }
 

@@ -43,6 +43,8 @@ pub struct Foreground {
     pub argv: Vec<String>,
     /// Its own working directory, which may not be the shell's.
     pub cwd: Option<PathBuf>,
+    /// The process group the terminal gave its input to.
+    pub group: i32,
 }
 
 /// The raw facts of one pane, before they are made safe to show.
