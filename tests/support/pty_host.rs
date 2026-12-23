@@ -4,7 +4,7 @@
 
 use std::{
     fs::File,
-    io::{Read, Write},
+    io::{ErrorKind, Read, Write},
     os::{
         fd::{AsRawFd, FromRawFd},
         unix::process::CommandExt,
@@ -114,11 +114,23 @@ impl PtyHost {
         }
     }
 
-    /// Types `bytes`.
+    /// Types `bytes`, waiting while the child has not read enough: the input
+    /// queue of a macOS terminal holds about 1 KiB.
     #[allow(dead_code, reason = "not every test binary types")]
-    pub fn send(&mut self, bytes: &[u8]) {
-        let master = self.master.as_mut().expect("the terminal is open");
-        master.write_all(bytes).expect("type on the pty");
+    pub fn send(&mut self, mut bytes: &[u8]) {
+        let start = Instant::now();
+        while !bytes.is_empty() {
+            let master = self.master.as_mut().expect("the terminal is open");
+            match master.write(bytes) {
+                Ok(written) => bytes = &bytes[written..],
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                    assert!(start.elapsed() < DEADLINE, "the child reads no input");
+                    self.drain();
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(error) => panic!("type on the pty: {error}"),
+            }
+        }
     }
 
     /// Reads until nothing has arrived for `quiet`.
