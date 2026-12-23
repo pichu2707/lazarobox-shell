@@ -4,7 +4,7 @@
 
 A per-repo board of tasks, drawn as a supervise screen: a left column of tasks with their agents and live states, and a grid of live agent tiles. The owner creates, renames, moves and deletes tasks there and manages agents from it (jump, answer, stop, mark done, launch). Worktrees, launch and cleanup live in `task-worktrees` and `agent-launch`. Slices: S1 model, store use, screen, `/tasks`, key, create/rename/move/delete, notices; S3 agent link in the column and tiles; S5 tile input and answers; S6 refresh key. Tags: [auto] = `cargo test` (pure model, `TestBackend`); [manual] = real machine.
 
-Terms: "task" = one unit of work that owns at most one worktree and branch. "Board" = the supervise screen. "Task column" = the left list. "Tile" = one agent in the grid. "Page" = the tiles that fit at once. "Navigation mode" = keys act on the board. "Input mode" = keys go to the selected tile's input line. "Agent" here = a built-in chat pane (layer 1 agent) or a terminal agent launched from the board. "Shown whole" = the approval text is fully visible, uncut, in the place where the user answers (layer 1 rule).
+Terms: "task" = one unit of work that owns at most one worktree and branch. "Board" = the supervise screen. "Task column" = the left list. "Tile" = one agent in the grid. "Page" = the tiles that fit at once. "Navigation mode" = keys act on the board. "Input mode" = keys go to the selected tile's input line. "Agent" here = a built-in chat pane (layer 1 agent) a terminal agent launched from the board, or one the user started by hand (see Agents started by hand). "Shown whole" = the approval text is fully visible, uncut, in the place where the user answers (layer 1 rule).
 
 ## Requirements
 
@@ -534,7 +534,7 @@ The left column MUST list the tasks, each with its id, title and state, and unde
 - THEN no line is wider than 80 columns, the waiting line is cut with `…` and the id, state and `new agent` row are intact
 
 ### Requirement: Agent tiles (S1, S3)
-The grid MUST hold one tile per chat agent of any tab, linked to a task or not, and one per terminal agent launched for a task, live or ended since the board opened, and nothing else. A chat linked to no task of this board MUST have a tile with no task. The chat drawn beside the board MUST keep its tile, in the same place and marked with `▸`, its row in the task column, marked too, and its place in every count: opening or closing a chat MUST NOT move any other tile to another place in the order. A tile MUST show: the agent title and its task (id and title), when it has one, a state chip, the live tail of its output and an input line. The chip MUST be one of `running`, `waiting`, `finished`, `not started`, `idle`, `done`, `failed`, `cancelled`. Chat agents map from layer 1 (`working` is `running`, `waiting`, `failed` and `cancelled` as is, `idle` as Who needs the user says); a terminal agent that is alive is `running` and one that exited is `done` (exit code 0) or `failed` (any other code), whether its pane is still open or not. The tail MUST be the last lines of the text the agent's own pane already shows, sanitized (control characters and escape sequences removed), capped in lines and in width, wrapped or cut with `…`. For a chat agent that text is the already masked transcript text; for a terminal agent it is the screen text, which lazarobox cannot mask (see agent-launch). The grid shows tails of every chat in every tab, the same content the chat view shows: nothing masked in the chat is unmasked in a tile. A worker tile has no transcript tail and shows its status line (state and elapsed or ended time, as the agents panel does). The block lazarobox adds before the text of a task (`<task-context>`) MUST take one line of the tail, `context of task #2`, before what follows it. Only a block exactly as lazarobox writes it counts, by its first two lines and its closing line; anything else is text of the user and MUST show. Tiles MUST share the grid area evenly and have one size (apart from a column or row of rounding), the last one too when it leaves room after it, with the columns and rows chosen for the number of tiles in view and never below the minimum tile size. The tail MUST NOT be stored, MUST NOT be logged and MUST NOT appear in any notice or alert. Tail refresh MUST NOT start a request, steal focus or touch chat state. Tiles MUST have the order of the list: by task number and, in one task, by launch; then the agents of tasks of other repositories, by repository, number and launch; then the chats with no task, by when they were opened. A worker goes after its chat. Nothing an agent does (wait, run, end) and no tab that changes place MUST move a tile.
+The grid MUST hold one tile per chat agent of any tab, linked to a task or not, and one per terminal agent launched for a task, live or ended since the board opened, one per terminal agent started by hand (see Agents started by hand), and nothing else. A chat linked to no task of this board MUST have a tile with no task. The chat drawn beside the board MUST keep its tile, in the same place and marked with `▸`, its row in the task column, marked too, and its place in every count: opening or closing a chat MUST NOT move any other tile to another place in the order. A tile MUST show: the agent title and its task (id and title), when it has one, a state chip, the live tail of its output and an input line. The chip MUST be one of `running`, `waiting`, `finished`, `not started`, `idle`, `done`, `failed`, `cancelled`. Chat agents map from layer 1 (`working` is `running`, `waiting`, `failed` and `cancelled` as is, `idle` as Who needs the user says); a terminal agent that is alive is `running` and one that exited is `done` (exit code 0) or `failed` (any other code), whether its pane is still open or not. The tail MUST be the last lines of the text the agent's own pane already shows, sanitized (control characters and escape sequences removed), capped in lines and in width, wrapped or cut with `…`. For a chat agent that text is the already masked transcript text; for a terminal agent it is the screen text, which lazarobox cannot mask (see agent-launch). The grid shows tails of every chat in every tab, the same content the chat view shows: nothing masked in the chat is unmasked in a tile. A worker tile has no transcript tail and shows its status line (state and elapsed or ended time, as the agents panel does). The block lazarobox adds before the text of a task (`<task-context>`) MUST take one line of the tail, `context of task #2`, before what follows it. Only a block exactly as lazarobox writes it counts, by its first two lines and its closing line; anything else is text of the user and MUST show. Tiles MUST share the grid area evenly and have one size (apart from a column or row of rounding), the last one too when it leaves room after it, with the columns and rows chosen for the number of tiles in view and never below the minimum tile size. The tail MUST NOT be stored, MUST NOT be logged and MUST NOT appear in any notice or alert. Tail refresh MUST NOT start a request, steal focus or touch chat state. Tiles MUST have the order of the list: by task number and, in one task, by launch; then the agents of tasks of other repositories, by repository, number and launch; then the chats with no task, by when they were opened. A worker goes after its chat. Nothing an agent does (wait, run, end) and no tab that changes place MUST move a tile.
 
 #### Scenario: One tile per agent [auto, TestBackend + insta]
 - GIVEN two agents linked to tasks and a chat pane linked to none
@@ -1040,6 +1040,39 @@ Answering approvals from a tile MUST follow layer 1's "approve only what was sho
 - GIVEN text typed in a tile input line and not sent
 - WHEN the board is closed and the store is read
 - THEN the text is in no file
+
+### Requirement: Agents started by hand have a tile
+On Linux, a `claude`, `codex`, `gemini` or `opencode` that the user started in a terminal pane MUST get a tile. It is one of them when the file name of the program in the foreground of the pane is exactly one of those names, or when that program is `node`, `nodejs` or `bun` and its first argument that is not a flag is an absolute path with that file name, or one inside the `@openai/codex/` or `@google/gemini-cli/` package. Nothing else counts. The tile MUST wait for two readings in a row of the same process group, one second apart, and another process group MUST start its time again. A reading that fails MUST keep the tile. The tile MUST go when another program is read in the foreground or the pane ends; a picked tile that went MUST act on no other agent. An agent launched from a task MUST NOT get a second tile.
+
+The reading MUST keep only the program name, its process group and its folder: the arguments and the environment MUST NOT reach an event, a log, a notice or a cell.
+
+The tile MUST claim only what is known: `running` with the time since it was first seen, never `idle`, `done` or `failed`, and `no data` for whether it waits, for its usage and for its tools. It MUST name the program, its tab and pane and its folder, show the screen of its pane, and count in the agents and the live ones. It MUST be drawn again on its output and once a second while the board is open, and MUST cost no drawing while it is closed.
+
+With its tile picked the footer MUST offer only the keys that work there. `Enter` and `g` MUST open its tab, `Enter` with the notice that it is a terminal agent. `p` MUST NOT stop at it. `y`, `n`, `i`, `a`, `d`, `r`, `m`, `s`, `c`, `x`, `b`, `h` and `v` MUST show a notice that says why and what to do, MUST NOT write to its terminal and MUST NOT change a task.
+
+#### Scenario: Two readings [auto]
+- GIVEN `claude` read once in the foreground of a shell
+- WHEN the next reading finds the same process group
+- THEN a tile shows, `running` since the first reading
+
+#### Scenario: Not an agent [auto]
+- GIVEN `vim claude.md`, `grep codex`, `node ./gemini.js` or `tmux` in the foreground
+- THEN no tile shows
+
+#### Scenario: It exits [auto]
+- GIVEN the tile of a hand-started agent
+- WHEN the shell is read in the foreground again
+- THEN the tile goes
+
+#### Scenario: A line is never typed [auto]
+- GIVEN the tile of a hand-started agent picked
+- WHEN `i` is pressed
+- THEN a notice says that it may have exited and that `Enter` opens its tab, and nothing is written to the pane
+
+#### Scenario: A secret in the arguments [auto]
+- GIVEN an agent started with `--api-key` and a key
+- WHEN every key of its tile is pressed
+- THEN the key is in no event, notice or cell that comes from the reading
 
 ### Requirement: A key about a task follows the picked tile
 With the tiles in focus, `d`, `r`, `m`, `s`, `a`, `x`, `c`, `b`, `h` and `v` MUST act on the task of the agent of the picked tile, never on the task that was selected in the list before. When that agent has no task on this board, or its task is gone from the tasks file, the key MUST show a notice and change nothing. `+` is about no task and is not affected. When the picked tile has gone, `l` MUST show the same notice as the other keys, and the footer MUST say that the tile is gone and offer only `Tab` and `Esc`.

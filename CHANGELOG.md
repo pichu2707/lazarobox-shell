@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Added
+
+- **The task board shows the CLI agents you start by hand (#493, Linux only).** A `claude`, `codex`, `gemini` or `opencode` started in a terminal pane gets a tile with its program, tab, pane and folder, the screen of the pane and `running` since it was first seen; whether it waits for you, its tools and its usage read `no data`. `Enter` or `g` opens its tab; the other keys say why they do nothing there, and nothing is typed into it. Only the program name is kept from its command line. It is not seen inside tmux, ssh or containers, or through `npx`.
+
 ### Fixed
 
 - **A task board key on a tile no longer acts on another task.** With the tiles in focus, `d`, `r`, `m`, `s`, `a`, `x` and `c` acted on the task still selected in the list, so `d` on the tile of a chat opened by hand asked to delete a task you were not pointing at. They now act on the task of the picked tile, as `b` did, and when it has none a notice says so and nothing changes. When the picked tile has gone, the footer says so and offers only the way back, and `l` says it too.
