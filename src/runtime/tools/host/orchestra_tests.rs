@@ -3103,3 +3103,55 @@ async fn a_worker_batch_is_refused_the_standing_answer() {
         [("new.rs".into(), Some(9), false)]
     );
 }
+
+/// A review worker of a chat of `~/dev/app`, whose approver must stay unused.
+fn lens(
+    host: &Arc<ToolHost>,
+    home: &Path,
+    handle: Arc<Scoped>,
+) -> (Arc<dyn Dispatch>, Arc<Scripted>) {
+    let approver = Scripted::new(Decision::Denied("must not be asked"));
+    let (mut scope, _rx) = worker_in_app(Locality::Cloud, home, handle);
+    scope.families = Toolset::ReadOnly.families();
+    scope.stage_key = Some(StageKey::Pane(PANE));
+    scope.approver = approver.clone();
+    let (tx, mut rx) = mpsc::channel(64);
+    scope.events = tx;
+    tokio::spawn(async move { while rx.recv().await.is_some() {} });
+    (host.dispatch(scope), approver)
+}
+
+// Spec (What a read question names): a review worker is asked nothing, so no
+// answer of the user's can be applied to another file. A link in its scope,
+// to another file of the chat's root, is refused.
+// Needs the file tools: they open files with `openat2` and `/proc/self/fd`, Linux only.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_review_worker_is_asked_nothing_and_reads_through_no_link() {
+    let (_dir, home, host) = fixture();
+    project(&home);
+    std::os::unix::fs::symlink(home.join("dev/app/b.rs"), home.join("dev/app/alias")).unwrap();
+    let (lens, approver) = lens(&host, &home, Scoped::over(&home, &["~/dev/app"]));
+    let out = lens.call(read("alias")).await;
+    assert!(out.is_error, "{out:?}");
+    assert!(!out.text.contains("picked by the scope"), "{out:?}");
+    assert!(approver.asked.lock().unwrap().is_empty());
+}
+
+// The file the run's scope was judged for is the file read, or none: a link
+// put there between the two is not followed to another file of the root.
+// Needs the file tools: they open files with `openat2` and `/proc/self/fd`, Linux only.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_review_worker_reads_the_judged_file_or_nothing() {
+    let (_dir, home, host) = fixture();
+    project(&home);
+    let (lens, _) = lens(&host, &home, Scoped::over(&home, &["~/dev/app"]));
+    let (judged, other) = (home.join("dev/app/a.rs"), home.join("dev/app/b.rs"));
+    crate::runtime::tools::fs::hooks::before_read(&home.join("dev/app"), move || {
+        std::fs::remove_file(&judged).unwrap();
+        std::os::unix::fs::symlink(other, judged).unwrap();
+    });
+    let out = lens.call(read("a.rs")).await;
+    assert_eq!(out.text, crate::runtime::tools::fs::MOVED);
+}

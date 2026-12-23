@@ -943,7 +943,7 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
             // its review (S7b).
             (Call::ReadFile { path, .. }, _, Some(worker)) if scope.sees_stage() => {
                 match files::review_reach(&host, &scope, path).await {
-                    files::ReviewRead::Allowed => {}
+                    files::ReviewRead::Allowed(real) => within = Within::Named(Some(real)),
                     // A probe is refused with its reason and counts for nothing.
                     files::ReviewRead::Refused => checked = Err(OUT_OF_REVIEW_SCOPE.into()),
                     files::ReviewRead::RefusedStaged => {
@@ -1585,13 +1585,6 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                         // Exactly what the scope allowed, paged like any read:
                         // resolving the request again would reopen the race it
                         // closed.
-                        //
-                        // A review worker (read-only, with its proposer's batch to
-                        // look at, S7b) reads through the staged view instead,
-                        // kept in the root: the staged text is not on disk.
-                        (_, Call::ReadFile { .. }) if scope.sees_stage() => {
-                            files::run_within(&host, &scope, call, Within::Root).await
-                        }
                         (Some((roots, real)), Call::ReadFile { lines, .. }) => {
                             let limits = host.limits.clone();
                             match super::read_in_scope(roots, real, *lines, limits).await {
@@ -1605,6 +1598,9 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                                 }
                             }
                         }
+                        // A review worker lands here too: it reads through
+                        // the staged view, and only the file it was judged
+                        // for.
                         _ => files::run_within(&host, &scope, call, within.clone()).await,
                     }
                 }

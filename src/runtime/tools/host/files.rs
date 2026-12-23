@@ -631,9 +631,9 @@ fn ledger_change(env: &ToolEnv, staged: &Staged) -> Change {
 }
 
 /// What a review worker's read of a path came to.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) enum ReviewRead {
-    Allowed,
+    Allowed(PathBuf),
     /// Refused, and not a file of the staged set: a probe (`.git`, a path
     /// outside the scope, an absolute path).
     Refused,
@@ -645,7 +645,8 @@ pub(super) enum ReviewRead {
 /// Whether a review worker may read `input` through the staged view: its
 /// write target (which exists on disk or only in the batch) resolves inside
 /// the chat's root and under one of the run's scope roots, and no secret rule
-/// refuses it. The read itself is kept in the chat root by the caller.
+/// refuses it. `Allowed` carries the file judged: the caller reads that one or
+/// nothing ([`Within::Named`]).
 pub(super) async fn review_reach(host: &ToolHost, scope: &TurnScope, input: &str) -> ReviewRead {
     let Some(worker) = scope.read_scope.clone() else {
         return ReviewRead::Refused;
@@ -659,7 +660,7 @@ pub(super) async fn review_reach(host: &ToolHost, scope: &TurnScope, input: &str
             .handle
             .allows_write(worker.run, worker.worker, &target.real)
         {
-            return Some(ReviewRead::Allowed);
+            return Some(ReviewRead::Allowed(target.real));
         }
         let staged = key.is_some_and(|key| {
             lock(&stages).batch(key).is_some_and(|batch| {
