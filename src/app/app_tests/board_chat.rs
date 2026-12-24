@@ -229,6 +229,7 @@ fn each_repository_has_its_own_chat() {
     press(&mut a, "B");
     let seq = own(&a);
     a.update(AppEvent::LocalMemory(LocalReply::Tasks {
+        plain: false,
         pane: PaneId::FIRST,
         seq,
         repo: Some("/other".into()),

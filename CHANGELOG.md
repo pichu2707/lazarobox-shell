@@ -10,14 +10,19 @@ baseline.
 
 ## [Unreleased]
 
+### Added
+
+- **The task board works in a folder with no git repository.** Open it in any project folder and `+` creates a task: no question, no `git init`. The tasks are kept in the folder's own `.lzr/tasks.json`, a subfolder shows the board of the nearest folder above that has one, and the header names the folder. Your home folder, `/`, `/tmp` and other folders that are too broad still take no tasks, and the board says why. In these folders a `.lzr` or `tasks.json` that is a link is refused.
+
 ### Changed
 
 - **A new chat no longer talks about GitHub or git.** The `Type /github to let this chat read ...` hint is gone, and no chat reads the folder's `origin` until you type `/github`. The command is listed in the chat keys of the README and on the **GitHub** row of the menu.
 - **A folder with no git opens quietly.** The lines `memory: no git repository here; ...` and `memory needs a git project` no longer appear in the chat. `/memory` still says that nothing is remembered there, as do the memory keys when engram memory is on, and a note or an approved summary that cannot be saved still says so. An engram error status is now reported as such instead of reading as a folder with no git.
+- **A board never saves in another place.** If the tasks of the folder turn out to be kept somewhere else while the board is open, the save is refused with a notice.
 
 ### Removed
 
-- **The task board no longer offers `git init`.** `+` in a folder with no git repo does not ask about making one. In a repo with no commit, a launch still offers the empty first commit its worktree needs.
+- **The task board no longer offers `git init`.** It is not needed now. In a repo with no commit, a launch still offers the empty first commit its worktree needs.
 
 ### Fixed
 

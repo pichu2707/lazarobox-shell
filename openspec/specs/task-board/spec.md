@@ -97,11 +97,46 @@ The board MUST open covering the tab like `/cost`, from two entries: the chat co
 - THEN one line says there are no tasks and names `+`, the key that creates one, the grid area says no agents, and `Esc` twice closes it
 
 #### Scenario: Not a git repo [auto, TestBackend + insta]
-- GIVEN a folder that is not in a git repo
+- GIVEN a project folder that is not in a git repo
 - WHEN the board is opened
-- THEN the board stays open and empty, its column and the notice read `tasks: this folder has no git repo; tasks need one`, every task key repeats it, and the footer offers only the keys that still work there
-- AND a launch whose save meets that refusal, or a file that can only be read, says `tasks: the agent opened but #<id> was not marked doing` first, then why
-- AND a board that had shown tasks and then finds no repo closes with that line; `Ctrl+Space B` with no folder to open on opens nothing and says `tasks: there is no folder to open the board in`
+- THEN it opens as in a repository (see A folder with no repository), and nothing is asked
+- AND `Ctrl+Space B` with no folder to open on opens nothing and says `tasks: there is no folder to open the board in`
+
+### Requirement: A folder with no repository
+The board MUST work in a folder that is in no git repository, or only in one at HOME. No git command MUST run for it, no `.git` MUST be made, and no text on the board MUST speak of git, a repository, a worktree or a branch. The tasks MUST live in `.lzr/tasks.json` of the nearest folder, from the opened one up, that has that file and that the chat's jail takes as a project folder; else of the opened folder. The header MUST show the name of that folder after `Supervise`. Nothing is added to an ignore file there; a repository made in the folder later does not ignore `.lzr/` by itself, and the READMEs MUST say so.
+
+A folder the jail does not take as a project folder (HOME, `/`, `/tmp`, a folder above HOME, outside HOME, a whole drive, a protected folder) MUST keep no tasks, also when a `tasks.json` is in it: the column and the notice read `<folder> is too broad for tasks; open the board from a project folder` (or why else it is refused), every task key repeats it, and the footer offers only the keys that work. A refusal for a board that had shown tasks MUST close it with that line. A launch whose save meets it, or a file that can only be read, MUST say `tasks: the agent opened but #<id> was not marked doing` first, then why.
+
+The file is untrusted. In such a folder a `.lzr` or a `tasks.json` that is a link when it is looked at MUST be refused (`.lzr is a link; refused`). The read MUST open the file with no link followed below the folder, so that one put there after the check is refused too. A save checks and then writes by path: a link put there between the two is not covered. A `worktree`, `branch` or `base` in the file MUST count for nothing: no size, merge check, cleanup or result read uses it, the task can be deleted, and the field is kept as it is.
+
+Every read of an open board and every save MUST name the folder the tasks were read from. When the runtime finds that the tasks of the opened folder are now kept in another one, it MUST read and write nothing and say `the tasks of this folder are kept somewhere else now; close the board and open it again`. This holds for repositories too.
+
+Keys that cannot apply MUST say why and do nothing: `s` `tasks: nothing to set up: agents work in this folder itself; a launches one`, `c` `tasks: nothing to clean up: agents work in this folder itself`, `R` `tasks: nothing to check: what agents change is already here`. The footer MUST NOT offer `s worktree`, and the notice of an unbound key MUST leave those keys out.
+
+#### Scenario: A task in a plain folder [auto, TestBackend + insta]
+- GIVEN a board open in `my-project`, a folder with no repo
+- WHEN `+`, a title and `Enter` are pressed
+- THEN the task is saved in `my-project/.lzr/tasks.json` with no question, no git command is sent and no `.git` is made
+
+#### Scenario: A subfolder [auto]
+- GIVEN tasks kept in `my-project` and a board opened in `my-project/src`
+- WHEN it is read
+- THEN the tasks of `my-project` show and the header names `my-project`
+
+#### Scenario: A folder that is too broad [auto, TestBackend + insta]
+- GIVEN a board open in HOME, in no repo or in a repo at HOME
+- WHEN it is read, with or without a `tasks.json` there
+- THEN the column and the notice read `~ is too broad for tasks; open the board from a project folder`, every task key repeats it, and nothing is written
+
+#### Scenario: The place of the tasks changed [auto]
+- GIVEN a board open on the tasks of a folder
+- WHEN a folder above gets a board or a repository, and the board saves
+- THEN nothing is written in either place and the notice says so
+
+#### Scenario: A link [auto]
+- GIVEN a folder whose `.lzr` or `tasks.json` is a link to another place
+- WHEN the board reads or saves
+- THEN it is refused and the other place is neither read nor changed
 
 ### Requirement: The first commit of a repository
 In a repo with no commit, a launch that needs a worktree MUST ask `the repo has no commits yet; make an empty first commit? y makes it, other keys cancel` (see task-worktrees). Only a fresh unmodified `y` MUST run git; a held key MUST keep the question and never answer it; the question opened by itself, so it MUST take no key for a moment, except `Esc` and `Ctrl+C`, which cancel it; any other key MUST cancel with `tasks: nothing was made`. While git runs the notice MUST read `tasks: preparing the repo…`, and a second ask MUST say git is still preparing and send nothing.

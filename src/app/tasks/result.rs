@@ -67,10 +67,9 @@ impl Board {
         });
         let reading = ["", " \u{b7} reading\u{2026}"][usize::from(self.is_reading(id))];
         let counts = counts.unwrap_or_else(|| "none yet".to_owned());
-        format!(
-            "result #{}: {counts}{reading} \u{b7} u reads git again, e edits the note, Esc closes",
-            id.0
-        )
+        let keys = if self.plain { plain::RESULT_KEYS } else { KEYS };
+        let keys = keys.trim_start_matches("tasks: ");
+        format!("result #{}: {counts}{reading} \u{b7} {keys}", id.0)
     }
 }
 
@@ -259,7 +258,11 @@ impl App {
             KeyCode::Char('u') if plain => self.reread(id),
             KeyCode::Char('e') if plain => self.edit_note(id),
             _ => {
-                self.notice = (!held).then(|| KEYS.to_owned());
+                let keys = match self.on_plain() {
+                    true => format!("tasks: {}", plain::RESULT_KEYS),
+                    false => KEYS.to_owned(),
+                };
+                self.notice = (!held).then_some(keys);
                 self.keep(Mode::Result(id))
             }
         }
@@ -270,6 +273,7 @@ impl App {
         let board = self.tasks.as_ref();
         let task = board.and_then(|b| b.store()?.tasks.iter().find(|t| t.id == id));
         let refusal = match (board, task) {
+            (Some(b), _) if b.plain => Some(plain::NOTHING_TO_READ.to_owned()),
             (Some(b), _) if b.saving => Some(SAVING.to_owned()),
             (Some(b), _) if b.cleaning.is_some_and(|c| c.1 == id) => {
                 Some(cleanup::CLEANING.to_owned())

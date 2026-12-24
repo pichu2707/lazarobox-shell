@@ -43,6 +43,7 @@ fn open(a: &mut App) {
     let reply = TasksReply::Loaded(Store::empty());
     let pane = PaneId::FIRST;
     a.update(AppEvent::LocalMemory(LocalReply::Tasks {
+        plain: false,
         pane,
         seq: 1,
         repo: Some(REPO.into()),
@@ -196,6 +197,7 @@ fn two_tasks(chats_n: usize, split: usize, size: (u16, u16)) -> App {
     let pane = PaneId::FIRST;
     let reply = TasksReply::Loaded(store);
     a.update(AppEvent::LocalMemory(LocalReply::Tasks {
+        plain: false,
         pane,
         seq: 1,
         repo: Some(REPO.into()),

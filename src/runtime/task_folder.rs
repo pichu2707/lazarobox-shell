@@ -1,0 +1,190 @@
+//! Where the board opened in a folder keeps its tasks: the repository the
+//! folder is in or, with none, the folder itself. Reads only.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+use super::{folder, run_check::process_env, tools::ToolEnv, workspace};
+use crate::core::{
+    ai::{
+        chat::folder::{Refusal, Verdict},
+        memory::local::STORE_DIR,
+    },
+    tasks::store::TASKS_FILE,
+};
+
+/// The folder whose `.lzr/` holds the tasks of a board.
+pub struct Place {
+    pub root: PathBuf,
+    /// It is no git repository.
+    pub plain: bool,
+}
+
+/// The place of the tasks of `cwd`, or why it takes none. A repository that is
+/// not `home` keeps them at its root. Any other folder must be one a chat may
+/// work in: its tasks are those of the nearest folder up that has a board and
+/// passes the same check, else its own.
+pub fn place(home: Option<&Path>, cwd: &Path) -> Result<Place, String> {
+    if let Some((root, _)) = workspace::memory_root(cwd, home) {
+        return Ok(Place { root, plain: false });
+    }
+    let env = ToolEnv {
+        home: home.map(|home| home.as_os_str().to_owned()),
+        ..process_env()
+    };
+    let concrete = |dir: &Path| match folder::probe(&env, dir) {
+        Ok(p) if p.verdict == Verdict::Concrete => Ok(p.path),
+        other => Err(other.map(|p| p.verdict)),
+    };
+    let own = concrete(cwd).map_err(|why| refusal(home, cwd, why))?;
+    let mut up = own.ancestors().take(workspace::WALK_LIMIT);
+    let found = up.find(|dir| has_board(dir) && concrete(dir).is_ok());
+    let root = found.unwrap_or(&own).to_path_buf();
+    Ok(Place { root, plain: true })
+}
+
+/// Whether `dir` holds a tasks file, with no link on the way to it.
+fn has_board(dir: &Path) -> bool {
+    let kind = |path: PathBuf| fs::symlink_metadata(path).map(|m| m.file_type());
+    let lzr = dir.join(STORE_DIR);
+    kind(lzr.join(TASKS_FILE)).is_ok_and(|t| t.is_file()) && kind(lzr).is_ok_and(|t| t.is_dir())
+}
+
+/// Why the tasks of a plain `root` are not touched: a link would lead the read
+/// or the write out of the folder.
+pub fn linked(root: &Path) -> Option<String> {
+    let mut path = root.to_path_buf();
+    [STORE_DIR, TASKS_FILE].into_iter().find_map(|part| {
+        path.push(part);
+        path.is_symlink()
+            .then(|| format!("{part} is a link; refused"))
+    })
+}
+
+fn refusal(home: Option<&Path>, cwd: &Path, why: Result<Verdict, Refusal>) -> String {
+    let real = |path: &Path| path.canonicalize().ok();
+    let at_home = home.is_some_and(|home| real(home) == real(cwd));
+    let name = [cwd.display().to_string(), "~".to_owned()][usize::from(at_home)].clone();
+    let why = match why {
+        Ok(Verdict::Outside) => "is outside your home folder",
+        Ok(_) | Err(Refusal::Root) => "is too broad for tasks",
+        Err(Refusal::NotFound | Refusal::NotAFolder) => "is not a folder any more",
+        Err(Refusal::NotAllowed) => "is a protected folder",
+    };
+    format!("{name} {why}; open the board from a project folder")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    /// A home with the folder `proj/src` in it, outside any repository.
+    fn rig() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap().join("home");
+        fs::create_dir_all(home.join("proj/src")).unwrap();
+        let proj = home.join("proj");
+        (dir, home, proj)
+    }
+
+    fn board_in(dir: &Path) {
+        fs::create_dir_all(dir.join(".lzr")).unwrap();
+        fs::write(dir.join(".lzr/tasks.json"), "{}").unwrap();
+    }
+
+    fn root(home: &Path, cwd: &Path) -> (PathBuf, bool) {
+        let place = place(Some(home), cwd).unwrap_or_else(|why| panic!("{cwd:?}: {why}"));
+        (place.root, place.plain)
+    }
+
+    #[test]
+    fn a_folder_with_no_repository_keeps_its_own_tasks() {
+        let (_dir, home, proj) = rig();
+        assert_eq!(root(&home, &proj), (proj.clone(), true));
+        assert_eq!(root(&home, &proj.join("src")), (proj.join("src"), true));
+        // By its real path, also through a link.
+        symlink(&proj, home.join("link")).unwrap();
+        assert_eq!(root(&home, &home.join("link")), (proj, true));
+    }
+
+    #[test]
+    fn a_subfolder_uses_the_nearest_board_above_it() {
+        let (_dir, home, proj) = rig();
+        board_in(&proj);
+        assert_eq!(root(&home, &proj.join("src")), (proj.clone(), true));
+        board_in(&proj.join("src"));
+        assert_eq!(root(&home, &proj.join("src")), (proj.join("src"), true));
+    }
+
+    #[test]
+    fn a_board_above_is_judged_like_the_folder_itself() {
+        let (dir, home, proj) = rig();
+        // One left in the home, or above it, is no board of a project.
+        board_in(&home);
+        board_in(&dir.path().canonicalize().unwrap());
+        assert_eq!(root(&home, &proj), (proj, true));
+    }
+
+    #[test]
+    fn a_board_above_reached_by_a_link_is_not_used() {
+        for link_file in [false, true] {
+            let (_dir, home, proj) = rig();
+            let other = home.join("other");
+            board_in(&other);
+            if link_file {
+                fs::create_dir(proj.join(".lzr")).unwrap();
+                symlink(other.join(".lzr/tasks.json"), proj.join(".lzr/tasks.json")).unwrap();
+            } else {
+                symlink(other.join(".lzr"), proj.join(".lzr")).unwrap();
+            }
+            let src = proj.join("src");
+            assert_eq!(root(&home, &src), (src, true), "{link_file}");
+            assert!(linked(&proj).is_some_and(|why| why.contains("is a link")));
+        }
+    }
+
+    #[test]
+    fn a_repository_keeps_its_tasks_at_its_root() {
+        let (_dir, home, proj) = rig();
+        fs::create_dir(proj.join(".git")).unwrap();
+        board_in(&proj.join("src"));
+        assert_eq!(root(&home, &proj.join("src")), (proj, false));
+    }
+
+    #[test]
+    fn a_repository_at_home_leaves_the_folders_in_it_plain() {
+        let (_dir, home, proj) = rig();
+        fs::create_dir(home.join(".git")).unwrap();
+        assert_eq!(root(&home, &proj), (proj, true));
+    }
+
+    #[test]
+    fn broad_and_protected_folders_are_refused_in_plain_words() {
+        let (dir, home, _) = rig();
+        fs::create_dir(home.join(".ssh")).unwrap();
+        let outside = dir.path().canonicalize().unwrap().join("srv");
+        fs::create_dir(&outside).unwrap();
+        // A board there changes nothing.
+        board_in(&home);
+        board_in(&outside);
+        let cases = [
+            (home.clone(), "~ is too broad for tasks"),
+            (PathBuf::from("/"), "/ is too broad for tasks"),
+            (PathBuf::from("/tmp"), "/tmp is too broad for tasks"),
+            (outside, "srv is outside your home folder"),
+            (home.join(".ssh"), ".ssh is a protected folder"),
+            (home.join("gone"), "gone is not a folder any more"),
+        ];
+        for (cwd, said) in cases {
+            let why = place(Some(&home), &cwd).err().expect("refused");
+            assert!(why.contains(said), "{why}");
+            assert!(why.ends_with("; open the board from a project folder"));
+            assert!(!why.contains("git") && !why.contains("repo"), "{why}");
+        }
+        assert!(place(None, &home).is_err(), "no home, no plain folder");
+    }
+}

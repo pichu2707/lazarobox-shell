@@ -20,7 +20,9 @@ use std::{
 };
 
 use super::{
-    bounded_read::{ReadError, read_regular},
+    bounded_read::{ReadError, read_opened, read_regular},
+    task_folder::{self, Place},
+    tools::open::open_beneath,
     workspace,
 };
 use crate::core::{
@@ -36,10 +38,7 @@ use crate::core::{
         },
     },
     layout::PaneId,
-    tasks::{
-        launch::NO_REPO,
-        store::{self, Commit, ReadOnly, Store},
-    },
+    tasks::store::{self, Commit, ReadOnly, Store, TASKS_FILE},
 };
 
 /// The most bytes read from one note file; a bigger file is unreadable.
@@ -214,29 +213,21 @@ pub fn handle(data: Option<&Path>, home: Option<&Path>, cmd: LocalCmd) -> LocalR
             },
             Err(reason) => LocalReply::TrustFailed { pane, reason },
         },
-        LocalCmd::TasksLoad { pane, cwd, seq } => {
-            let repo = tasks_repo(home, &cwd);
-            LocalReply::Tasks {
-                pane,
-                seq,
-                reply: tasks_load(repo.as_deref()),
-                repo,
-            }
-        }
+        LocalCmd::TasksLoad {
+            pane,
+            cwd,
+            root,
+            seq,
+        } => tasks_reply((pane, seq), home, (&cwd, root.as_deref()), tasks_load),
         LocalCmd::TasksSave {
             pane,
             cwd,
+            root,
             store,
             seq,
-        } => {
-            let repo = tasks_repo(home, &cwd);
-            LocalReply::Tasks {
-                pane,
-                seq,
-                reply: tasks_save(repo.as_deref(), store),
-                repo,
-            }
-        }
+        } => tasks_reply((pane, seq), home, (&cwd, Some(&root)), |at| {
+            tasks_save(at, store)
+        }),
         LocalCmd::Cleanup { pane, root, cwd } => match clean_up(data, home, &root, &cwd) {
             Ok((removed, notice)) => LocalReply::Cleaned {
                 pane,
@@ -249,43 +240,68 @@ pub fn handle(data: Option<&Path>, home: Option<&Path>, cmd: LocalCmd) -> LocalR
     }
 }
 
-/// The tasks file, in `.lzr/` next to the notes.
-const TASKS_FILE: &str = "tasks.json";
+/// The board that `cwd` led to when it opened is not the one it leads to now.
+const MOVED: &str =
+    "the tasks of this folder are kept somewhere else now; close the board and open it again";
 
-/// The repository whose tasks file a board on `cwd` uses, by its real path.
-fn tasks_repo(home: Option<&Path>, cwd: &str) -> Option<PathBuf> {
-    workspace::memory_root(Path::new(cwd), home).map(|(root, _)| root)
+/// Runs `run` where a board on `cwd` keeps its tasks. A board that is open has
+/// them in `root`: led anywhere else, nothing is read or written.
+fn tasks_reply(
+    (pane, seq): (PaneId, u64),
+    home: Option<&Path>,
+    (cwd, root): (&str, Option<&Path>),
+    run: impl FnOnce(&Place) -> TasksReply,
+) -> LocalReply {
+    let failed = |why: String| (None, false, TasksReply::Failed(Failure::Io(why)));
+    let (repo, plain, reply) = match task_folder::place(home, Path::new(cwd)) {
+        Err(why) => (None, false, TasksReply::Refused(why)),
+        Ok(at) if root.is_some_and(|root| root != at.root) => failed(MOVED.to_owned()),
+        Ok(at) => match task_folder::linked(&at.root).filter(|_| at.plain) {
+            Some(why) => failed(why),
+            None => (Some(at.root.clone()), at.plain, run(&at)),
+        },
+    };
+    LocalReply::Tasks {
+        pane,
+        seq,
+        repo,
+        plain,
+        reply,
+    }
 }
 
-/// The tasks file of `repo`, read: an empty store when there is none.
-fn tasks_load(repo: Option<&Path>) -> TasksReply {
-    let Some(root) = repo else {
-        return TasksReply::Refused(NO_REPO.to_owned());
-    };
-    match read_tasks(&root.join(STORE_DIR).join(TASKS_FILE)) {
+/// The tasks file of a board, read: an empty store when there is none.
+fn tasks_load(at: &Place) -> TasksReply {
+    match read_tasks(at) {
         Ok(store) => TasksReply::Loaded(store),
         Err(why) => TasksReply::ReadOnly(why),
     }
 }
 
-/// The store at `path`: empty when the file is missing; a file that cannot be
-/// read whole, or that is not a valid tasks file, is `ReadOnly`.
-fn read_tasks(path: &Path) -> Result<Store, ReadOnly> {
-    match read_regular(path, store::FILE_CAP) {
+/// The store of a board: empty when the file is missing; a file that cannot be
+/// read whole, or that is not a valid tasks file, is `ReadOnly`. That of a
+/// plain folder is opened with no link followed below the folder.
+fn read_tasks(at: &Place) -> Result<Store, ReadOnly> {
+    let file = Path::new(STORE_DIR).join(TASKS_FILE);
+    let read = if at.plain {
+        let opened = open_beneath(&at.root, &file, false).map(fs::File::from);
+        read_opened(opened, store::FILE_CAP)
+    } else {
+        read_regular(&at.root.join(file), store::FILE_CAP)
+    };
+    match read {
         Err(ReadError::Missing) => Ok(Store::absent()),
         Err(_) => Err(ReadOnly::Unreadable),
         Ok(bytes) => store::decode(&bytes),
     }
 }
 
-/// Saves `mine` as the tasks file of `repo`, if the file is still
+/// Saves `mine` as the tasks file of a board, if the file is still
 /// at the `rev` `mine` was read at. The file is read again under the lock, so
 /// two lazarobox processes never overwrite each other; an unreadable or newer
 /// file is never written.
-fn tasks_save(repo: Option<&Path>, mine: Store) -> TasksReply {
-    let Some(root) = repo else {
-        return TasksReply::Refused(NO_REPO.to_owned());
-    };
+fn tasks_save(at: &Place, mine: Store) -> TasksReply {
+    let root = at.root.as_path();
     let lzr = root.join(STORE_DIR);
     let file = lzr.join(TASKS_FILE);
     let run = || -> Result<TasksReply, Failure> {
@@ -303,16 +319,15 @@ fn tasks_save(repo: Option<&Path>, mine: Store) -> TasksReply {
         // dirty because of lazarobox's own folder. Idempotent: asked while the
         // tasks file is missing, so an earlier attempt that left `.lzr/` behind
         // never costs the entry.
-        let early = fs::symlink_metadata(&file)
-            .is_err()
-            .then(|| gitignore::ensure(root));
+        let missing = || !at.plain && fs::symlink_metadata(&file).is_err();
+        let early = missing().then(|| gitignore::ensure(root));
         fs::create_dir_all(&lzr).map_err(|e| failure(&e, root))?;
         let _lock = lock(&lzr.join("tasks.lock")).map_err(|e| match e.kind() {
             ErrorKind::TimedOut => Failure::Io("tasks are locked by another process".to_owned()),
             _ => failure(&e, &lzr),
         })?;
-        let first = fs::symlink_metadata(&file).is_err();
-        let disk = match read_tasks(&file) {
+        let first = missing();
+        let disk = match read_tasks(at) {
             Ok(disk) => disk,
             Err(why) => return Ok(TasksReply::ReadOnly(why)),
         };
@@ -3066,6 +3081,7 @@ mod tests {
             let cmd = LocalCmd::TasksLoad {
                 pane: PANE,
                 cwd: cwd.to_string_lossy().into_owned(),
+                root: None,
                 seq: 1,
             };
             reply(handle(Some(&rig.data), None, cmd))
@@ -3075,6 +3091,7 @@ mod tests {
             let cmd = LocalCmd::TasksSave {
                 pane: PANE,
                 cwd: cwd.to_string_lossy().into_owned(),
+                root: rig.repo.canonicalize().unwrap(),
                 store,
                 seq: 0,
             };
@@ -3087,6 +3104,7 @@ mod tests {
             let cmd = LocalCmd::TasksSave {
                 pane: PANE,
                 cwd: rig.repo.to_string_lossy().into_owned(),
+                root: rig.repo.canonicalize().unwrap(),
                 store: store(7, "a"),
                 seq: 5,
             };
@@ -3114,6 +3132,7 @@ mod tests {
                 let load = LocalCmd::TasksLoad {
                     pane: PANE,
                     cwd: cwd.to_string_lossy().into_owned(),
+                    root: None,
                     seq: 1,
                 };
                 match handle(Some(&rig.data), None, load) {
@@ -3127,6 +3146,7 @@ mod tests {
             let save = LocalCmd::TasksSave {
                 pane: PANE,
                 cwd: sub.to_string_lossy().into_owned(),
+                root: own.clone(),
                 store: store(0, "a"),
                 seq: 2,
             };
@@ -3158,10 +3178,173 @@ mod tests {
             assert_eq!(load(&rig, &rig.repo), TasksReply::Loaded(Store::empty()));
             assert!(!rig.repo.join(".lzr").exists(), "a load never creates it");
             let outside = tempfile::tempdir().unwrap();
+            // With no home there is no folder to keep tasks in but a repository.
+            let refused = load(&rig, outside.path());
+            assert!(matches!(refused, TasksReply::Refused(_)), "{refused:?}");
+        }
+
+        /// A home with `proj/src` in it and no repository, and how a board on
+        /// `proj` is asked about.
+        struct Plain {
+            _dir: tempfile::TempDir,
+            home: PathBuf,
+            proj: PathBuf,
+        }
+
+        impl Plain {
+            fn new() -> Plain {
+                let dir = tempfile::tempdir().unwrap();
+                let home = dir.path().canonicalize().unwrap().join("home");
+                let proj = home.join("proj");
+                fs::create_dir_all(proj.join("src")).unwrap();
+                Plain {
+                    _dir: dir,
+                    home,
+                    proj,
+                }
+            }
+
+            fn load(&self, cwd: &Path, root: Option<&Path>) -> (Option<PathBuf>, bool, TasksReply) {
+                let (cwd, root) = (cwd.to_string_lossy().into_owned(), root.map(Path::to_owned));
+                self.ask(LocalCmd::TasksLoad {
+                    pane: PANE,
+                    cwd,
+                    root,
+                    seq: 1,
+                })
+            }
+
+            fn save(&self, cwd: &Path, root: &Path) -> (Option<PathBuf>, bool, TasksReply) {
+                self.ask(LocalCmd::TasksSave {
+                    pane: PANE,
+                    cwd: cwd.to_string_lossy().into_owned(),
+                    root: root.to_owned(),
+                    store: store(0, "a"),
+                    seq: 1,
+                })
+            }
+
+            fn ask(&self, cmd: LocalCmd) -> (Option<PathBuf>, bool, TasksReply) {
+                match handle(None, Some(&self.home), cmd) {
+                    LocalReply::Tasks {
+                        repo, plain, reply, ..
+                    } => (repo, plain, reply),
+                    other => panic!("{other:?}"),
+                }
+            }
+
+            /// Every file and folder of `proj`, by its name in it.
+            fn tree(&self, dir: &str) -> Vec<String> {
+                let read = fs::read_dir(self.proj.join(dir)).unwrap();
+                let mut names: Vec<_> = read
+                    .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect();
+                names.sort();
+                names
+            }
+        }
+
+        #[test]
+        fn a_plain_folder_keeps_its_tasks_and_gets_no_repository() {
+            let at = Plain::new();
+            let empty = TasksReply::Loaded(Store::empty());
             assert_eq!(
-                load(&rig, outside.path()),
-                TasksReply::Refused(NO_REPO.to_owned())
+                at.load(&at.proj, None),
+                (Some(at.proj.clone()), true, empty)
             );
+            assert_eq!(at.tree(""), ["src"], "a load makes nothing");
+            let (repo, plain, saved) = at.save(&at.proj, &at.proj);
+            assert_eq!((repo, plain), (Some(at.proj.clone()), true));
+            let TasksReply::Saved { store, gitignore } = saved else {
+                panic!("{saved:?}");
+            };
+            assert_eq!((store.rev, gitignore), (1, None));
+            assert_eq!(at.tree(""), [".lzr", "src"]);
+            assert_eq!(at.tree(".lzr"), ["tasks.json", "tasks.lock"]);
+            // A subfolder has the same board now.
+            let (repo, _, read) = at.load(&at.proj.join("src"), None);
+            assert_eq!(repo, Some(at.proj.clone()));
+            assert_eq!(read, TasksReply::Loaded(store));
+        }
+
+        #[test]
+        fn a_board_whose_folder_changed_reads_and_writes_nothing() {
+            let at = Plain::new();
+            let src = at.proj.join("src");
+            // Opened on `src`, which kept its own tasks; then `proj` got some.
+            at.save(&at.proj, &at.proj);
+            let before = fs::read(at.proj.join(".lzr/tasks.json")).unwrap();
+            for (repo, plain, reply) in [at.save(&src, &src), at.load(&src, Some(&src))] {
+                assert_eq!((repo, plain), (None, false));
+                let TasksReply::Failed(Failure::Io(why)) = reply else {
+                    panic!("{reply:?}");
+                };
+                assert!(why.contains("somewhere else now"), "{why}");
+            }
+            assert!(at.tree("src").is_empty());
+            assert_eq!(fs::read(at.proj.join(".lzr/tasks.json")).unwrap(), before);
+        }
+
+        #[test]
+        fn a_plain_folder_never_reads_or_writes_tasks_through_a_link() {
+            use std::os::unix::fs::symlink;
+            for file in [false, true] {
+                let at = Plain::new();
+                let other = at.home.join("other");
+                fs::create_dir_all(other.join(".lzr")).unwrap();
+                let target = other.join(".lzr/tasks.json");
+                fs::write(&target, store::encode(&store(3, "stolen"))).unwrap();
+                if file {
+                    fs::create_dir(at.proj.join(".lzr")).unwrap();
+                    symlink(&target, at.proj.join(".lzr/tasks.json")).unwrap();
+                } else {
+                    symlink(other.join(".lzr"), at.proj.join(".lzr")).unwrap();
+                }
+                let before = fs::read(&target).unwrap();
+                for (_, _, reply) in [at.load(&at.proj, None), at.save(&at.proj, &at.proj)] {
+                    let TasksReply::Failed(Failure::Io(why)) = reply else {
+                        panic!("{reply:?}");
+                    };
+                    assert!(why.contains("is a link; refused"), "{why}");
+                }
+                assert_eq!(fs::read(&target).unwrap(), before);
+            }
+        }
+
+        #[test]
+        fn a_link_put_there_after_the_check_is_not_followed() {
+            use std::os::unix::fs::symlink;
+            for file in [false, true] {
+                let at = Plain::new();
+                let other = at.home.join("other/.lzr");
+                fs::create_dir_all(&other).unwrap();
+                fs::write(other.join("tasks.json"), store::encode(&store(3, "stolen"))).unwrap();
+                let place = Place {
+                    root: at.proj.clone(),
+                    plain: true,
+                };
+                let lzr = at.proj.join(".lzr");
+                if file {
+                    fs::create_dir(&lzr).unwrap();
+                    symlink(other.join("tasks.json"), lzr.join("tasks.json")).unwrap();
+                } else {
+                    symlink(&other, &lzr).unwrap();
+                }
+                let got = tasks_load(&place);
+                assert!(matches!(got, TasksReply::ReadOnly(_)), "{got:?}");
+            }
+        }
+
+        #[test]
+        fn the_home_takes_no_tasks_even_with_a_board_left_in_it() {
+            let at = Plain::new();
+            fs::create_dir(at.home.join(".lzr")).unwrap();
+            fs::write(at.home.join(".lzr/tasks.json"), "{}").unwrap();
+            for (repo, _, reply) in [at.load(&at.home, None), at.save(&at.home, &at.home)] {
+                let why = "~ is too broad for tasks; open the board from a project folder";
+                assert_eq!((repo, reply), (None, TasksReply::Refused(why.to_owned())));
+            }
+            assert!(!at.home.join(".git").exists());
         }
 
         #[test]

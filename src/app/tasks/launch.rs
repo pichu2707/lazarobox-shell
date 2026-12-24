@@ -719,7 +719,7 @@ impl App {
         }
         // The file is read again first: a hand edit made while the board is
         // open decides what the agent gets.
-        let cwd = board.cwd.clone();
+        let (cwd, root) = (board.cwd.clone(), board.repo.clone());
         self.launch_reads += 1;
         let token = READ_TOKEN | self.launch_reads;
         board.relaunch = Some(Relaunch {
@@ -733,6 +733,7 @@ impl App {
         vec![Effect::LocalMemory(LocalCmd::TasksLoad {
             pane,
             cwd,
+            root,
             seq: token,
         })]
     }

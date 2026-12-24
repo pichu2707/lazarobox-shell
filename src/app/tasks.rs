@@ -212,6 +212,9 @@ pub struct Board {
     /// The repository whose tasks file the board shows; `None` until an answer
     /// names it. Two folders of one repository are the same board.
     repo: Option<PathBuf>,
+    /// The tasks are of a folder with no repository: its agents work in the
+    /// folder itself, and nothing here is asked of git.
+    plain: bool,
     /// Which load this board waits for.
     seq: u64,
     view: View,
@@ -335,6 +338,7 @@ impl Board {
         Board {
             cwd,
             repo: None,
+            plain: false,
             seq,
             view: View::Loading,
             selected: 0,
@@ -700,6 +704,9 @@ impl Board {
     /// What follows a task's title on the board for its worktree: the mark and
     /// its size once known, a pending mark while git creates it.
     pub fn worktree_mark(&self, task: &Task) -> String {
+        if self.plain {
+            return String::new();
+        }
         match (&task.worktree, self.creating == Some(task.id)) {
             (Some(path), _) => {
                 let size = self.sizes.iter().flatten().find(|(p, _)| p == path);
@@ -893,6 +900,7 @@ impl App {
         vec![Effect::LocalMemory(LocalCmd::TasksLoad {
             pane: self.tab().focus,
             cwd,
+            root: None,
             seq: self.board_seq,
         })]
     }
@@ -1031,7 +1039,7 @@ impl App {
     pub(super) fn on_tasks_reply(
         &mut self,
         seq: u64,
-        repo: Option<&Path>,
+        (repo, plain): (Option<&Path>, bool),
         reply: &TasksReply,
     ) -> Vec<Effect> {
         self.dirty = true;
@@ -1044,7 +1052,7 @@ impl App {
         // saved or read ends no wait of this one and shows no tasks on it.
         let mine = own || self.tasks.as_ref().is_some_and(|b| b.seq == seq);
         if let (true, Some(board), Some(repo)) = (mine, self.tasks.as_mut(), repo) {
-            board.repo = Some(repo.to_path_buf());
+            (board.repo, board.plain) = (Some(repo.to_path_buf()), plain);
         }
         // Any answer but a load ends the save that waited for it.
         let ends_wait = mine && !matches!(reply, TasksReply::Loaded(_));
@@ -1153,6 +1161,7 @@ impl App {
                     effects = vec![Effect::LocalMemory(LocalCmd::TasksLoad {
                         pane: self.tab().focus,
                         cwd: board.cwd.clone(),
+                        root: board.repo.clone(),
                         seq: board.seq,
                     })];
                 }
@@ -1171,6 +1180,8 @@ impl App {
                 self.reload(store, focus.or(kept));
                 let freed =
                     (before.as_ref()).map_or_else(Vec::new, |b| graph::freed_by_done(b, store));
+                // In a plain folder no branch has anything to read.
+                let before = before.filter(|_| !self.on_plain());
                 let finished = before.map_or_else(Vec::new, |b| result::newly_done(&b, store));
                 let unblocked = self.announce_unblocked(store, &freed, summary);
                 // A squash merge of a blocker leaves what is built on it behind.
@@ -1345,7 +1356,7 @@ impl App {
         let Some(board) = self.tasks.as_mut() else {
             return Vec::new();
         };
-        let trees = board.store().map_or_else(Vec::new, |store| {
+        let trees = (board.store().filter(|_| !board.plain)).map_or_else(Vec::new, |store| {
             store
                 .tasks
                 .iter()
@@ -1556,6 +1567,7 @@ impl App {
             KeyCode::Up | KeyCode::Char('k') if plain => self.move_selection(false),
             KeyCode::Down | KeyCode::Char('j') if plain => self.move_selection(true),
             KeyCode::Tab if plain && !held => self.toggle_tiles(),
+            KeyCode::Char('l' | 'v' | 'h' | 'R') if plain && !held && self.refuses_keys() => {}
             KeyCode::Char('l') if plain && !held => self.open_loadout_view(),
             KeyCode::Char('i') if plain && !held => self.begin_input(),
             KeyCode::Char('o') if plain && !held => return self.open_beside(),
@@ -1579,7 +1591,7 @@ impl App {
             KeyCode::Enter if plain && !held => return self.go_to_picked(false),
             KeyCode::Char('g') if plain && !held => return self.go_to_picked(true),
             KeyCode::Enter if plain => {}
-            _ if !held => self.notice = Some(KEYS_LINE.to_owned()),
+            _ if !held => self.notice = Some(self.keys_line()),
             _ => {}
         }
         Vec::new()
@@ -1608,7 +1620,7 @@ impl App {
                 .as_ref()
                 .is_some_and(|w| self.gone_trees.contains(w))
         };
-        if let Some(why) = board.not_here() {
+        if let Some(why) = board.not_here(key) {
             self.notice = Some(why);
             return Vec::new();
         }
@@ -1624,7 +1636,9 @@ impl App {
             (Some(store), Some(t)) if key == 'b' && graph::items(store, t.id).len() < 2 => {
                 Some(deps::NO_OTHER)
             }
-            (_, Some(t)) if key == 'd' && t.worktree.is_some() && !gone(t) => Some(HAS_WORKTREE),
+            (_, Some(t)) if key == 'd' && board.tree_of(t).is_some() && !gone(t) => {
+                Some(HAS_WORKTREE)
+            }
             (_, Some(t)) if key == 's' && t.worktree.is_some() && !gone(t) => Some(HAS_ONE),
             (_, Some(t)) if key == 'x' && self.live_term(t.id).is_none() => {
                 Some(if self.running_pane(t.id).is_some() {
@@ -1797,10 +1811,12 @@ impl App {
             return self.keep(Mode::Delete(id));
         }
         let gone = self.gone_trees.clone();
+        let plain = self.on_plain();
         self.delete_notice(id);
         self.save_with(move |store, now| {
             let at = store.tasks.iter().position(|t| t.id == id).ok_or(GONE)?;
-            if (store.tasks[at].worktree.as_ref()).is_some_and(|w| !gone.contains(w)) {
+            let tree = store.tasks[at].worktree.as_ref().filter(|_| !plain);
+            if tree.is_some_and(|w| !gone.contains(w)) {
                 return Err(HAS_WORKTREE);
             }
             let done = store.tasks.remove(at).state == TaskState::Done;
@@ -1987,6 +2003,7 @@ impl App {
                 vec![Effect::LocalMemory(LocalCmd::TasksSave {
                     pane,
                     cwd,
+                    root: repo.to_path_buf(),
                     store,
                     seq,
                 })]
@@ -2134,6 +2151,7 @@ impl App {
         let known = self.tasks.as_ref().is_some_and(|b| b.repo.is_some());
         match (self.task_of(pane), known) {
             (None, _) => none,
+            (Some(_), true) if self.on_plain() => plain::ELSEWHERE,
             (Some(_), true) => ELSEWHERE,
             (Some(_), false) => READING,
         }
