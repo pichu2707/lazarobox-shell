@@ -36,7 +36,10 @@ use crate::core::{
         },
     },
     layout::PaneId,
-    tasks::store::{self, Commit, ReadOnly, Store},
+    tasks::{
+        launch::NO_REPO,
+        store::{self, Commit, ReadOnly, Store},
+    },
 };
 
 /// The most bytes read from one note file; a bigger file is unreadable.
@@ -257,7 +260,7 @@ fn tasks_repo(home: Option<&Path>, cwd: &str) -> Option<PathBuf> {
 /// The tasks file of `repo`, read: an empty store when there is none.
 fn tasks_load(repo: Option<&Path>) -> TasksReply {
     let Some(root) = repo else {
-        return TasksReply::NoRepo;
+        return TasksReply::Refused(NO_REPO.to_owned());
     };
     match read_tasks(&root.join(STORE_DIR).join(TASKS_FILE)) {
         Ok(store) => TasksReply::Loaded(store),
@@ -281,7 +284,7 @@ fn read_tasks(path: &Path) -> Result<Store, ReadOnly> {
 /// file is never written.
 fn tasks_save(repo: Option<&Path>, mine: Store) -> TasksReply {
     let Some(root) = repo else {
-        return TasksReply::NoRepo;
+        return TasksReply::Refused(NO_REPO.to_owned());
     };
     let lzr = root.join(STORE_DIR);
     let file = lzr.join(TASKS_FILE);
@@ -3155,7 +3158,10 @@ mod tests {
             assert_eq!(load(&rig, &rig.repo), TasksReply::Loaded(Store::empty()));
             assert!(!rig.repo.join(".lzr").exists(), "a load never creates it");
             let outside = tempfile::tempdir().unwrap();
-            assert_eq!(load(&rig, outside.path()), TasksReply::NoRepo);
+            assert_eq!(
+                load(&rig, outside.path()),
+                TasksReply::Refused(NO_REPO.to_owned())
+            );
         }
 
         #[test]

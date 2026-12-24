@@ -644,7 +644,7 @@ impl App {
                 .as_ref()
                 .is_some_and(|b| matches!(b.mode, Mode::Nav))
             {
-                true => self.ask_prepare(Some((id, after)), true),
+                true => self.ask_prepare((id, after)),
                 false => self.notice = Some(format!("tasks: {NO_COMMITS}")),
             }
             return;

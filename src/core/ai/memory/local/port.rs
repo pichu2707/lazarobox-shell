@@ -295,8 +295,8 @@ pub enum LocalReply {
 /// What the tasks file gave or took.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum TasksReply {
-    /// Outside a git repository: there is no board.
-    NoRepo,
+    /// The folder takes no tasks: why.
+    Refused(String),
     /// The file as read; an empty store when there is none yet.
     Loaded(Store),
     /// The file cannot be used: read-only, and it was not written.

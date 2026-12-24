@@ -1473,7 +1473,7 @@ fn a_reply_from_another_board_leaves_the_waiting_launch_alone() {
     use crate::core::tasks::store::ReadOnly;
     for stale in [
         TasksReply::Failed(Failure::Io("disk gone".to_owned())),
-        TasksReply::NoRepo,
+        super::tasks::refused(),
         TasksReply::ReadOnly(ReadOnly::Unreadable),
     ] {
         let mut a = board(task_store("a", None));
@@ -1499,7 +1499,7 @@ fn the_end_of_the_launch_read_says_the_launch_was_dropped() {
     for end in [
         TasksReply::Failed(Failure::Io("disk gone".to_owned())),
         TasksReply::ReadOnly(ReadOnly::Unreadable),
-        TasksReply::NoRepo,
+        super::tasks::refused(),
     ] {
         let mut a = board(task_store("a", None));
         let token = token_of(&start_launch(&mut a, 0));

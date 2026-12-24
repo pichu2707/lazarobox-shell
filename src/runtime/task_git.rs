@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{ai_detect::find_on_path, folder, run_check, task_context, tools::ToolEnv, workspace};
+use super::{ai_detect::find_on_path, folder, task_context, tools::ToolEnv, workspace};
 use crate::core::{
     ai::chat::folder::Verdict,
     pty::SpawnSpec,
@@ -278,7 +278,6 @@ fn seq_of(cmd: &TaskGitCmd) -> u64 {
         TaskGitCmd::Facts { seq, .. } => *seq,
         TaskGitCmd::Agents { .. } | TaskGitCmd::Context { .. } => 0,
         TaskGitCmd::Commits { seq, .. } | TaskGitCmd::Prepare { seq, .. } => *seq,
-        TaskGitCmd::CheckFolder { seq, .. } => *seq,
     }
 }
 
@@ -391,13 +390,9 @@ fn handle(git: &Git, cmd: TaskGitCmd) -> TaskGitReply {
             token,
             unborn: unborn(git, &cwd),
         },
-        TaskGitCmd::CheckFolder { seq, cwd } => TaskGitReply::FolderChecked {
-            seq,
-            refused: prepare::check(git, &run_check::process_env(), Path::new(&cwd)),
-        },
         TaskGitCmd::Prepare { seq, cwd } => TaskGitReply::Prepared {
             seq,
-            made: prepare::prepare(git, &run_check::process_env(), Path::new(&cwd)),
+            made: prepare::prepare(git, std::env::var_os("HOME").as_deref(), Path::new(&cwd)),
         },
         TaskGitCmd::Agents { seq } => TaskGitReply::Agents {
             seq,
@@ -2659,7 +2654,7 @@ pub(crate) mod tests {
         let plain = tempfile::tempdir_in("/tmp").unwrap();
         let plain = plain.path();
         let said = reason(add(&Git::default(), plain, "a"));
-        assert_eq!(said, "git init first: tasks need a local repo");
+        assert_eq!(said, "tasks: this folder has no git repo; tasks need one");
     }
 
     #[test]
