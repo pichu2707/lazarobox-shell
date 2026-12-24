@@ -2,9 +2,12 @@
 //! wrong and what would be accepted (#441). The shapes are the ones local
 //! models really sent.
 
+use std::path::Path;
+
 use serde_json::{Value, json};
 
 use super::steps::Step;
+use super::tools::{OrchCall, parse};
 use crate::core::ai::chat::step_check::refused;
 use crate::core::ai::config::Task;
 use crate::core::ai::tools::mcp::refusal_text;
@@ -180,7 +183,12 @@ fn accepted_calls_stay_accepted() {
 fn a_list_or_number_of_the_wrong_type_is_named() {
     for answers in [json!("2"), json!(-1), json!(1.5), Value::Null] {
         let args = json!({"kind": "simple", "goal": "g", "answers": answers});
-        says("spawn_agent", args, WRONG, &["`answers`", "from 1"]);
+        says(
+            "spawn_agent",
+            args,
+            WRONG,
+            &["`answers`", "from 1", "leave it out"],
+        );
     }
     for args in [
         json!({"step": "track", "specs": "a; b"}),
@@ -201,10 +209,10 @@ fn a_text_that_is_not_a_string_is_named() {
     for bad in [json!(3), Value::Null] {
         let kind = json!({"kind": bad, "prompt": "p"});
         says("spawn_agent", kind, WRONG, &["`kind`", "simple"]);
-        for kind in ["code", "simple"] {
-            let args = json!({"kind": kind, "prompt": bad});
-            says("spawn_agent", args, WRONG, &["`prompt`", "string"]);
-        }
+        let code = json!({"kind": "code", "prompt": bad});
+        says("spawn_agent", code, WRONG, &["`prompt`", "string"]);
+        let simple = json!({"kind": "simple", "prompt": bad});
+        says("spawn_agent", simple, EXTRA, &["`prompt`", "leave it out"]);
         for key in ["goal", "done_when", "out_of_scope"] {
             let mut args = json!({"kind": "simple"});
             args[key] = bad.clone();
@@ -309,4 +317,27 @@ fn following_the_text_gets_the_call_accepted() {
         assert!(told(name, &refused).is_some(), "{name} {refused}");
         assert_eq!(told(name, &fixed), None, "{name} {fixed}");
     }
+}
+
+// Leaving out what the text says to leave out gives a brief the run takes.
+#[test]
+fn leaving_out_what_the_text_names_gets_a_simple_spawn_taken() {
+    let fixed = json!({
+        "kind": "simple", "goal": "g", "inputs": ["a.rs"],
+        "done_when": "d", "out_of_scope": "o",
+    });
+    for (key, bad) in [
+        ("prompt", Value::Null),
+        ("prompt", json!(5)),
+        ("answers", Value::Null),
+    ] {
+        let mut refused = fixed.clone();
+        refused[key] = bad;
+        let text = told("spawn_agent", &refused).unwrap();
+        assert!(text.contains("leave it out"), "{text}");
+    }
+    let Ok(OrchCall::SpawnSimple { brief }) = parse("spawn_agent", &fixed) else {
+        panic!("not a simple spawn");
+    };
+    assert!(brief.validate(Path::new("/project")).is_ok());
 }

@@ -205,8 +205,9 @@ bad_args! {
     PromptMissing => "missing argument: `prompt` is required unless kind is simple, which takes goal, inputs and the rest",
     PromptEmpty => "missing argument: `prompt` must not be empty",
     PromptType => "wrong argument: `prompt` must be a string",
+    BriefPrompt => "unexpected argument: kind simple takes no `prompt`; leave it out and send the brief fields",
     BriefText => "wrong argument: `goal`, `done_when` and `out_of_scope` must be strings",
-    Answers => "wrong argument: `answers` must be a worker id, a whole number from 1",
+    Answers => "wrong argument: `answers` must be a worker id, a whole number from 1; leave it out if you answer none",
     ExtraName => "unexpected argument: an extra field name takes up to 32 letters, digits, `_` or `-`",
     BriefOnOtherKind => "unexpected argument: only kind simple takes a brief; other kinds take just `kind` and `prompt`",
     BriefList => "wrong argument: `inputs` and `outputs` must each be a list of file paths",
@@ -247,7 +248,6 @@ bad_args! {
 pub enum OrchError {
     UnknownTool,
     NotAnObject,
-    ExtraArgument,
     TooLong,
     /// A refusal that names the argument.
     Arg(BadArg),
@@ -265,7 +265,6 @@ impl From<OrchError> for ToolError {
         match error {
             OrchError::UnknownTool => ToolError::UnknownTool,
             OrchError::NotAnObject => ToolError::NotAnObject,
-            OrchError::ExtraArgument => ToolError::ExtraArgument,
             OrchError::TooLong => ToolError::TooLong,
             OrchError::Arg(bad) => ToolError::Orchestra(bad),
         }
@@ -395,7 +394,7 @@ fn spawn_simple(object: &Map<String, Value>) -> Result<OrchCall, OrchError> {
         extra.push((name.clone(), text));
     }
     if object.get("prompt").is_some_and(|p| !p.is_string()) {
-        return Err(BadArg::PromptType.into());
+        return Err(BadArg::BriefPrompt.into());
     }
     let brief = Brief {
         goal: field("goal")?,
