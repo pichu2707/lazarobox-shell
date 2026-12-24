@@ -11,7 +11,7 @@ use serde_json::json;
 use super::ledger::{Judgement, Verdict};
 use super::run::{Refusal, Roster, Run, RunLimits, WorkerEvent};
 use super::steps::{Grant, Mark, READ_ONLY, Step};
-use super::tools::{OrchCall, OrchError, parse};
+use super::tools::{BadArg, OrchCall, OrchError, parse};
 use super::worker::WorkerStatus;
 use super::{RunId, Toolset};
 use crate::core::ai::chat::engine::Availability;
@@ -107,7 +107,7 @@ fn spawn_agent_accepts_simple_and_still_refuses_deploy_and_orchestrate() {
     for kind in ["deploy", "orchestrate"] {
         assert_eq!(
             parse("spawn_agent", &json!({ "kind": kind, "prompt": "p" })),
-            Err(OrchError::BadKind),
+            Err(OrchError::Arg(BadArg::Kind)),
             "{kind}"
         );
     }

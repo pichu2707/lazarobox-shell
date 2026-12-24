@@ -8,7 +8,7 @@ use super::run::{
     CancelOutcome, CollectError, Refusal, Roster, Run, RunLimits, RunState, UserChoice, WorkerEvent,
 };
 use super::scope::{Dropped, REFUSED_ROOT, ReadScope, TOO_BROAD, UNSHOWN};
-use super::tools::{MAX_PROMPT_BYTES, OrchCall, OrchError, WAIT_MAX_SECS, parse};
+use super::tools::{BadArg, MAX_PROMPT_BYTES, OrchCall, OrchError, WAIT_MAX_SECS, parse};
 use super::worker::{ErrorClass, WorkerStatus};
 use super::{RunId, Toolset, WorkerId};
 use crate::core::ai::chat::engine::{Availability, Usage};
@@ -36,25 +36,28 @@ fn spawn_refuses_what_a_worker_cannot_be() {
     for (args, error) in [
         (
             json!({ "kind": "deploy", "prompt": "p" }),
-            OrchError::BadKind,
+            OrchError::Arg(BadArg::Kind),
         ),
         (
             json!({ "kind": "orchestrate", "prompt": "p" }),
-            OrchError::BadKind,
+            OrchError::Arg(BadArg::Kind),
         ),
         (
             json!({ "kind": "review", "prompt": "" }),
-            OrchError::EmptyPrompt,
+            OrchError::Arg(BadArg::PromptEmpty),
         ),
         (
             json!({ "kind": "review", "prompt": long }),
             OrchError::TooLong,
         ),
-        (json!({ "kind": "review" }), OrchError::MissingArgument),
+        (
+            json!({ "kind": "review" }),
+            OrchError::Arg(BadArg::PromptMissing),
+        ),
         (json!({ "kind": 3, "prompt": "p" }), OrchError::WrongType),
         (
             json!({ "kind": "review", "prompt": "p", "x": 1 }),
-            OrchError::ExtraArgument,
+            OrchError::Arg(BadArg::BriefOnOtherKind),
         ),
         (json!(["review"]), OrchError::NotAnObject),
     ] {
@@ -91,19 +94,23 @@ fn wait_collect_and_cancel_validate_their_ids() {
         Ok(OrchCall::Cancel { id: WorkerId(2) })
     );
     for (name, args, error) in [
-        ("wait", json!({ "ids": [] }), OrchError::MissingArgument),
-        ("wait", json!({ "ids": ["a"] }), OrchError::WrongType),
+        (
+            "wait",
+            json!({ "ids": [] }),
+            OrchError::Arg(BadArg::IdsMissing),
+        ),
+        ("wait", json!({ "ids": ["a"] }), OrchError::Arg(BadArg::Ids)),
         (
             "wait",
             json!({ "ids": [1], "timeout": -1 }),
-            OrchError::WrongType,
+            OrchError::Arg(BadArg::Timeout),
         ),
         (
             "collect",
             json!({ "id": 4294967296u64 }),
-            OrchError::WrongType,
+            OrchError::Arg(BadArg::Id),
         ),
-        ("cancel", json!({}), OrchError::MissingArgument),
+        ("cancel", json!({}), OrchError::Arg(BadArg::IdMissing)),
         (
             "run_in_pane",
             json!({ "command": "ls" }),
@@ -1392,7 +1399,7 @@ fn raise_validates_its_arguments() {
     );
     assert_eq!(
         parse("raise", &json!({"tier": "high"})),
-        Err(OrchError::MissingArgument)
+        Err(OrchError::Arg(BadArg::RaiseMissing))
     );
     assert_eq!(
         parse("raise", &json!({"tier": 3, "reason": "r"})),
@@ -1400,7 +1407,7 @@ fn raise_validates_its_arguments() {
     );
     assert_eq!(
         parse("raise", &json!({"tier": "high", "reason": "r", "x": 1})),
-        Err(OrchError::ExtraArgument)
+        Err(OrchError::Arg(BadArg::RaiseExtra))
     );
 }
 

@@ -38,7 +38,7 @@ use crate::{
         eval::{
             COMMAND_OK, Category, Scenario, refused, scenarios, scenarios::ALL, score, table::Run,
         },
-        orchestra::Toolset,
+        orchestra::{Toolset, tools::BadArg},
         tools::{
             Call, Locality, ToolError,
             hint::{self, Cond, Fix, Hint},
@@ -133,7 +133,9 @@ const PARSE_ERRORS: [ToolError; 20] = [
 ];
 
 fn never_ran(result: &str) -> bool {
-    result == ollama::TOO_MANY || PARSE_ERRORS.iter().any(|e| refusal_text(*e) == result)
+    let named = BadArg::ALL.map(ToolError::Orchestra);
+    let mut errors = PARSE_ERRORS.iter().chain(&named);
+    result == ollama::TOO_MANY || errors.any(|e| refusal_text(*e) == result)
 }
 
 /// Makes every exchange whose real outcome was an error read as refused: the
@@ -1419,9 +1421,14 @@ fn parse_errors_list_every_tool_error_variant() {
         ToolError::NoteLines => 17,
         ToolError::NoteRefs => 18,
         ToolError::NoteArea => 19,
+        // Carries its argument: `never_ran` lists these from `BadArg::ALL`.
+        ToolError::Orchestra(bad) => unreachable!("{bad:?} is not in PARSE_ERRORS"),
     };
     assert_eq!(PARSE_ERRORS.len(), SLOTS, "PARSE_ERRORS misses a variant");
     for (at, error) in PARSE_ERRORS.into_iter().enumerate() {
         assert_eq!(slot(error), at, "{error:?} is not where the match says");
+    }
+    for bad in BadArg::ALL {
+        assert!(never_ran(bad.text()), "{bad:?}");
     }
 }

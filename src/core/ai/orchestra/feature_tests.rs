@@ -4,7 +4,7 @@ use super::feature::*;
 use super::ledger::{Judgement, Verdict};
 use super::run::{Roster, Run};
 use super::steps::{Grant, Mark, Size, Step, StepError};
-use super::tools::{OrchCall, OrchError, parse};
+use super::tools::{BadArg, OrchCall, OrchError, parse};
 use super::{RunId, persist::Item};
 use crate::core::ai::chat::engine::Availability;
 use crate::core::ai::config::Task;
@@ -271,27 +271,30 @@ fn the_handoff_tool_carries_the_document_and_its_corrections() {
     for (args, error) in [
         (
             json!({"step": "explore", "specs": ["a"]}),
-            OrchError::ExtraArgument,
+            OrchError::Arg(BadArg::StepExtra),
         ),
         (
             json!({"step": "track", "tasks": ["S1: t"]}),
-            OrchError::MissingArgument,
+            OrchError::Arg(BadArg::SpecsMissing),
         ),
         (
             json!({"step": "track", "spec": "S1", "text": "b"}),
-            OrchError::MissingArgument,
+            OrchError::Arg(BadArg::FixMissing),
         ),
         (
             json!({"step": "track", "specs": ["a"], "spec": "S1", "text": "b", "correction": "c"}),
-            OrchError::ExtraArgument,
+            OrchError::Arg(BadArg::FixExtra),
         ),
         (json!({"step": "track", "specs": "a"}), OrchError::WrongType),
         (json!({"step": "track", "specs": [1]}), OrchError::WrongType),
         (
             json!({"step": "track", "spec": "S1", "text": "b", "correction": "c", "reason": "r"}),
-            OrchError::ExtraArgument,
+            OrchError::Arg(BadArg::FixExtra),
         ),
-        (json!({"id": 1, "specs": ["a"]}), OrchError::ExtraArgument),
+        (
+            json!({"id": 1, "specs": ["a"]}),
+            OrchError::Arg(BadArg::WorkerExtra),
+        ),
     ] {
         assert_eq!(parse("handoff", &args), Err(error), "{args}");
     }

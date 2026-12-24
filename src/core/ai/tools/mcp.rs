@@ -271,6 +271,7 @@ pub fn refusal_text(error: ToolError) -> &'static str {
         ToolError::NoteLines => "note not saved: text must be at most 6 lines",
         ToolError::NoteRefs => "note not saved: refs must be at most 5 repo-relative paths",
         ToolError::NoteArea => "note not saved: area must be one short line",
+        ToolError::Orchestra(bad) => bad.text(),
     }
 }
 

@@ -7,7 +7,7 @@ use super::WorkerId;
 use super::ledger::{Judgement, Unit, Verdict};
 use super::run::{Refusal, Roster, Run, RunLimits, RunState, UserChoice, WorkerEvent};
 use super::steps::{Grant, Mark, Size, Step, StepError};
-use super::tools::{OrchCall, OrchError, parse};
+use super::tools::{BadArg, OrchCall, OrchError, parse};
 use super::worker::{ErrorClass, WorkerStatus};
 use crate::core::ai::chat::engine::Availability;
 use crate::core::ai::config::Task;
@@ -405,32 +405,38 @@ fn the_handoff_tool_takes_a_step_or_a_worker_never_both() {
     for (args, error) in [
         (
             json!({"id": 1, "step": "explore"}),
-            OrchError::ExtraArgument,
+            OrchError::Arg(BadArg::IdAndStep),
         ),
-        (json!({}), OrchError::MissingArgument),
-        (json!({"step": "plan"}), OrchError::WrongType),
-        (json!({"step": 3}), OrchError::WrongType),
-        (json!({"step": "authorize"}), OrchError::MissingArgument),
+        (json!({}), OrchError::Arg(BadArg::NoTarget)),
+        (json!({"step": "plan"}), OrchError::Arg(BadArg::StepName)),
+        (json!({"step": 3}), OrchError::Arg(BadArg::StepName)),
+        (
+            json!({"step": "authorize"}),
+            OrchError::Arg(BadArg::ScopeMissing),
+        ),
         (
             json!({"step": "authorize", "scope": "root"}),
-            OrchError::WrongType,
+            OrchError::Arg(BadArg::Scope),
         ),
-        (json!({"step": "classify"}), OrchError::MissingArgument),
+        (
+            json!({"step": "classify"}),
+            OrchError::Arg(BadArg::SizeMissing),
+        ),
         (
             json!({"step": "classify", "size": "huge"}),
-            OrchError::WrongType,
+            OrchError::Arg(BadArg::Size),
         ),
         (
             json!({"step": "explore", "size": "small"}),
-            OrchError::ExtraArgument,
+            OrchError::Arg(BadArg::StepExtra),
         ),
         (
             json!({"step": "classify", "size": "small", "scope": "read_only"}),
-            OrchError::ExtraArgument,
+            OrchError::Arg(BadArg::StepExtra),
         ),
         (
             json!({"id": 1, "scope": "read_only"}),
-            OrchError::ExtraArgument,
+            OrchError::Arg(BadArg::WorkerExtra),
         ),
     ] {
         assert_eq!(parse("handoff", &args), Err(error), "{args}");

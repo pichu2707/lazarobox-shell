@@ -201,6 +201,8 @@ mod rdd_tests;
 #[cfg(test)]
 mod receipt_tests;
 #[cfg(test)]
+mod refusal_tests;
+#[cfg(test)]
 mod review_tests;
 #[cfg(test)]
 mod rounds_tests;

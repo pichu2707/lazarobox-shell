@@ -19,6 +19,7 @@ baseline.
 
 ### Fixed
 
+- **A refused orchestration call names the argument (#441).** `spawn_agent`, `handoff`, `wait`, `collect`, `cancel`, `raise` and `finish` used to answer `missing argument`, `unexpected argument` or `argument must be a string`, also for a number out of range. The refusal now names the argument and what is accepted (for example `wrong argument: `ids` must be a list of worker ids, whole numbers from 1`), so the coordinator model can correct the call. What is accepted does not change.
 - **A command accepts an absolute `cwd` inside the project, or an empty one (#441).** Models that copy a full path, or send `""` for the chat folder, no longer get `path not available`; paths outside the project are refused as before, and the question names the folder the command will run in.
 - **A command starts in the folder you approved, or does not start.** If that folder changes while the question is open, nothing runs and the model is told to call again.
 - **A question to read or edit a file names the real file.** After your `y` that file is the one read, or nothing is read; a read that asks nothing because it is in the chat folder stays in it.

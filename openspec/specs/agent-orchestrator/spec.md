@@ -72,7 +72,12 @@ The first time the orchestrator would start a run while `[ai.orchestrator] ackno
 - THEN the notice is shown again
 
 ### Requirement: Orchestration tools [S1]
-The orchestrator turn MUST be offered exactly these orchestration tools through the lazarobox tool server: `spawn_agent{kind, prompt}` returning a worker id, `wait{ids, timeout}`, `collect{id}` and `cancel{id}` ([S4] adds `finish{summary}`, which closes the run). They MUST be offered to the orchestrator session of an orchestrating pane only. A worker session MUST NOT be offered any of them (no nested orchestrators). An unknown `kind`, an empty prompt or a prompt over the argument cap MUST be refused with an error result and no worker is created.
+The orchestrator turn MUST be offered exactly these orchestration tools through the lazarobox tool server: `spawn_agent{kind, prompt}` returning a worker id, `wait{ids, timeout}`, `collect{id}` and `cancel{id}` ([S4] adds `finish{summary}`, which closes the run). They MUST be offered to the orchestrator session of an orchestrating pane only. A worker session MUST NOT be offered any of them (no nested orchestrators). An unknown `kind`, an empty prompt or a prompt over the argument cap MUST be refused with an error result and no worker is created. A call of an orchestration tool (`handoff`, `raise` and `finish` included) refused for its arguments MUST name the argument and what is accepted, when one argument is at fault, in a text of at most 120 characters that starts with `missing argument: `, `unexpected argument: ` or `wrong argument: ` and holds no value the model sent. What is accepted or refused does not depend on the text. (Issue #441.)
+
+#### Scenario: A refusal names the argument [auto]
+- GIVEN an orchestrator turn
+- WHEN `wait` is called with `ids: [0]`, or `spawn_agent` with kind `code` and a brief instead of a `prompt`
+- THEN the refusal names `ids` and says worker ids start at 1, or names `prompt` and says a brief goes with kind `simple`
 
 #### Scenario: Workers cannot spawn [auto]
 - GIVEN a running worker session

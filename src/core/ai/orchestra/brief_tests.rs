@@ -239,7 +239,7 @@ mod spawn_parse {
     use serde_json::{Value, json};
 
     use super::super::brief::Brief;
-    use super::super::tools::{OrchCall, OrchError, parse};
+    use super::super::tools::{BadArg, OrchCall, OrchError, parse};
 
     fn simple(extra: Value) -> Value {
         let mut args = json!({
@@ -312,7 +312,10 @@ mod spawn_parse {
         let args = simple(json!({"goal": 1}));
         assert_eq!(parse("spawn_agent", &args), Err(OrchError::WrongType));
         let args = simple(json!({"inputs": "a.rs"}));
-        assert_eq!(parse("spawn_agent", &args), Err(OrchError::WrongType));
+        assert_eq!(
+            parse("spawn_agent", &args),
+            Err(OrchError::Arg(BadArg::BriefList))
+        );
         let args = simple(json!({"bad key\nDone when:": "x"}));
         assert_eq!(parse("spawn_agent", &args), Err(OrchError::ExtraArgument));
         let args = simple(json!({"k": "x".repeat(2000)}));
@@ -329,13 +332,16 @@ mod spawn_parse {
             Ok(OrchCall::Spawn { .. })
         ));
         let none = json!({"kind": "code"});
-        assert_eq!(parse("spawn_agent", &none), Err(OrchError::MissingArgument));
+        assert_eq!(
+            parse("spawn_agent", &none),
+            Err(OrchError::Arg(BadArg::PromptMissing))
+        );
         for key in ["goal", "outputs", "priority"] {
             let mut args = ok.clone();
             args[key] = json!("x");
             assert_eq!(
                 parse("spawn_agent", &args),
-                Err(OrchError::ExtraArgument),
+                Err(OrchError::Arg(BadArg::BriefOnOtherKind)),
                 "{key}"
             );
         }
