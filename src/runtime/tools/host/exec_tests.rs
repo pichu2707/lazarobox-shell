@@ -2220,8 +2220,9 @@ async fn an_untouched_folder_runs_after_one_question() {
 /// every run slot taken; `change` is done while the approved call waits.
 async fn npm_install_after_a_wait(change: impl FnOnce(&Path)) -> String {
     let w = runnable(HELPER, RunGate::new(1, Duration::from_secs(30)));
-    // A program of the system, which the sandbox rules grant as it is.
-    symlink("/usr/bin/echo", w.base().join("cargo/bin/npm")).unwrap();
+    // A program of the system, which the sandbox rules grant as it is. Linux
+    // and macOS both have it at this path.
+    symlink("/usr/bin/true", w.base().join("cargo/bin/npm")).unwrap();
     let manifest = w.proj.join("package.json");
     std::fs::write(&manifest, r#"{"name":"a"}"#).unwrap();
     let held = w
