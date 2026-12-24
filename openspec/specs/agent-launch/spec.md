@@ -276,7 +276,7 @@ When a launch made from the board is recorded, the new lazarobox chat MUST be dr
 - THEN #1 is still beside with the keys and the notice names #3 and its tab
 
 ### Requirement: Launching a blocked task needs a confirmation (D2)
-When the task is blocked (see task-dependencies, including `blocked · cycle`), launching an agent MUST ask a confirmation after the picker choice and before the disk warning, the second-agent confirmation, any worktree creation or any spawn. The text MUST name the blockers by id with their `(deleted)` or `(closed)` suffixes (ids only, never titles) and ask for `y`. Only an unmodified lowercase `y` confirms; any other key cancels with a notice and changes nothing. A held `y` MUST act once and never decide the confirmation by repeating. The confirmation MUST apply to the chat and to every terminal agent, and MUST NOT apply to a task that is not blocked. Confirming MUST only continue the normal launch; it MUST NOT change any edge or state beyond what a launch does.
+When the task is blocked (see task-dependencies, including `blocked · cycle`), launching an agent MUST ask a confirmation after the picker choice and before the disk warning, the second-agent confirmation, any worktree creation or any spawn. The text MUST name the blockers by id with their `(deleted)` or `(closed)` suffixes (ids only, never titles) and ask for `y`. Only an unmodified lowercase `y` confirms; any other key cancels with a notice and changes nothing. A held `y` MUST act once and never decide the confirmation by repeating. The confirmation MUST apply to the chat and to every terminal agent, and MUST NOT apply to a task that is not blocked. Confirming MUST only continue the normal launch; it MUST NOT change any edge or state beyond what a launch does. The worktree question that this `y` leads to MUST take no key for 0.8 s but `Esc` and `Ctrl+C`; each key it did not take MUST start that time again and say `Prompt just opened: answer again in a moment`, so that the same `y` kept down never makes the worktree. A worktree question opened with no such `y` keeps its rules. In a repo with no commit the first-commit question comes instead (see task-board): it and the worktree question after that commit wait their 0.8 s once, and a key pressed too soon does not start it again.
 
 #### Scenario: Blocked launch asks [D2 · auto, app test]
 - GIVEN task 7 in `todo` waiting on 5 (`doing`) and the chat chosen in the picker
@@ -297,6 +297,12 @@ When the task is blocked (see task-dependencies, including `blocked · cycle`), 
 - GIVEN `Enter` held as Presses every 50 ms that chose the picker entry, and then `y` held as Presses every 50 ms
 - WHEN the held `Enter` opened the confirmation and the held `y` follows
 - THEN the Enter repeats did not confirm, the first `y` Press confirmed and the next Presses confirm nothing else
+
+#### Scenario: A held y and the worktree question [D2 · auto, app test]
+- GIVEN a blocked task with no worktree
+- WHEN `y` is kept down on the confirmation, its first repeat 250, 400 or 600 ms later
+- THEN the worktree question stays open, says to answer again in a moment and no worktree is made
+- AND after the key is let go for 0.8 s one `y` makes it
 
 #### Scenario: Not blocked, no confirmation [D2 · auto, app test]
 - GIVEN a `todo` task whose blockers are all `done`, and a `doing` task with an unfinished blocker

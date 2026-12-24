@@ -6,7 +6,7 @@
 use serde_json::Value;
 
 use super::{agents::DrawnAsk, run::Held, *};
-use crate::core::ai::chat::{Phase, composer::COMPOSER_CAP};
+use crate::core::ai::chat::{Phase, approval::ASK_ARM_DELAY, composer::COMPOSER_CAP};
 use crate::core::ai::{
     config::AgentKit,
     memory::local::port::{Failure, LocalCmd, TasksReply},
@@ -118,6 +118,8 @@ pub(super) struct Committing {
     pub(super) id: TaskId,
     /// The launch the worktree is for, when it is for one.
     pub(super) after: Option<(TaskId, Choice)>,
+    /// Whether the `y` of the early question asked for it.
+    pub(super) after_y: bool,
 }
 
 /// What the keys do now.
@@ -251,8 +253,9 @@ pub struct Board {
     kits: Vec<AgentKit>,
     /// The launch that goes on once the first commit is made.
     preparing: Option<prepare::Resume>,
-    /// Until when the worktree question that opened by itself takes no key.
-    start_armed: Option<Instant>,
+    /// Until when the worktree question that opened by itself takes no key, and
+    /// whether each key it did not take starts that wait again.
+    start_armed: Option<(Instant, bool)>,
     /// The task a chat is being opened for once its worktree exists.
     after: Option<(TaskId, Choice)>,
     /// A launch that waits for the tasks file to be read again: its task, its
@@ -1894,8 +1897,13 @@ impl App {
     /// Only an unmodified `y` that is not a held key asks git for the worktree.
     fn on_start_key(&mut self, id: TaskId, key: &KeyEvent, held: bool) -> Vec<Effect> {
         let armed = self.tasks.as_ref().and_then(|b| b.start_armed);
-        if prepare::too_soon(self.now(), armed, key, held) {
-            if !held {
+        let again = Some((self.now() + ASK_ARM_DELAY, true));
+        if prepare::too_soon(self.now(), armed.map(|(at, _)| at), key, held) {
+            let after_y = armed.is_some_and(|(_, after_y)| after_y);
+            if let Some(board) = self.tasks.as_mut().filter(|_| after_y) {
+                board.start_armed = again;
+            }
+            if !held || after_y {
                 self.notice = Some(crate::app::run::JUST_OPENED.to_owned());
             }
             return self.keep(Mode::Start(id));

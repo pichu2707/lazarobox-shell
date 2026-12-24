@@ -6020,3 +6020,58 @@ fn a_late_detection_of_another_board_is_not_applied() {
     }));
     assert!(a.board().unwrap().detected().iter().all(|n| n != "gemini"));
 }
+
+/// The chat of #2, which waits on #1 and has no worktree: `y` pressed at the
+/// early question, and the check of its commits answered 20 ms later.
+fn early_y_to_the_worktree_question() -> App {
+    let mut a = blocked_launch(&[(2, 1)]);
+    at(&mut a, 500, key('j'));
+    choose_chat_at(&mut a, 1_000);
+    assert!(prompt(&a).is_some_and(|p| p.contains(EARLY_KEYS)));
+    NOW_MS.with(|n| n.set(3_000));
+    let check = commit_checks(&a.update(key('y')));
+    NOW_MS.with(|n| n.set(3_020));
+    a.update(commits(check[0].0, check[0].1, false));
+    assert!(prompt(&a).is_some_and(|p| p.starts_with("worktree for #2?")));
+    a
+}
+
+fn creates(effects: &[Effect]) -> usize {
+    let cmds = git_cmds(effects).into_iter();
+    cmds.filter(|c| matches!(c, TaskGitCmd::Add { .. })).count()
+}
+
+#[test]
+fn a_held_early_y_never_answers_the_worktree_question() {
+    for (first, every) in [(250, 33), (400, 33), (600, 33), (600, 150)] {
+        let mut a = early_y_to_the_worktree_question();
+        let mut ms = 3_000 + first;
+        for _ in 0..60 {
+            let effects = at(&mut a, ms, key('y'));
+            assert_eq!(creates(&effects), 0, "{first} {every} at {ms}");
+            ms += every;
+        }
+        assert!(prompt(&a).is_some_and(|p| p.starts_with("worktree for #2?")));
+        assert_eq!(a.notice(), Some(crate::app::run::JUST_OPENED));
+        // Let go: one deliberate press answers.
+        assert_eq!(creates(&at(&mut a, ms + 1_000, key('y'))), 1);
+    }
+}
+
+#[test]
+fn a_deliberate_y_or_esc_answers_the_worktree_question_after_the_early_one() {
+    let mut a = early_y_to_the_worktree_question();
+    assert_eq!(creates(&at(&mut a, 3_819, key('y'))), 0, "too soon");
+    let mut a = early_y_to_the_worktree_question();
+    assert_eq!(creates(&at(&mut a, 3_820, key('y'))), 1);
+    let mut a = early_y_to_the_worktree_question();
+    at(&mut a, 3_100, esc());
+    assert_eq!(prompt(&a), None);
+}
+
+#[test]
+fn a_worktree_question_opened_directly_takes_its_key_at_once() {
+    let (mut a, (seq, token)) = asked_to_launch_two();
+    a.update(commits(seq, token, false));
+    assert_eq!(creates(&a.update(key('y'))), 1);
+}
