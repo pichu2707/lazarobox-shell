@@ -108,7 +108,8 @@ The other failures of the remote reads of a push (integrity check, disk space, m
 | `remote_took_it` | refused | the remote refused the push (a protected branch or a server rule); nothing changed there | U: read the server's reason below and decide |
 | `push_answered` | unconfirmed | `<host>` did not answer in N s; the push may or may not have reached it / the push ended without a clear answer for the branch; it may have reached the remote | M: run git_fetch and look: origin/`<b>` at `<sha7>` means it arrived; do not push again, tell the user what you found |
 | `tip_kept` | unconfirmed | the push went out and origin/`<b>` has `<sha7>`, but the local copy of origin's history was not updated | M: run git_fetch; do not push this commit again |
-| `commit_finished` | unconfirmed | the commit `<sha7>` was made, but git did not end well (a hook or the N s limit) | M: run git_log and git_status to look; do not commit again |
+| `commit_finished` | unconfirmed | the commit `<sha7>` was made, but git did not end well (a hook or the N s limit, or lazarobox lost track of git) | M: run git_log and git_status to look; do not commit again |
+| `commit_finished` | unconfirmed | git did not end well and HEAD moved, but lazarobox cannot tell whether the commit there is the approved one | M: run git_log and git_status to look, then tell the user; commit again only if the approved commit is not in the log |
 | `head_moved` | unconfirmed | git said the commit went well but HEAD did not move; the commit may exist elsewhere | M: the same, then tell the user |
 | `head_readable` | unconfirmed | the commit may have been made, but HEAD could not be read afterwards | M: the same, then tell the user |
 
@@ -141,20 +142,25 @@ plan ──> ready ──> plan_remote ──> prepare ── Err(Hint) ──> 
 
 `run` already holds `git_write` around the whole `commit` (`git.rs:328`). Inside it:
 
-1. Read HEAD (`head_commit_argv`): a commit, or none on an unborn branch. If it cannot be read, stop with `git failed`: nothing ran.
+1. Read HEAD (`pinned_head_argv`): a commit, or none on an unborn branch. If it cannot be read, stop with `git failed`: nothing ran. A corrupt, empty or dangling branch ref reads as unborn (`rev-parse --verify --quiet` exits 1 for it too); git itself then refuses the commit ("reference broken"), so nothing is made and no second read is added to tell them apart.
 2. `write-tree`, the byte-for-byte recheck and `git commit`, as today.
-3. Read HEAD again, **whatever way git ended**, with the 30 s read limit. This includes an `Err` from `exec`: the runner can fail to reap the process after git ran (`runner.rs:424`), and today the `?` at `git.rs:749` then reports `could not run git`. That counts as "ended badly".
+3. Read HEAD again, **whatever way git ended**, with the 30 s read limit. Both reads name the git dir the preflight verified (`--git-dir`): with a broken `HEAD`, discovery would go on to a repository further up and report its commit. This includes an `Err` from `exec`: the runner can fail to reap the process after git ran (`runner.rs:424`), and today the `?` at `git.rs:749` then reports `could not run git`. That counts as "ended badly".
 4. Judge with a pure function, `judge_commit(ended_well, before, after)`.
+
+A HEAD that moved is not by itself the commit just asked for: a hook can point HEAD elsewhere, and another process can commit while the hooks run. The commit at the new HEAD (`cat-file commit <sha>`) is **proven** to be the approved one only when its first parent is the HEAD read before (none if unborn) **and** its message is the approved one, both cleaned as `--cleanup=whitespace` cleans. The parent alone proves nothing (another commit lands on the same parent), and neither does the tree (another agent can commit the same index); the tree only says whether the content is the reviewed one. A `commit-msg` hook that rewrites the message leaves nothing to prove it by, so it is not proven. Known limit: another commit with the same parent and the same message cannot be told from ours.
 
 | git ended | HEAD after | Result |
 |---|---|---|
-| well | moved | today's tree comparison: success, or today's difference text |
 | well | same | `head_moved` |
-| badly or timed out | moved | the difference text if the tree differs, plus a line saying git did not end well; else `commit_finished` |
+| well | moved, reviewed tree | success |
+| well | moved, other tree, proven | today's difference text, with the way back |
+| well | moved, other tree, not proven | the paths that differ at HEAD; git ended well, so a commit was made, but its content or message is not exactly what was approved; look with `git_log` before committing again; no way back |
+| badly or timed out | moved, proven | the difference text if the tree differs, plus a line saying git did not end well; else `commit_finished` |
+| badly or timed out | moved, not proven (or the commit cannot be read) | `commit_finished` saying lazarobox cannot tell whether the commit there is the approved one, then the paths that differ at HEAD, and no way back |
 | badly or timed out | same | today's failure text, with the index note |
 | any | cannot be read | `head_readable` |
 
-If the tree cannot be compared after a bad end, the result is `commit_finished` with that note added. Nothing is undone or retried. `Exec` gets a `commit_timeout` field (default 120 s), so a test does not wait two minutes.
+If the tree cannot be compared after a bad end of a proven commit, the result is `commit_finished` with that note added. The reason names a hook or the time limit, or, when the runner failed after git ran, that lazarobox lost track of git. Nothing is undone or retried. `Exec` gets a `commit_timeout` field (default 120 s), so a test does not wait two minutes.
 
 A `post-commit` hook that only exits non-zero does not reach the third row: git ignores its status and ends with 0 (K). A hook that hangs does, and so does a git that cannot write the index after moving HEAD (K).
 
