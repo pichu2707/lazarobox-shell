@@ -339,7 +339,7 @@ fn spawn_with_grace(
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use std::{
-        sync::mpsc::{self, Receiver},
+        sync::mpsc::{self, Receiver, RecvTimeoutError},
         time::{Duration, Instant},
     };
 
@@ -423,17 +423,20 @@ mod tests {
         let _pty = spawn_portable(&spec, sink).expect("spawn");
         let deadline = Instant::now() + TIMEOUT;
         let mut seen = String::new();
+        // Not until `Exited`: on a loaded machine it can come before the output.
         while Instant::now() < deadline {
             match rx.recv_timeout(Duration::from_millis(100)) {
                 Ok(PtyEvent::Output(bytes)) => seen.push_str(&String::from_utf8_lossy(&bytes)),
-                Ok(PtyEvent::Exited) => break,
+                Err(RecvTimeoutError::Disconnected) => break,
                 _ => {}
             }
+            let pwd = (seen.split_inclusive('\n'))
+                .find_map(|line| line.strip_prefix("PWD=")?.strip_suffix('\n'));
+            if let Some(pwd) = pwd {
+                return pwd.trim_end_matches('\r').to_owned();
+            }
         }
-        (seen.lines())
-            .find_map(|line| line.strip_prefix("PWD="))
-            .unwrap_or_default()
-            .to_owned()
+        panic!("no PWD in the child's environment: {seen:?}");
     }
 
     // zsh without a `PWD` that names its folder walks up to `/` with `chdir`
