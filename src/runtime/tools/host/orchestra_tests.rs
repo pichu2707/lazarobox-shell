@@ -3155,3 +3155,26 @@ async fn a_review_worker_reads_the_judged_file_or_nothing() {
     let out = lens.call(read("a.rs")).await;
     assert_eq!(out.text, crate::runtime::tools::fs::MOVED);
 }
+
+// The same swap for a review worker: the staged text of a file it was not
+// judged for is not given to it.
+// Needs the file tools: they open files with `openat2` and `/proc/self/fd`, Linux only.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_review_worker_gets_no_staged_text_of_a_file_it_was_not_judged_for() {
+    let (_dir, home, host) = fixture();
+    project(&home);
+    let handle = Scoped::over(&home, &["~/dev/app"]);
+    let user = Scripted::new(Decision::Sent);
+    let w = writer(&host, Locality::Cloud, &home, handle.clone(), user);
+    assert!(!w.call(write_call("b.rs", "staged b")).await.is_error);
+    let (lens, _) = lens(&host, &home, handle);
+    let (judged, other) = (home.join("dev/app/a.rs"), home.join("dev/app/b.rs"));
+    crate::runtime::tools::fs::hooks::before_read(&home.join("dev/app"), move || {
+        std::fs::remove_file(&judged).unwrap();
+        std::os::unix::fs::symlink(other, judged).unwrap();
+    });
+    let out = lens.call(read("a.rs")).await;
+    assert!(!out.text.contains("staged b"), "{out:?}");
+    assert_eq!(out.text, crate::runtime::tools::fs::MOVED);
+}

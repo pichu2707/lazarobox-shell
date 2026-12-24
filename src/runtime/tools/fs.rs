@@ -455,12 +455,21 @@ fn read_file(
         Within::Anywhere | Within::Named(_) => None,
     };
     let inside = |real: &Path| root.as_ref().is_none_or(|root| real.starts_with(root));
+    #[cfg(test)]
+    hooks::fire(&env.origin);
     // A staged text goes through the same cut, clean and redaction as a file.
     // It is in memory, so judging where it would be written is enough.
-    let staged = view.and_then(|v| v.file(roots, &env.origin, path));
-    if let Some(text) = staged.filter(|_| {
-        root.is_none() || real_target(roots, &env.origin, path).is_some_and(|real| inside(&real))
-    }) {
+    // Looked up under one resolution of the path, the one judged here: the
+    // named file when there is one, never the path followed again.
+    let staged = view.and_then(|view| {
+        let real = match &within {
+            Within::Named(named) => named.clone(),
+            Within::Anywhere | Within::Root => real_target(roots, &env.origin, path),
+        }?;
+        view.file_at(roots, &env.origin, path, &real)
+            .filter(|_| inside(&real))
+    });
+    if let Some(text) = staged {
         let bytes = text.as_bytes().to_vec();
         let body = match window {
             Some(window) => window_text(bytes, window, limits),
@@ -468,8 +477,6 @@ fn read_file(
         }?;
         return Ok(format!("{MARKER}\n{body}"));
     }
-    #[cfg(test)]
-    hooks::fire(&env.origin);
     let PathVerdict::Allowed(real) = resolve(roots, &env.origin, path) else {
         return Err(Failure::Refused);
     };
