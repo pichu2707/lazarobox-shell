@@ -11,7 +11,10 @@
 //! the reader (EOF) or the waiter gets there first.
 
 use std::{
+    ffi::OsStr,
     io::{self, Read, Write},
+    os::unix::ffi::OsStrExt,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -209,6 +212,31 @@ fn pump<R: Read + ?Sized>(reader: &mut R, sink: &mut PtySink) -> bool {
     }
 }
 
+/// The `PWD` for a child that starts in `cwd`: the `inherited` one when it
+/// names that folder (it may go through a symlink, which the prompt shows),
+/// else `cwd`, else its real path. `None` when `cwd` cannot be resolved.
+///
+/// A shell trusts only an absolute `PWD` with no dots that names its folder.
+/// Without one zsh finds its path by walking up to `/` with `chdir`, and
+/// whoever reads its `/proc/<pid>/cwd` in that moment gets a folder above:
+/// the task board and a new chat then opened there.
+fn pwd_of(cwd: &Path, inherited: Option<&OsStr>) -> Option<PathBuf> {
+    let real = cwd.canonicalize().ok()?;
+    let names_it = |dir: &&Path| {
+        // By bytes: `Path::components` would hide a `.`.
+        let dots = (dir.as_os_str().as_bytes())
+            .split(|&byte| byte == b'/')
+            .any(|part| matches!(part, b"." | b".."));
+        dir.is_absolute() && !dots && dir.canonicalize().is_ok_and(|dir| dir == real)
+    };
+    [inherited.map(Path::new), Some(cwd)]
+        .into_iter()
+        .flatten()
+        .find(names_it)
+        .map(Path::to_path_buf)
+        .or(Some(real))
+}
+
 /// Starts the child described by `spec` on a new PTY. `sink` receives its
 /// output and, once, `Exited` when the PTY closes.
 pub fn spawn_portable(spec: &SpawnSpec, sink: PtySink) -> io::Result<Box<dyn PtyHandle>> {
@@ -234,6 +262,9 @@ fn spawn_with_grace(
     }
     for (key, value) in &spec.env_os {
         cmd.env(key, value);
+    }
+    if let Some(pwd) = pwd_of(&spec.cwd, cmd.get_env("PWD")) {
+        cmd.env("PWD", pwd);
     }
     let child = pair.slave.spawn_command(cmd).map_err(io::Error::other)?;
     // Keep no slave end open here, or the reader would never see EOF.
@@ -308,8 +339,7 @@ fn spawn_with_grace(
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use std::{
-        path::Path,
-        sync::mpsc::{self, Receiver},
+        sync::mpsc::{self, Receiver, RecvTimeoutError},
         time::{Duration, Instant},
     };
 
@@ -381,6 +411,66 @@ mod tests {
         // The echoed command line holds `$(pwd)`, never the expanded path.
         let expected = format!("CWD={}\r\n", home.display());
         assert!(wait_for(&rx, &expected).contains(&expected));
+    }
+
+    /// The `PWD` that a program started in `cwd` sees, with `inherited` as
+    /// the value it would get without the adapter's own.
+    fn pwd_seen(cwd: &Path, inherited: &str) -> String {
+        let mut spec = SpawnSpec::new(Some("/usr/bin/env"), cwd.into(), size(24, 400));
+        spec.env.push(("PWD".into(), inherited.into()));
+        let (tx, rx) = mpsc::channel();
+        let sink: PtySink = Box::new(move |event| tx.send(event).is_ok());
+        let _pty = spawn_portable(&spec, sink).expect("spawn");
+        let deadline = Instant::now() + TIMEOUT;
+        let mut seen = String::new();
+        // Not until `Exited`: on a loaded machine it can come before the output.
+        while Instant::now() < deadline {
+            match rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(PtyEvent::Output(bytes)) => seen.push_str(&String::from_utf8_lossy(&bytes)),
+                Err(RecvTimeoutError::Disconnected) => break,
+                _ => {}
+            }
+            let pwd = (seen.split_inclusive('\n'))
+                .find_map(|line| line.strip_prefix("PWD=")?.strip_suffix('\n'));
+            if let Some(pwd) = pwd {
+                return pwd.trim_end_matches('\r').to_owned();
+            }
+        }
+        panic!("no PWD in the child's environment: {seen:?}");
+    }
+
+    // zsh without a `PWD` that names its folder walks up to `/` with `chdir`
+    // to work it out, and a cwd poll in that moment reads a folder above.
+    #[test]
+    fn the_child_gets_a_pwd_that_names_its_folder() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let real = dir.path().canonicalize().expect("real path");
+        let shown = real.display().to_string();
+        assert_eq!(pwd_seen(&real, "/usr"), shown, "another folder's");
+        assert_eq!(pwd_seen(&real, ""), shown, "an empty one");
+        let dotted = format!("{shown}/.");
+        assert_eq!(pwd_seen(&real, &dotted), shown, "zsh refuses dots");
+    }
+
+    #[test]
+    fn a_pwd_through_a_symlink_to_the_same_folder_is_kept() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("real path");
+        let (real, link) = (root.join("real"), root.join("link"));
+        std::fs::create_dir(&real).expect("mkdir");
+        std::os::unix::fs::symlink(&real, &link).expect("symlink");
+        let link_text = link.display().to_string();
+        assert_eq!(pwd_seen(&real, &link_text), link_text, "the inherited one");
+        assert_eq!(pwd_seen(&link, "/usr"), link_text, "the one asked for");
+    }
+
+    #[test]
+    fn a_start_folder_with_dots_gives_a_real_pwd() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("real path");
+        std::fs::create_dir(root.join("sub")).expect("mkdir");
+        let shown = root.display().to_string();
+        assert_eq!(pwd_seen(&root.join("sub/.."), "/usr"), shown);
     }
 
     // Spec: resize propagates to the child.
