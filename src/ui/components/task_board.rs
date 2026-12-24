@@ -1153,6 +1153,7 @@ mod tests {
             let reply = TasksReply::Loaded(store);
             app.update(AppEvent::LocalMemory(LocalReply::Tasks {
                 plain: false,
+                other: None,
                 pane: PaneId::FIRST,
                 seq: 1,
                 repo: Some("/repo".into()),
@@ -1429,6 +1430,7 @@ mod tests {
         let pane = PaneId::FIRST;
         app.update(AppEvent::LocalMemory(LocalReply::Tasks {
             plain: false,
+            other: None,
             pane,
             seq: 1,
             repo: Some("/repo".into()),

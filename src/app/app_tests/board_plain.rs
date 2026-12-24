@@ -17,7 +17,29 @@ pub(super) fn answer(seq: u64, reply: TasksReply) -> AppEvent {
         seq,
         repo: Some(FOLDER.into()),
         plain: true,
+        other: None,
         reply,
+    })
+}
+
+/// The first answer of a board opened in `dir` below HOME: its tasks are those
+/// of `root`, and `other` is the folder that comes with them.
+fn opened(dir: &str, root: &str, plain: bool, other: Option<&str>) -> App {
+    let home = |dir: &str| PathBuf::from(format!("/home/ana/{dir}"));
+    let mut a = launched(80, 25).with_env(Some("/bin/zsh"), Some("/home/ana".into()), home(dir));
+    press(&mut a, "B");
+    a.update(first(&a, home(root), plain, other.map(home)));
+    a
+}
+
+fn first(a: &App, root: PathBuf, plain: bool, other: Option<PathBuf>) -> AppEvent {
+    AppEvent::LocalMemory(LocalReply::Tasks {
+        pane: PaneId::FIRST,
+        seq: own(a),
+        repo: Some(root),
+        plain,
+        other,
+        reply: TasksReply::Loaded(super::tasks::store(&["a"])),
     })
 }
 
@@ -86,6 +108,58 @@ fn a_board_found_above_shows_the_name_of_its_folder() {
     let screen = screen_at(&a, 80, 25);
     let head = screen.lines().find(|l| l.contains("Supervise")).unwrap();
     assert!(head.contains("Supervise · my-project · 0 tasks"), "{head}");
+}
+
+#[test]
+fn a_board_of_a_folder_above_says_on_open_whose_it_is() {
+    let mut a = opened("Documents/a", "Documents", true, Some("Documents/a"));
+    let said = "tasks: this is the board of ~/Documents, above this folder";
+    assert_eq!(a.notice(), Some(said));
+    assert!(
+        screen_at(&a, 80, 25).contains(said),
+        "{}",
+        screen_at(&a, 80, 25)
+    );
+    no_git_words(&a);
+    // Once: a later read of the same board does not repeat it.
+    a.update(key('j'));
+    a.notice = None;
+    a.update(first(
+        &a,
+        "/home/ana/Documents".into(),
+        true,
+        Some("/home/ana/Documents/a".into()),
+    ));
+    assert_eq!(a.notice(), None);
+    // The folder of the board itself, and a repository, add nothing.
+    for plain in [true, false] {
+        assert_eq!(opened("Documents", "Documents", plain, None).notice(), None);
+    }
+}
+
+#[test]
+fn a_long_path_keeps_its_end_and_no_control_character() {
+    let root = format!(
+        "{}/client\u{1b}[31m-site",
+        "very-long-folder-name/".repeat(4)
+    );
+    let a = opened(
+        &format!("{root}/a"),
+        &root,
+        true,
+        Some(&format!("{root}/a")),
+    );
+    let said = a.notice().unwrap_or_default();
+    assert!(said.contains("-site, above this folder"), "{said}");
+    assert!(said.contains('…') && !said.contains('\u{1b}'), "{said:?}");
+    assert!(said.chars().count() <= 80, "{said}");
+}
+
+#[test]
+fn a_repository_says_where_the_older_tasks_of_the_folder_are() {
+    let a = opened("site/notes", "site", false, Some("site/notes"));
+    let said = "tasks: older tasks are in ~/site/notes/.lzr/tasks.json";
+    assert_eq!(a.notice(), Some(said));
 }
 
 #[test]
@@ -162,6 +236,7 @@ fn a_refused_folder_says_why_and_offers_no_key() {
         seq,
         repo: None,
         plain: false,
+        other: None,
         reply: refused(),
     }));
     assert!(git_cmds(&effects).is_empty(), "{effects:?}");

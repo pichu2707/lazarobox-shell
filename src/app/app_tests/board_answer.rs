@@ -1117,6 +1117,7 @@ fn a_terminal_agent_on_the_card_takes_text_and_no_answer() {
     let reply = TasksReply::Loaded(store);
     a.update(AppEvent::LocalMemory(LocalReply::Tasks {
         plain: false,
+        other: None,
         pane,
         seq: 1,
         repo: Some(REPO.into()),

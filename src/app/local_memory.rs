@@ -509,10 +509,11 @@ impl App {
             seq,
             repo,
             plain,
+            other,
             ..
         } = reply
         {
-            return self.on_tasks_reply(*seq, (repo.as_deref(), *plain), reply);
+            return self.on_tasks_reply(*seq, (repo.as_deref(), *plain, other.as_deref()), reply);
         }
         let id = reply.pane();
         let now = (self.wall)();

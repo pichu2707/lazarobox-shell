@@ -45,6 +45,7 @@ pub(super) fn reply(pane: PaneId, reply: TasksReply) -> AppEvent {
 pub(super) fn answer(seq: u64, pane: PaneId, reply: TasksReply) -> AppEvent {
     AppEvent::LocalMemory(LocalReply::Tasks {
         plain: false,
+        other: None,
         pane,
         seq,
         repo: Some(REPO.into()),
@@ -1346,6 +1347,7 @@ pub(super) fn reread(a: &mut App, effects: Vec<Effect>) -> Vec<Effect> {
     let repo = Some(board.own_repo());
     a.update(AppEvent::LocalMemory(LocalReply::Tasks {
         plain: false,
+        other: None,
         pane: PaneId::FIRST,
         seq,
         repo,
@@ -6017,4 +6019,105 @@ fn a_late_detection_of_another_board_is_not_applied() {
         found: vec!["gemini".to_owned()],
     }));
     assert!(a.board().unwrap().detected().iter().all(|n| n != "gemini"));
+}
+
+/// The chat of #2, which waits on #1 and has no worktree: `y` pressed at the
+/// early question, and the check of its commits answered 20 ms later.
+fn early_y_to_the_worktree_question() -> App {
+    let mut a = blocked_launch(&[(2, 1)]);
+    at(&mut a, 500, key('j'));
+    choose_chat_at(&mut a, 1_000);
+    assert!(prompt(&a).is_some_and(|p| p.contains(EARLY_KEYS)));
+    NOW_MS.with(|n| n.set(3_000));
+    let check = commit_checks(&a.update(key('y')));
+    NOW_MS.with(|n| n.set(3_020));
+    a.update(commits(check[0].0, check[0].1, false));
+    assert!(prompt(&a).is_some_and(|p| p.starts_with("worktree for #2?")));
+    a
+}
+
+fn creates(effects: &[Effect]) -> usize {
+    let cmds = git_cmds(effects).into_iter();
+    cmds.filter(|c| matches!(c, TaskGitCmd::Add { .. })).count()
+}
+
+#[test]
+fn a_held_early_y_never_answers_the_worktree_question() {
+    for (first, every) in [(250, 33), (400, 33), (600, 33), (600, 150)] {
+        let mut a = early_y_to_the_worktree_question();
+        let mut ms = 3_000 + first;
+        for _ in 0..60 {
+            let effects = at(&mut a, ms, key('y'));
+            assert_eq!(creates(&effects), 0, "{first} {every} at {ms}");
+            ms += every;
+        }
+        assert!(prompt(&a).is_some_and(|p| p.starts_with("worktree for #2?")));
+        assert_eq!(a.notice(), Some(crate::app::run::JUST_OPENED));
+        // Let go: one deliberate press answers.
+        assert_eq!(creates(&at(&mut a, ms + 1_000, key('y'))), 1);
+    }
+}
+
+#[test]
+fn a_deliberate_y_or_esc_answers_the_worktree_question_after_the_early_one() {
+    let mut a = early_y_to_the_worktree_question();
+    assert_eq!(creates(&at(&mut a, 3_819, key('y'))), 0, "too soon");
+    let mut a = early_y_to_the_worktree_question();
+    assert_eq!(creates(&at(&mut a, 3_820, key('y'))), 1);
+    let mut a = early_y_to_the_worktree_question();
+    at(&mut a, 3_100, esc());
+    assert_eq!(prompt(&a), None);
+}
+
+#[test]
+fn a_worktree_question_opened_directly_takes_its_key_at_once() {
+    let (mut a, (seq, token)) = asked_to_launch_two();
+    a.update(commits(seq, token, false));
+    assert_eq!(creates(&a.update(key('y'))), 1);
+}
+
+/// A held `y` or Enter that launched a terminal agent goes on as its tab opens:
+/// it could answer what the program asks first.
+#[test]
+fn a_held_key_that_launched_types_nothing_in_the_terminal_agent() {
+    // (first repeat, between repeats, when the tab opens), in ms after the key.
+    for (first, every, lands) in [
+        (250, 33, 100),
+        (400, 33, 100),
+        (250, 33, 900),
+        (600, 33, 900),
+        (600, 150, 900),
+    ] {
+        for early in [true, false] {
+            let edges: &[(u32, u32)] = if early { &[(1, 2)] } else { &[] };
+            let mut a = blocked_launch(edges);
+            choose_row(&mut a, 1, 1_000);
+            let (from, last) = match early {
+                true => (4_000, key('y')),
+                false => (NOW_MS.with(|n| n.get()), enter()),
+            };
+            if early {
+                at(&mut a, from, last.clone());
+            }
+            let pane = a.focused();
+            let mut landed = false;
+            let mut typed = Vec::new();
+            for ms in (0..60).map(|n| first + n * every) {
+                if ms > lands && !landed {
+                    let line = PtyEvent::Output(b"trust this folder?".to_vec());
+                    let effects = at(&mut a, from + lands, AppEvent::Pty(pane, line));
+                    land(&mut a, &effects);
+                    assert!(a.board().is_none(), "its tab has the keys");
+                    landed = true;
+                }
+                typed.extend(at(&mut a, from + ms, last.clone()));
+            }
+            let wrote = |e: &Effect| matches!(e, Effect::WritePty(..));
+            let label = format!("{first} {every} {lands} {early}");
+            assert!(!typed.iter().any(wrote), "{label}: {typed:?}");
+            // Let go: the same key is typed.
+            let ms = from + first + 60 * every + 1_000;
+            assert!(at(&mut a, ms, last).iter().any(wrote), "{label}");
+        }
+    }
 }

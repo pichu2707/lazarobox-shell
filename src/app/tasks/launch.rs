@@ -3,6 +3,7 @@
 //! and the jump back to it. A refusal is always a notice.
 
 use super::*;
+use crate::core::ai::chat::approval::ASK_ARM_DELAY;
 use crate::core::ai::chat::folder::{Probed, Refusal, Verdict};
 use crate::core::ai::loadout::context::ContextReport;
 use crate::core::ai::{
@@ -586,7 +587,11 @@ impl App {
             self.notice = Some(CANCELLED.to_owned());
             return Vec::new();
         }
-        self.choose_ready(id, choice)
+        let effects = self.choose_ready(id, choice);
+        if let Some(check) = self.tasks.as_mut().and_then(|b| b.committing.as_mut()) {
+            check.after_y = true;
+        }
+        effects
     }
 
     /// The launch of picker row `at` once the questions about the task's
@@ -618,7 +623,12 @@ impl App {
         self.board_seq += 1;
         let token = self.board_seq;
         if let Some(board) = self.tasks.as_mut() {
-            board.committing = Some(Committing { token, id, after });
+            board.committing = Some(Committing {
+                token,
+                id,
+                after,
+                after_y: false,
+            });
         }
         self.notice = Some(ASKING.to_owned());
         vec![Effect::TaskGit(TaskGitCmd::Commits { seq, token, cwd })]
@@ -629,8 +639,9 @@ impl App {
     /// said and nothing opens; the creation checks again as a safety net.
     pub(super) fn on_commits(&mut self, (seq, token): (u64, u64), unborn: bool) {
         let board = self.tasks.as_mut().filter(|b| b.seq == seq);
-        let Some(Committing { id, after, .. }) =
-            board.and_then(|b| b.committing.take_if(|c| c.token == token))
+        let Some(Committing {
+            id, after, after_y, ..
+        }) = board.and_then(|b| b.committing.take_if(|c| c.token == token))
         else {
             return;
         };
@@ -649,8 +660,13 @@ impl App {
             }
             return;
         }
+        // Nor does the rest of a held `y` answer the question it led to.
+        let armed = after_y.then(|| (self.now() + ASK_ARM_DELAY, true));
         match self.tasks.as_mut().filter(|b| matches!(b.mode, Mode::Nav)) {
-            Some(board) => (board.after, board.mode) = (after, Mode::Start(id)),
+            Some(board) => {
+                (board.after, board.mode) = (after, Mode::Start(id));
+                board.start_armed = armed;
+            }
             None => {
                 let line = format!("tasks: #{}: the repo check ended; try again", id.0);
                 self.notice = Some(line);

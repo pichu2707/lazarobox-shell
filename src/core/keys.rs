@@ -216,6 +216,11 @@ impl Hold {
         }
     }
 
+    /// The key of the last event, which may still be held.
+    pub fn code(&self) -> Option<KeyCode> {
+        self.last.map(|(code, ..)| code)
+    }
+
     /// Ends any hold, for an event that is not a key (a paste).
     pub fn end(&mut self) {
         self.last = None;

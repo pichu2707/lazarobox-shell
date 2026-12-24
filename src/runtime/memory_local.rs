@@ -252,13 +252,13 @@ fn tasks_reply(
     (cwd, root): (&str, Option<&Path>),
     run: impl FnOnce(&Place) -> TasksReply,
 ) -> LocalReply {
-    let failed = |why: String| (None, false, TasksReply::Failed(Failure::Io(why)));
-    let (repo, plain, reply) = match task_folder::place(home, Path::new(cwd)) {
-        Err(why) => (None, false, TasksReply::Refused(why)),
+    let failed = |why: String| (None, false, None, TasksReply::Failed(Failure::Io(why)));
+    let (repo, plain, other, reply) = match task_folder::place(home, Path::new(cwd)) {
+        Err(why) => (None, false, None, TasksReply::Refused(why)),
         Ok(at) if root.is_some_and(|root| root != at.root) => failed(MOVED.to_owned()),
         Ok(at) => match task_folder::linked(&at.root).filter(|_| at.plain) {
             Some(why) => failed(why),
-            None => (Some(at.root.clone()), at.plain, run(&at)),
+            None => (Some(at.root.clone()), at.plain, at.other.clone(), run(&at)),
         },
     };
     LocalReply::Tasks {
@@ -266,6 +266,7 @@ fn tasks_reply(
         seq,
         repo,
         plain,
+        other,
         reply,
     }
 }
@@ -3322,6 +3323,7 @@ mod tests {
                 let place = Place {
                     root: at.proj.clone(),
                     plain: true,
+                    other: None,
                 };
                 let lzr = at.proj.join(".lzr");
                 if file {

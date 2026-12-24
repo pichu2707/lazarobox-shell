@@ -12,7 +12,7 @@ baseline.
 
 ### Added
 
-- **The task board works in a folder with no git repository.** Open it in any project folder and `+` creates a task: no question, no `git init`. The tasks are kept in the folder's own `.lzr/tasks.json`, a subfolder shows the board of the nearest folder above that has one, and the header names the folder. Your home folder, `/`, `/tmp` and other folders that are too broad still take no tasks, and the board says why. In these folders a `.lzr` or `tasks.json` that is a link is refused.
+- **The task board works in a folder with no git repository.** Open it in any project folder and `+` creates a task: no question, no `git init`. The tasks are kept in the folder's own `.lzr/tasks.json`, a subfolder shows the board of the nearest folder above that has one, and the header names the folder and a notice its path. Your home folder, `/`, `/tmp` and other folders that are too broad still take no tasks, and the board says why. In these folders a `.lzr` or `tasks.json` that is a link is refused.
 
 ### Changed
 
@@ -28,6 +28,8 @@ baseline.
 
 - **A refused orchestration call names the argument (#441).** A missing, unknown or wrongly typed argument of `spawn_agent`, `handoff`, `wait`, `collect`, `cancel`, `raise` or `finish` used to get `missing argument`, `unexpected argument` or `argument must be a string`. The refusal now names the argument and what is accepted (for example `wrong argument: `ids` must be a list of worker ids, whole numbers from 1`), so the coordinator model can correct the call. A value over its size or count limit still says only `argument too long`. What is accepted does not change.
 - **The task board and a new chat no longer open on a folder above yours.** With zsh, opening one right after lazarobox started could take `/home` or another parent folder as the current one. It happened now and then, when `PWD` was missing or named another folder, for example with `--dir`. Every pane now starts with a `PWD` that names its own folder.
+- **A `y` kept down no longer creates a worktree.** After `launch anyway?` on a task that waits, the worktree question that follows takes no key for 0.8 s, and each key pressed too soon starts that time again and is said. A worktree question opened in any other way works as before, and so does the question about an empty first commit, whose wait does not start again.
+- **A key kept down on the board is not typed into a terminal agent.** The rest of the `y` or `Enter` that launched it used to reach its tab as it opened, where it could answer what the program asks first. One limit: if the system sends the first repeat later than 500 ms after the key, and the tab is already open, it can still be typed.
 
 ## [1.65.1] - 2026-12-24
 

@@ -6,7 +6,7 @@
 use serde_json::Value;
 
 use super::{agents::DrawnAsk, run::Held, *};
-use crate::core::ai::chat::{Phase, composer::COMPOSER_CAP};
+use crate::core::ai::chat::{Phase, approval::ASK_ARM_DELAY, composer::COMPOSER_CAP};
 use crate::core::ai::{
     config::AgentKit,
     memory::local::port::{Failure, LocalCmd, TasksReply},
@@ -118,6 +118,8 @@ pub(super) struct Committing {
     pub(super) id: TaskId,
     /// The launch the worktree is for, when it is for one.
     pub(super) after: Option<(TaskId, Choice)>,
+    /// Whether the `y` of the early question asked for it.
+    pub(super) after_y: bool,
 }
 
 /// What the keys do now.
@@ -251,8 +253,9 @@ pub struct Board {
     kits: Vec<AgentKit>,
     /// The launch that goes on once the first commit is made.
     preparing: Option<prepare::Resume>,
-    /// Until when the worktree question that opened by itself takes no key.
-    start_armed: Option<Instant>,
+    /// Until when the worktree question that opened by itself takes no key, and
+    /// whether each key it did not take starts that wait again.
+    start_armed: Option<(Instant, bool)>,
     /// The task a chat is being opened for once its worktree exists.
     after: Option<(TaskId, Choice)>,
     /// A launch that waits for the tasks file to be read again: its task, its
@@ -1039,7 +1042,7 @@ impl App {
     pub(super) fn on_tasks_reply(
         &mut self,
         seq: u64,
-        (repo, plain): (Option<&Path>, bool),
+        (repo, plain, other): (Option<&Path>, bool, Option<&Path>),
         reply: &TasksReply,
     ) -> Vec<Effect> {
         self.dirty = true;
@@ -1051,6 +1054,9 @@ impl App {
         // An answer belongs to the board that asked: what an older board
         // saved or read ends no wait of this one and shows no tasks on it.
         let mine = own || self.tasks.as_ref().is_some_and(|b| b.seq == seq);
+        let first = mine && self.tasks.as_ref().is_some_and(|b| b.repo.is_none());
+        let opened = (first.then_some(repo).flatten().zip(other))
+            .map(|(root, other)| self.opened_line(root, plain, other));
         if let (true, Some(board), Some(repo)) = (mine, self.tasks.as_mut(), repo) {
             (board.repo, board.plain) = (Some(repo.to_path_buf()), plain);
         }
@@ -1284,7 +1290,7 @@ impl App {
         } else {
             line
         };
-        let line = join_lines(line, dropped);
+        let line = join_lines(opened, join_lines(line, dropped));
         if line.is_some() {
             self.notice = line;
         }
@@ -1891,8 +1897,13 @@ impl App {
     /// Only an unmodified `y` that is not a held key asks git for the worktree.
     fn on_start_key(&mut self, id: TaskId, key: &KeyEvent, held: bool) -> Vec<Effect> {
         let armed = self.tasks.as_ref().and_then(|b| b.start_armed);
-        if prepare::too_soon(self.now(), armed, key, held) {
-            if !held {
+        let again = Some((self.now() + ASK_ARM_DELAY, true));
+        if prepare::too_soon(self.now(), armed.map(|(at, _)| at), key, held) {
+            let after_y = armed.is_some_and(|(_, after_y)| after_y);
+            if let Some(board) = self.tasks.as_mut().filter(|_| after_y) {
+                board.start_armed = again;
+            }
+            if !held || after_y {
                 self.notice = Some(crate::app::run::JUST_OPENED.to_owned());
             }
             return self.keep(Mode::Start(id));

@@ -20,6 +20,8 @@ pub struct Place {
     pub root: PathBuf,
     /// It is no git repository.
     pub plain: bool,
+    /// See `LocalReply::Tasks`.
+    pub other: Option<PathBuf>,
 }
 
 /// The place of the tasks of `cwd`, or why it takes none. A repository that is
@@ -28,7 +30,19 @@ pub struct Place {
 /// passes the same check, else its own.
 pub fn place(home: Option<&Path>, cwd: &Path) -> Result<Place, String> {
     if let Some((root, _)) = workspace::memory_root(cwd, home) {
-        return Ok(Place { root, plain: false });
+        let other = cwd.canonicalize().ok().and_then(|cwd| {
+            let mut up = cwd.ancestors().take(workspace::WALK_LIMIT);
+            // Up to the root of the checkout, which is the board's own.
+            up.by_ref()
+                .take_while(|dir| !dir.join(".git").exists())
+                .find(|dir| has_board(dir))
+                .map(Path::to_path_buf)
+        });
+        return Ok(Place {
+            root,
+            plain: false,
+            other,
+        });
     }
     let env = ToolEnv {
         home: home.map(|home| home.as_os_str().to_owned()),
@@ -42,7 +56,11 @@ pub fn place(home: Option<&Path>, cwd: &Path) -> Result<Place, String> {
     let mut up = own.ancestors().take(workspace::WALK_LIMIT);
     let found = up.find(|dir| has_board(dir) && concrete(dir).is_ok());
     let root = found.unwrap_or(&own).to_path_buf();
-    Ok(Place { root, plain: true })
+    Ok(Place {
+        other: (root != own).then_some(own),
+        plain: true,
+        root,
+    })
 }
 
 /// Whether `dir` holds a tasks file, with no link on the way to it.
@@ -153,6 +171,40 @@ mod tests {
         fs::create_dir(proj.join(".git")).unwrap();
         board_in(&proj.join("src"));
         assert_eq!(root(&home, &proj.join("src")), (proj, false));
+    }
+
+    fn other(home: &Path, cwd: &Path) -> Option<PathBuf> {
+        place(Some(home), cwd).ok().unwrap().other
+    }
+
+    #[test]
+    fn a_board_above_names_the_folder_that_was_opened() {
+        let (_dir, home, proj) = rig();
+        let src = proj.join("src");
+        assert_eq!(other(&home, &src), None);
+        board_in(&proj);
+        assert_eq!(other(&home, &proj), None);
+        assert_eq!(other(&home, &src), Some(src));
+        // By its real path: a link to the folder of the board is that folder.
+        symlink(&proj, home.join("link")).unwrap();
+        assert_eq!(other(&home, &home.join("link")), None);
+    }
+
+    #[test]
+    fn a_repository_names_the_nearest_folder_in_it_that_kept_tasks() {
+        let (_dir, home, proj) = rig();
+        let deep = proj.join("src/deep");
+        fs::create_dir(&deep).unwrap();
+        fs::create_dir(proj.join(".git")).unwrap();
+        // Its own board, and one above it, are not that.
+        board_in(&home);
+        board_in(&proj);
+        assert_eq!(other(&home, &deep), None);
+        assert_eq!(other(&home, &proj), None);
+        board_in(&proj.join("src"));
+        assert_eq!(other(&home, &deep), Some(proj.join("src")));
+        assert_eq!(other(&home, &proj.join("src")), Some(proj.join("src")));
+        assert_eq!(other(&home, &proj), None, "not on the way");
     }
 
     #[test]

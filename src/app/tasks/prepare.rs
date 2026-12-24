@@ -83,7 +83,7 @@ impl App {
         match self.tasks.as_mut().filter(|b| matches!(b.mode, Mode::Nav)) {
             Some(board) => {
                 (board.after, board.mode) = (after, Mode::Start(id));
-                board.start_armed = Some(armed);
+                board.start_armed = Some((armed, false));
             }
             None => {
                 let line = format!(
