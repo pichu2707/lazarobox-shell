@@ -90,6 +90,7 @@ const MODE: &str = "supervise";
 const NO_TASKS: &str = "no tasks · + creates one";
 const NOBODY: &str = "no other agent needs you";
 const NO_AGENTS: &str = "no chat or agent open · a launches one";
+const NO_CHATS: &str = "no chat or agent open";
 const TOO_SMALL: &str = "too small for the tiles";
 const LOADING: &str = "reading tasks…";
 /// The task column's second line for a task nothing runs for.
@@ -842,13 +843,24 @@ impl<'a> TaskBoard<'a> {
             return self.key_line(area, &line, buf, base);
         }
         let (tasks, tiles) = (self.board.tasks().len(), self.board.tiles_focused());
+        let hints: Vec<&str> = match tiles {
+            true => KEYS_TILES.to_vec(),
+            false => (KEYS_COLUMN.into_iter())
+                .filter(|hint| self.board.offers(hint))
+                .collect(),
+        };
         // `y` and `n` here do not answer the chat in sight, whatever it asks:
         // that comes first, and the waiting count is of the others.
         let drawn = self.app.drawn_chat().map(|(chat, _)| AgentKey::Chat(chat));
         let text = if let Some(to) = to.filter(|_| target != drawn) {
             // `+ new` still has room at 80 columns.
             let lead = ["keys go to", "keys:"][usize::from(width < 100)];
-            footer_from(format!("{lead} {}", to.short()), totals, tiles, width)
+            footer_from(
+                format!("{lead} {}", to.short()),
+                totals,
+                (tiles, &hints),
+                width,
+            )
         } else if totals.waiting > others {
             let chat = self.app.drawn_chat().map(|(chat, _)| chat);
             let way = ["open it", "o"][usize::from(self.app.is_board_chat(chat))];
@@ -857,9 +869,9 @@ impl<'a> TaskBoard<'a> {
                 running: totals.running + totals.waiting - others,
                 ..totals
             };
-            footer_from(format!("{who} asks: {way}"), rest, tiles, width)
+            footer_from(format!("{who} asks: {way}"), rest, (tiles, &hints), width)
         } else {
-            footer_text(totals, tasks, tiles, width)
+            footer_text(totals, tasks, (tiles, &hints), width)
         };
         buf.set_stringn(area.x, area.y, text, width, muted);
     }
@@ -899,6 +911,7 @@ impl<'a> TaskBoard<'a> {
         let (before, rest) = tiles.split_at(view.first);
         let (shown, after) = rest.split_at(view.cells.len());
         let note = match (tiles.is_empty(), view.cells.is_empty()) {
+            (true, _) if !self.board.offers("a agent") => Some(NO_CHATS),
             (true, _) => Some(NO_AGENTS),
             (false, true) => Some(TOO_SMALL),
             _ => None,
@@ -954,13 +967,19 @@ impl TaskBoard<'_> {
 /// screen's name at the right. What does not fit goes from the right: the name,
 /// the keys but the last, `Esc Esc close` or `Esc back` (last to go among them), then the counts one by one.
 /// In the column `live` and `agents` go before the key `+ new` does.
-fn footer_text(totals: Totals, tasks: usize, tiles: bool, width: usize) -> String {
+fn footer_text(totals: Totals, tasks: usize, keys: (bool, &[&str]), width: usize) -> String {
     let s = if tasks == 1 { "" } else { "s" };
-    footer_from(format!("{tasks} task{s}"), totals, tiles, width)
+    footer_from(format!("{tasks} task{s}"), totals, keys, width)
 }
 
-/// [`footer_text`] with `first` in the place of the number of tasks.
-fn footer_from(first: String, totals: Totals, tiles: bool, width: usize) -> String {
+/// [`footer_text`] with `first` in the place of the number of tasks; `hints`
+/// are the keys the focus, on the `tiles` or not, answers to.
+fn footer_from(
+    first: String,
+    totals: Totals,
+    (tiles, hints): (bool, &[&str]),
+    width: usize,
+) -> String {
     let mut parts = vec![
         ("", first),
         (" · ", format!("{} agents", totals.agents())),
@@ -970,7 +989,6 @@ fn footer_from(first: String, totals: Totals, tiles: bool, width: usize) -> Stri
     // The count stays where its key has no room.
     let key = [": p", ""][usize::from(width < 15)];
     parts.extend((need.iter()).map(|need| (" · ", format!("{need}{key}"))));
-    let hints: &[&str] = if tiles { &KEYS_TILES } else { &KEYS_COLUMN };
     let last = if tiles { KEY_BACK } else { KEY_CLOSE };
     let close_w = text_width(" · ") + text_width(last);
     let size = |(sep, part): &(&str, String)| text_width(sep) + text_width(part);
@@ -1921,7 +1939,7 @@ mod tests {
             ended: 1,
             ..Totals::default()
         };
-        let full = footer_text(totals, 4, false, 260);
+        let full = footer_text(totals, 4, (false, &KEYS_COLUMN), 260);
         assert!(
             full.starts_with("4 tasks · 4 agents · 3 live · 1 waiting: p · Enter open"),
             "{full:?}"
@@ -1930,7 +1948,7 @@ mod tests {
         let marks = ["waiting", "tasks", "Esc", "agents", "live", "supervise"];
         let mut gone = 0;
         for width in (10..=140).rev() {
-            let text = footer_text(totals, 4, false, width);
+            let text = footer_text(totals, 4, (false, &KEYS_COLUMN), width);
             assert!(text.chars().count() <= width, "{width}: {text:?}");
             let kept = marks.iter().take_while(|m| text.contains(**m)).count();
             assert!(marks.len() - kept >= gone, "{width}: pieces came back");
@@ -1941,16 +1959,25 @@ mod tests {
             );
             gone = marks.len() - kept;
         }
-        let at80 = footer_text(totals, 4, false, 80);
+        let at80 = footer_text(totals, 4, (false, &KEYS_COLUMN), 80);
         assert!(
             at80.contains("Esc") && !at80.contains("supervise"),
             "{at80:?}"
         );
-        let at60 = footer_text(totals, 4, false, 60);
+        let at60 = footer_text(totals, 4, (false, &KEYS_COLUMN), 60);
         assert_eq!(at60, "4 tasks · 1 waiting: p · Enter open · Esc Esc close");
-        assert_eq!(footer_text(totals, 4, false, 30), "4 tasks · 1 waiting: p");
-        assert_eq!(footer_text(totals, 4, false, 15), "1 waiting: p");
-        assert_eq!(footer_text(totals, 4, false, 12), "1 waiting");
+        assert_eq!(
+            footer_text(totals, 4, (false, &KEYS_COLUMN), 30),
+            "4 tasks · 1 waiting: p"
+        );
+        assert_eq!(
+            footer_text(totals, 4, (false, &KEYS_COLUMN), 15),
+            "1 waiting: p"
+        );
+        assert_eq!(
+            footer_text(totals, 4, (false, &KEYS_COLUMN), 12),
+            "1 waiting"
+        );
     }
 
     #[test]
@@ -1965,7 +1992,7 @@ mod tests {
         let keys = "Enter open · a agent · o chat · + new · Esc Esc close";
         for (waiting, counts) in [(0, "12 tasks · 3 agents"), (1, "12 tasks · 1 waiting: p")] {
             assert_eq!(
-                footer_text(totals(waiting), 12, false, 80),
+                footer_text(totals(waiting), 12, (false, &KEYS_COLUMN), 80),
                 format!("{counts} · {keys}")
             );
         }
@@ -1980,6 +2007,10 @@ mod tests {
             ended: 0,
             ..Totals::default()
         };
+        let keys = |tiles| match tiles {
+            true => (true, &KEYS_TILES[..]),
+            false => (false, &KEYS_COLUMN[..]),
+        };
         for (name, tiles, width) in [
             ("footer_column_140", false, 140),
             ("footer_tiles_140", true, 140),
@@ -1987,7 +2018,7 @@ mod tests {
             ("footer_tiles_80", true, 80),
             ("footer_column_60", false, 60),
         ] {
-            let text = footer_text(none, 9, tiles, width);
+            let text = footer_text(none, 9, keys(tiles), width);
             assert!(text_width(&text) <= width, "{width}: {text:?}");
             // One Esc only goes back from the tiles; the column needs two.
             let key = if tiles { "Esc back" } else { "Esc Esc close" };
@@ -1996,16 +2027,16 @@ mod tests {
             insta::assert_snapshot!(name, text);
         }
         // Where there is room the tiles' footer names `h`, before `Tab tasks`.
-        let all = footer_text(none, 9, true, 200);
+        let all = footer_text(none, 9, (true, &KEYS_TILES), 200);
         assert!(all.contains("0-9 go to # · z chat size"), "{all}");
-        let wide = footer_text(none, 9, true, 140);
+        let wide = footer_text(none, 9, (true, &KEYS_TILES), 140);
         assert!(
             wide.contains("Enter open · g its tab · h hand off · Tab tasks"),
             "{wide}"
         );
         for tiles in [false, true] {
             for width in 20..=140 {
-                let text = footer_text(none, 9, tiles, width);
+                let text = footer_text(none, 9, keys(tiles), width);
                 assert!(text_width(&text) <= width, "{width}: {text:?}");
                 assert!(!text.contains('…'), "{width}: {text:?}");
                 assert!(

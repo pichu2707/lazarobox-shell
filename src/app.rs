@@ -10143,6 +10143,7 @@ mod app_tests {
     mod board_chat;
     mod board_close;
     mod board_layout;
+    mod board_plain;
     mod board_scroll;
     mod board_usage;
     mod board_zero;

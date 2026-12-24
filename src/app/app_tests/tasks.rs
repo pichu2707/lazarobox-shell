@@ -31,6 +31,13 @@ pub(super) fn own(a: &App) -> u64 {
     a.board().map_or(0, |b| b.own_seq())
 }
 
+/// Why a folder takes no tasks, as the runtime says it.
+pub(super) const TOO_BROAD: &str = "~ is too broad for tasks; open the board from a project folder";
+
+pub(super) fn refused() -> TasksReply {
+    TasksReply::Refused(TOO_BROAD.to_owned())
+}
+
 pub(super) fn reply(pane: PaneId, reply: TasksReply) -> AppEvent {
     answer(1, pane, reply)
 }
@@ -110,16 +117,19 @@ fn no_folder_no_board() {
     let effects = press(&mut a, "B");
     assert_eq!(a.input(), InputMode::Terminal);
     assert!(loads(&effects).is_empty());
-    assert!(a.notice().is_some_and(|n| n.contains("git init")));
+    assert_eq!(
+        a.notice(),
+        Some("tasks: there is no folder to open the board in")
+    );
 }
 
 #[test]
-fn a_repo_gone_under_a_loaded_board_closes_it_with_a_notice() {
+fn a_folder_refused_under_a_loaded_board_closes_it_with_a_notice() {
     let mut a = open(&["a"]);
-    a.update(reply(PaneId::FIRST, TasksReply::NoRepo));
+    a.update(reply(PaneId::FIRST, refused()));
     assert_eq!(a.input(), InputMode::Terminal);
     assert!(a.board().is_none());
-    assert!(a.notice().is_some_and(|n| n.contains("git init")));
+    assert_eq!(a.notice(), Some(TOO_BROAD));
 }
 
 #[test]
@@ -484,16 +494,16 @@ fn no_config_change() {
 }
 
 #[test]
-fn a_late_no_repo_reply_leaves_another_modal_alone() {
+fn a_late_refusal_leaves_another_modal_alone() {
     let mut a = launched(80, 25);
     press(&mut a, "B");
     close_board(&mut a);
     press(&mut a, "m");
     assert_eq!(a.input(), InputMode::Menu);
-    a.update(reply(PaneId::FIRST, TasksReply::NoRepo));
+    a.update(reply(PaneId::FIRST, refused()));
     assert!(a.menu().is_some());
     assert_eq!(a.input(), InputMode::Menu);
-    assert!(a.notice().is_some_and(|n| n.contains("git init")));
+    assert_eq!(a.notice(), Some(TOO_BROAD));
 }
 
 #[test]
@@ -1845,6 +1855,44 @@ fn a_foreign_conflict_leaves_a_mark_in_flight_alone() {
     assert!(notice.contains("#1 was not marked doing"), "{notice}");
 }
 
+// The folder takes no tasks any more when the mark is saved: the board closes,
+// and the notice says the task was not marked, and why.
+#[test]
+fn a_mark_that_is_refused_is_said_with_its_reason() {
+    let mut a = launchable();
+    choose_chat(&mut a);
+    let pane = a.focused();
+    the_save(&probed(&mut a, pane, Verdict::Concrete));
+    a.update(answer(own(&a), PaneId::FIRST, refused()));
+    let line = format!("tasks: the agent opened but #1 was not marked doing \u{b7} {TOO_BROAD}");
+    assert!(
+        a.notice().is_some_and(|n| n.starts_with(&line)),
+        "{:?}",
+        a.notice()
+    );
+    assert!(a.board().is_none());
+}
+
+// The file cannot be read or written when the mark is saved: said the same way.
+#[test]
+fn a_mark_that_met_a_read_only_file_is_said_with_its_reason() {
+    let mut a = launchable();
+    choose_chat(&mut a);
+    let pane = a.focused();
+    the_save(&probed(&mut a, pane, Verdict::Concrete));
+    let why = ReadOnly::Newer;
+    a.update(answer(own(&a), PaneId::FIRST, TasksReply::ReadOnly(why)));
+    let line = format!(
+        "tasks: the agent opened but #1 was not marked doing \u{b7} {}",
+        why.line()
+    );
+    assert!(
+        a.notice().is_some_and(|n| n.starts_with(&line)),
+        "{:?}",
+        a.notice()
+    );
+}
+
 // A foreign Conflict does not touch the open board, but the board is read
 // again so what it shows is not stale; nothing is saved on the stale store.
 #[test]
@@ -2140,9 +2188,7 @@ pub(super) fn first_output(a: &mut App, pane: PaneId) -> Vec<Effect> {
 
 /// The board opened again after a launch, with `claude` and `codex` found.
 pub(super) fn reopen(a: &mut App) {
-    if a.board().is_some() {
-        close_board(a);
-    }
+    close_board_if_open(a);
     let seq = load_seq(&press(a, "B"));
     a.update(answer(
         seq,
@@ -5377,6 +5423,12 @@ fn esc() -> AppEvent {
 }
 
 /// Closes the board: the two Esc it takes, each a new press.
+pub(super) fn close_board_if_open(a: &mut App) {
+    if a.board().is_some() {
+        close_board(a);
+    }
+}
+
 pub(super) fn close_board(a: &mut App) {
     for _ in 0..2 {
         let_go();
@@ -5657,7 +5709,7 @@ fn shows_whole(screen: &str, text: &str) {
 }
 
 #[test]
-fn no_repo_says_how_to_get_one_on_the_bar() {
+fn a_refused_folder_says_why_on_the_bar() {
     // The bar of a real session: an update mark and a long folder on it.
     let mut a = launched(80, 25)
         .with_update(Some("1.63.0".to_owned()))
@@ -5667,24 +5719,26 @@ fn no_repo_says_how_to_get_one_on_the_bar() {
             "/home/someone/projects/a-long-folder".into(),
         );
     press(&mut a, "B");
-    a.update(reply(PaneId::FIRST, TasksReply::NoRepo));
+    a.update(reply(PaneId::FIRST, refused()));
     let text = a.notice().unwrap().to_owned();
-    assert!(
-        text.contains("git init") && text.contains("no git repo"),
-        "{text}"
-    );
+    assert_eq!(text, TOO_BROAD);
     let bar = |a: &App, cols| {
         let shown = super::orchestra_toggle::screen_at(a, cols, 25);
         shown.lines().last().unwrap().to_owned()
     };
     let wide = bar(&a, 80);
-    assert!(wide.contains(&text), "{wide}");
-    // At 40, with the room the shell name leaves, the action comes first.
+    assert!(
+        wide.contains("~ is too broad for tasks; open the board"),
+        "{wide}"
+    );
+    // What the bar has no room for is in the column, whole.
+    let column = super::orchestra_toggle::screen_at(&a, 80, 25);
+    shows_whole(&column, TOO_BROAD);
     let mut b = launched(40, 25);
     press(&mut b, "B");
-    b.update(reply(PaneId::FIRST, TasksReply::NoRepo));
+    b.update(reply(PaneId::FIRST, refused()));
     let narrow = bar(&b, 40);
-    assert!(narrow.contains("no git repo"), "{narrow}");
+    assert!(narrow.contains("~ is too broad"), "{narrow}");
 }
 
 /// The board after a merge check found `branch` with commits the base lacks

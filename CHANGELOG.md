@@ -15,6 +15,10 @@ baseline.
 - **A new chat no longer talks about GitHub or git.** The `Type /github to let this chat read ...` hint is gone, and no chat reads the folder's `origin` until you type `/github`. The command is listed in the chat keys of the README and on the **GitHub** row of the menu.
 - **A folder with no git opens quietly.** The lines `memory: no git repository here; ...` and `memory needs a git project` no longer appear in the chat. `/memory` still says that nothing is remembered there, as do the memory keys when engram memory is on, and a note or an approved summary that cannot be saved still says so. An engram error status is now reported as such instead of reading as a folder with no git.
 
+### Removed
+
+- **The task board no longer offers `git init`.** `+` in a folder with no git repo does not ask about making one. In a repo with no commit, a launch still offers the empty first commit its worktree needs.
+
 ### Fixed
 
 - **A refused orchestration call names the argument (#441).** A missing, unknown or wrongly typed argument of `spawn_agent`, `handoff`, `wait`, `collect`, `cancel`, `raise` or `finish` used to get `missing argument`, `unexpected argument` or `argument must be a string`. The refusal now names the argument and what is accepted (for example `wrong argument: `ids` must be a list of worker ids, whole numbers from 1`), so the coordinator model can correct the call. A value over its size or count limit still says only `argument too long`. What is accepted does not change.

@@ -1,5 +1,7 @@
 # Proposal: start a project from zero on the task board
 
+> Superseded in part: the board no longer runs or offers `git init`. Only the empty first commit of a repo with none stays (see `openspec/specs/task-board/spec.md`, The first commit of a repository).
+
 ## Why
 
 The owner creates a folder, starts lazarobox in it and opens the board to create the first tasks and agents. Today the board closes with `git init first: tasks need a local repo`, and in a repo with no commit a launch stops at `the repo has no commits yet; make a first commit`: both send the owner out of the board to a shell.

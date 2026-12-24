@@ -787,7 +787,7 @@ fn a_repo_that_is_gone_closes_the_board_under_an_open_menu() {
     let (mut a, chat) = beside(140, 30);
     prefixed(&mut a, "m");
     let seq = own(&a);
-    a.update(answer(seq, PaneId::FIRST, TasksReply::NoRepo));
+    a.update(answer(seq, PaneId::FIRST, super::tasks::refused()));
     assert!(a.board().is_none());
     assert_eq!((a.input(), a.focused()), (InputMode::Menu, chat));
 }
