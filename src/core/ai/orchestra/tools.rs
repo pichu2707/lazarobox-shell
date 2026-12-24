@@ -204,11 +204,15 @@ bad_args! {
     Kind => "wrong argument: `kind` must be general, code, chat, review, summarize or simple",
     PromptMissing => "missing argument: `prompt` is required unless kind is simple, which takes goal, inputs and the rest",
     PromptEmpty => "missing argument: `prompt` must not be empty",
+    PromptType => "wrong argument: `prompt` must be a string",
+    BriefText => "wrong argument: `goal`, `done_when` and `out_of_scope` must be strings",
+    Answers => "wrong argument: `answers` must be a worker id, a whole number from 1",
+    ExtraName => "unexpected argument: an extra field name takes up to 32 letters, digits, `_` or `-`",
     BriefOnOtherKind => "unexpected argument: only kind simple takes a brief; other kinds take just `kind` and `prompt`",
     BriefList => "wrong argument: `inputs` and `outputs` must each be a list of file paths",
     IdsMissing => "missing argument: `ids` needs at least one worker id",
     Ids => "wrong argument: `ids` must be a list of worker ids, whole numbers from 1",
-    Timeout => "wrong argument: `timeout` must be a whole number of seconds",
+    Timeout => "wrong argument: `timeout` must be a whole number of seconds, 0 or more",
     WaitExtra => "unexpected argument: wait takes only `ids` and `timeout`",
     IdMissing => "missing argument: `id`, a worker id, is required",
     Id => "wrong argument: `id` must be a worker id, a whole number from 1",
@@ -222,13 +226,19 @@ bad_args! {
     Scope => "wrong argument: `scope` must be read_only or implement",
     SizeMissing => "missing argument: step classify needs `size`: small or large",
     Size => "wrong argument: `size` must be small or large",
+    NoteType => "wrong argument: `verdict`, `reason`, `done`, `left` and `decisions` must be strings",
+    DocList => "wrong argument: `specs` and `tasks` must each be a list of strings",
+    DocMixed => "unexpected argument: `specs`/`tasks` build the document, `spec`/`text`/`correction` fix it; send one set",
+    FixType => "wrong argument: `spec`, `text` and `correction` must be strings",
     SpecsMissing => "missing argument: a track document needs `specs`",
     DocExtra => "unexpected argument: beside the record fields a track document takes only `specs` and `tasks`",
-    FixMissing => "missing argument: a correction needs `spec`, `text` and `correction`",
+    FixMissing => "missing argument: a correction needs `spec`, `text` and `correction`; to build the document send `specs`",
     FixExtra => "unexpected argument: a correction takes only `step`, `spec`, `text` and `correction`",
     RaiseMissing => "missing argument: raise needs `tier` and `reason`",
+    RaiseType => "wrong argument: `tier` and `reason` must be strings",
     RaiseExtra => "unexpected argument: raise takes only `tier` and `reason`",
     SummaryMissing => "missing argument: finish needs `summary`",
+    SummaryType => "wrong argument: `summary` must be a string",
     FinishExtra => "unexpected argument: finish takes only `summary`",
 }
 
@@ -237,7 +247,6 @@ bad_args! {
 pub enum OrchError {
     UnknownTool,
     NotAnObject,
-    WrongType,
     ExtraArgument,
     TooLong,
     /// A refusal that names the argument.
@@ -256,7 +265,6 @@ impl From<OrchError> for ToolError {
         match error {
             OrchError::UnknownTool => ToolError::UnknownTool,
             OrchError::NotAnObject => ToolError::NotAnObject,
-            OrchError::WrongType => ToolError::WrongType,
             OrchError::ExtraArgument => ToolError::ExtraArgument,
             OrchError::TooLong => ToolError::TooLong,
             OrchError::Arg(bad) => ToolError::Orchestra(bad),
@@ -302,7 +310,7 @@ pub fn parse(name: &str, args: &Value) -> Result<OrchCall, OrchError> {
         "collect" => only_id(object).map(|id| OrchCall::Collect { id }),
         "handoff" => handoff(object),
         "raise" => {
-            let need = |key| text(object, key, BadArg::RaiseMissing);
+            let need = |key| text(object, key, BadArg::RaiseMissing, BadArg::RaiseType);
             let (tier, reason) = (need("tier")?, need("reason")?);
             no_extra(object, 2, BadArg::RaiseExtra)?;
             Ok(OrchCall::Raise {
@@ -311,7 +319,8 @@ pub fn parse(name: &str, args: &Value) -> Result<OrchCall, OrchError> {
             })
         }
         "finish" => {
-            let summary = text(object, "summary", BadArg::SummaryMissing)?.to_owned();
+            let (missing, wrong) = (BadArg::SummaryMissing, BadArg::SummaryType);
+            let summary = text(object, "summary", missing, wrong)?.to_owned();
             no_extra(object, 1, BadArg::FinishExtra)?;
             Ok(OrchCall::Finish { summary })
         }
@@ -348,7 +357,7 @@ fn spawn_simple(object: &Map<String, Value>) -> Result<OrchCall, OrchError> {
         Some(value) => value
             .as_str()
             .map(str::to_owned)
-            .ok_or(OrchError::WrongType),
+            .ok_or(OrchError::Arg(BadArg::BriefText)),
     };
     let files = |key: &str| -> Result<Option<Vec<String>>, OrchError> {
         let Some(value) = object.get(key) else {
@@ -363,7 +372,7 @@ fn spawn_simple(object: &Map<String, Value>) -> Result<OrchCall, OrchError> {
         None => None,
         Some(value) => {
             let n = value.as_u64().and_then(|n| u32::try_from(n).ok());
-            Some(n.ok_or(OrchError::WrongType)?)
+            Some(n.ok_or(BadArg::Answers)?)
         }
     };
     let mut extra = Vec::new();
@@ -375,7 +384,7 @@ fn spawn_simple(object: &Map<String, Value>) -> Result<OrchCall, OrchError> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
         if name.is_empty() || name.len() > MAX_EXTRA_NAME || !plain {
-            return Err(OrchError::ExtraArgument);
+            return Err(BadArg::ExtraName.into());
         }
         let text = value
             .as_str()
@@ -384,6 +393,9 @@ fn spawn_simple(object: &Map<String, Value>) -> Result<OrchCall, OrchError> {
             return Err(OrchError::TooLong);
         }
         extra.push((name.clone(), text));
+    }
+    if object.get("prompt").is_some_and(|p| !p.is_string()) {
+        return Err(BadArg::PromptType.into());
     }
     let brief = Brief {
         goal: field("goal")?,
@@ -407,11 +419,12 @@ fn spawn_simple(object: &Map<String, Value>) -> Result<OrchCall, OrchError> {
 }
 
 fn spawn(object: &Map<String, Value>) -> Result<OrchCall, OrchError> {
-    let kind = text(object, "kind", BadArg::KindMissing)?;
+    let kind = text(object, "kind", BadArg::KindMissing, BadArg::Kind)?;
     if kind == Task::Simple.id() {
         return spawn_simple(object);
     }
-    let prompt = text(object, "prompt", BadArg::PromptMissing)?;
+    let (missing, wrong) = (BadArg::PromptMissing, BadArg::PromptType);
+    let prompt = text(object, "prompt", missing, wrong)?;
     no_extra(object, 2, BadArg::BriefOnOtherKind)?;
     let task = spawnable()
         .into_iter()
@@ -500,7 +513,7 @@ fn judgement(object: &Map<String, Value>) -> Result<Judgement, OrchError> {
         Some(value) => value
             .as_str()
             .map(str::to_owned)
-            .ok_or(OrchError::WrongType),
+            .ok_or(OrchError::Arg(BadArg::NoteType)),
     };
     Ok(Judgement {
         verdict: Verdict::parse(&optional("verdict")?),
@@ -519,13 +532,18 @@ fn document(object: &Map<String, Value>) -> Result<OrchCall, OrchError> {
         let Some(value) = object.get(key) else {
             return Ok(Vec::new());
         };
-        let items = value.as_array().ok_or(OrchError::WrongType)?;
-        let text = |v: &Value| v.as_str().map(str::to_owned).ok_or(OrchError::WrongType);
+        let items = value.as_array().ok_or(BadArg::DocList)?;
+        let text = |v: &Value| v.as_str().map(str::to_owned).ok_or(BadArg::DocList.into());
         items.iter().map(text).collect()
     };
     let fix = ["spec", "text", "correction"];
     if fix.iter().any(|key| object.contains_key(*key)) {
-        let [spec, text, correction] = fix.map(|key| text(object, key, BadArg::FixMissing));
+        // Never accepted together: a correction takes no other key.
+        if object.contains_key("specs") || object.contains_key("tasks") {
+            return Err(BadArg::DocMixed.into());
+        }
+        let need = |key| text(object, key, BadArg::FixMissing, BadArg::FixType);
+        let [spec, text, correction] = fix.map(need);
         let (spec, text, correction) = (spec?.to_owned(), text?.to_owned(), correction?.to_owned());
         no_extra(object, 4, BadArg::FixExtra)?;
         return Ok(OrchCall::Correct {
@@ -588,12 +606,9 @@ fn text<'a>(
     object: &'a Map<String, Value>,
     key: &str,
     missing: BadArg,
+    wrong: BadArg,
 ) -> Result<&'a str, OrchError> {
-    object
-        .get(key)
-        .ok_or(missing)?
-        .as_str()
-        .ok_or(OrchError::WrongType)
+    object.get(key).ok_or(missing)?.as_str().ok_or(wrong.into())
 }
 
 fn no_extra(object: &Map<String, Value>, known: usize, bad: BadArg) -> Result<(), OrchError> {

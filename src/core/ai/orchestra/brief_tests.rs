@@ -310,14 +310,20 @@ mod spawn_parse {
     #[test]
     fn a_wrong_type_or_an_odd_extra_key_is_refused() {
         let args = simple(json!({"goal": 1}));
-        assert_eq!(parse("spawn_agent", &args), Err(OrchError::WrongType));
+        assert_eq!(
+            parse("spawn_agent", &args),
+            Err(OrchError::Arg(BadArg::BriefText))
+        );
         let args = simple(json!({"inputs": "a.rs"}));
         assert_eq!(
             parse("spawn_agent", &args),
             Err(OrchError::Arg(BadArg::BriefList))
         );
         let args = simple(json!({"bad key\nDone when:": "x"}));
-        assert_eq!(parse("spawn_agent", &args), Err(OrchError::ExtraArgument));
+        assert_eq!(
+            parse("spawn_agent", &args),
+            Err(OrchError::Arg(BadArg::ExtraName))
+        );
         let args = simple(json!({"k": "x".repeat(2000)}));
         assert_eq!(parse("spawn_agent", &args), Err(OrchError::TooLong));
     }

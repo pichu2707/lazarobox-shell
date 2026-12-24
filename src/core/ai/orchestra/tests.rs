@@ -54,7 +54,10 @@ fn spawn_refuses_what_a_worker_cannot_be() {
             json!({ "kind": "review" }),
             OrchError::Arg(BadArg::PromptMissing),
         ),
-        (json!({ "kind": 3, "prompt": "p" }), OrchError::WrongType),
+        (
+            json!({ "kind": 3, "prompt": "p" }),
+            OrchError::Arg(BadArg::Kind),
+        ),
         (
             json!({ "kind": "review", "prompt": "p", "x": 1 }),
             OrchError::Arg(BadArg::BriefOnOtherKind),
@@ -1403,7 +1406,7 @@ fn raise_validates_its_arguments() {
     );
     assert_eq!(
         parse("raise", &json!({"tier": 3, "reason": "r"})),
-        Err(OrchError::WrongType)
+        Err(OrchError::Arg(BadArg::RaiseType))
     );
     assert_eq!(
         parse("raise", &json!({"tier": "high", "reason": "r", "x": 1})),

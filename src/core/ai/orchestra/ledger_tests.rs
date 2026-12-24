@@ -201,8 +201,14 @@ fn the_handoff_call_is_checked_and_a_bad_verdict_becomes_unknown() {
     for (args, error) in [
         (json!({}), OrchError::Arg(BadArg::NoTarget)),
         (json!({ "id": 0 }), OrchError::Arg(BadArg::Id)),
-        (json!({ "id": 1, "verdict": 3 }), OrchError::WrongType),
-        (json!({ "id": 1, "done": 3 }), OrchError::WrongType),
+        (
+            json!({ "id": 1, "verdict": 3 }),
+            OrchError::Arg(BadArg::NoteType),
+        ),
+        (
+            json!({ "id": 1, "done": 3 }),
+            OrchError::Arg(BadArg::NoteType),
+        ),
         (
             json!({ "id": 1, "x": 1 }),
             OrchError::Arg(BadArg::WorkerExtra),

@@ -283,10 +283,16 @@ fn the_handoff_tool_carries_the_document_and_its_corrections() {
         ),
         (
             json!({"step": "track", "specs": ["a"], "spec": "S1", "text": "b", "correction": "c"}),
-            OrchError::Arg(BadArg::FixExtra),
+            OrchError::Arg(BadArg::DocMixed),
         ),
-        (json!({"step": "track", "specs": "a"}), OrchError::WrongType),
-        (json!({"step": "track", "specs": [1]}), OrchError::WrongType),
+        (
+            json!({"step": "track", "specs": "a"}),
+            OrchError::Arg(BadArg::DocList),
+        ),
+        (
+            json!({"step": "track", "specs": [1]}),
+            OrchError::Arg(BadArg::DocList),
+        ),
         (
             json!({"step": "track", "spec": "S1", "text": "b", "correction": "c", "reason": "r"}),
             OrchError::Arg(BadArg::FixExtra),

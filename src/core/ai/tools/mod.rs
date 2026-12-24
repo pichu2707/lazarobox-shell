@@ -3328,7 +3328,7 @@ mod tests {
         let typed = json!({"kind": "simple", "goal": 1});
         assert_eq!(
             orch("spawn_agent", typed, Toolset::Orchestrator),
-            Err(ToolError::WrongType)
+            Err(ToolError::Orchestra(BadArg::BriefText))
         );
     }
 
@@ -3491,7 +3491,11 @@ mod tests {
                 json!({"kind": "code"}),
                 arg(BadArg::PromptMissing),
             ),
-            ("spawn_agent", json!({"kind": 1, "prompt": "p"}), WrongType),
+            (
+                "spawn_agent",
+                json!({"kind": 1, "prompt": "p"}),
+                arg(BadArg::Kind),
+            ),
             (
                 "spawn_agent",
                 json!({"kind": "code", "prompt": "p", "x": 1}),

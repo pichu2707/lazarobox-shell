@@ -175,3 +175,138 @@ fn accepted_calls_stay_accepted() {
         assert_eq!(told(name, &args), None, "{name} {args}");
     }
 }
+
+#[test]
+fn a_list_or_number_of_the_wrong_type_is_named() {
+    for answers in [json!("2"), json!(-1), json!(1.5), Value::Null] {
+        let args = json!({"kind": "simple", "goal": "g", "answers": answers});
+        says("spawn_agent", args, WRONG, &["`answers`", "from 1"]);
+    }
+    for args in [
+        json!({"step": "track", "specs": "a; b"}),
+        json!({"step": "track", "specs": [1]}),
+        json!({"step": "track", "specs": ["a"], "tasks": "S1: t"}),
+        json!({"step": "track", "specs": null}),
+    ] {
+        says("handoff", args, WRONG, &["`specs`", "`tasks`", "list"]);
+    }
+    for secs in [json!(-1), json!(1.5), Value::Null] {
+        let args = json!({"ids": [1], "timeout": secs});
+        says("wait", args, WRONG, &["`timeout`", "0 or more"]);
+    }
+}
+
+#[test]
+fn a_text_that_is_not_a_string_is_named() {
+    for bad in [json!(3), Value::Null] {
+        let kind = json!({"kind": bad, "prompt": "p"});
+        says("spawn_agent", kind, WRONG, &["`kind`", "simple"]);
+        for kind in ["code", "simple"] {
+            let args = json!({"kind": kind, "prompt": bad});
+            says("spawn_agent", args, WRONG, &["`prompt`", "string"]);
+        }
+        for key in ["goal", "done_when", "out_of_scope"] {
+            let mut args = json!({"kind": "simple"});
+            args[key] = bad.clone();
+            let name = format!("`{key}`");
+            says("spawn_agent", args, WRONG, &[&name, "strings"]);
+        }
+        for key in ["verdict", "reason", "done", "left", "decisions"] {
+            let mut args = json!({"id": 1});
+            args[key] = bad.clone();
+            let name = format!("`{key}`");
+            says("handoff", args, WRONG, &[&name, "strings"]);
+        }
+        for key in ["spec", "text", "correction"] {
+            let mut args = json!({"step": "track", "spec": "S1", "text": "t", "correction": "c"});
+            args[key] = bad.clone();
+            let name = format!("`{key}`");
+            says("handoff", args, WRONG, &[&name, "strings"]);
+        }
+        let tier = json!({"tier": bad, "reason": "r"});
+        says("raise", tier, WRONG, &["`tier`", "strings"]);
+        let reason = json!({"tier": "high", "reason": bad});
+        says("raise", reason, WRONG, &["`reason`", "strings"]);
+        let summary = json!({"summary": bad});
+        says("finish", summary, WRONG, &["`summary`", "string"]);
+    }
+}
+
+#[test]
+fn a_bad_extra_field_name_is_named() {
+    let args = json!({"kind": "simple", "bad key!": "x"});
+    says("spawn_agent", args.clone(), EXTRA, &["32", "letters"]);
+    assert!(!told("spawn_agent", &args).unwrap().contains("bad key"));
+}
+
+#[test]
+fn document_keys_of_both_intents_are_told_apart() {
+    let words = ["`specs`", "`correction`", "one set"];
+    for args in [
+        json!({"step": "track", "specs": ["a"], "text": ""}),
+        json!({"step": "track", "tasks": ["S1: t"], "spec": "S1"}),
+        json!({"step": "track", "specs": ["a"], "spec": "S1", "text": "t", "correction": "c"}),
+    ] {
+        says("handoff", args, EXTRA, &words);
+    }
+    let half = json!({"step": "track", "text": ""});
+    says("handoff", half, MISSING, &["`correction`", "`specs`"]);
+}
+
+#[test]
+fn two_mistakes_at_once_are_named_one_at_a_time() {
+    let spawn = json!({"kind": 3, "answers": "2"});
+    says("spawn_agent", spawn, WRONG, &["`kind`"]);
+    let wait = json!({"ids": [0], "timeout": -1});
+    let first = told("wait", &wait).unwrap();
+    assert!(
+        first.contains("`timeout`") || first.contains("`ids`"),
+        "{first}"
+    );
+    says(
+        "handoff",
+        json!({"id": "1", "step": "x"}),
+        EXTRA,
+        &["not both"],
+    );
+}
+
+// A call written by following the text of the refusal is accepted.
+#[test]
+fn following_the_text_gets_the_call_accepted() {
+    for (name, refused, fixed) in [
+        (
+            "spawn_agent",
+            json!({"kind": "code", "goal": "g"}),
+            json!({"kind": "code", "prompt": "g"}),
+        ),
+        (
+            "spawn_agent",
+            json!({"kind": "code", "goal": "g"}),
+            json!({"kind": "simple", "goal": "g"}),
+        ),
+        (
+            "handoff",
+            json!({"id": 1, "step": "implement"}),
+            json!({"id": 1}),
+        ),
+        (
+            "handoff",
+            json!({"id": 1, "step": "implement"}),
+            json!({"step": "implement"}),
+        ),
+        (
+            "wait",
+            json!({"ids": [0], "timeout": 120}),
+            json!({"ids": [1], "timeout": 120}),
+        ),
+        (
+            "handoff",
+            json!({"step": "track", "specs": ["a"], "text": ""}),
+            json!({"step": "track", "specs": ["a"]}),
+        ),
+    ] {
+        assert!(told(name, &refused).is_some(), "{name} {refused}");
+        assert_eq!(told(name, &fixed), None, "{name} {fixed}");
+    }
+}
