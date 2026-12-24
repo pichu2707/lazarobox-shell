@@ -586,7 +586,6 @@ impl App {
             .or_else(|| self.trust_prompt(id))
             .or_else(|| self.delegate_line(id))
             .or_else(|| self.board_chat_line(id))
-            .or_else(|| self.github_hint(id))
             .or_else(|| self.toggle_hint(id))
     }
 
@@ -806,7 +805,6 @@ impl App {
         } else {
             self.offered_families(id)
         };
-        self.tell_github_hint(id);
         let now = self.now();
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
             return Vec::new();

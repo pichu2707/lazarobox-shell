@@ -17,7 +17,7 @@ expression: text(&buf)
          │                                                            │         
          │                                                            │         
          │                                                            │         
-         │ Reads issues and PRs in chat only; locks auto-run          │         
+         │ Issues and PRs in chat, or /github; locks auto-run         │         
          │                                                            │         
          │ j/k move · h/l change · s save · Esc cancel                │         
          └────────────────────────────────────────────────────────────┘

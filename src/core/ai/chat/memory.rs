@@ -69,12 +69,21 @@ impl MemoryLine {
 }
 
 /// The system line for a project that cannot be used. A directory that is not
-/// a git project has its own wording; the rest say why memory is unavailable.
-pub fn project_error_line(error: &ProjectError) -> String {
+/// a git project has none: it is not a failure, and the memory keys say it
+/// when asked.
+pub fn project_error_line(error: &ProjectError) -> Option<String> {
     match error {
-        ProjectError::NotGit => Reason::NotGit.line(),
-        ProjectError::Invalid => format!("memory unavailable: {UNEXPECTED_REPLY}"),
+        ProjectError::NotGit => None,
+        ProjectError::Invalid => Some(format!("memory unavailable: {UNEXPECTED_REPLY}")),
+        ProjectError::Status(status) => {
+            Some(format!("memory unavailable: {}", error_status(*status)))
+        }
     }
+}
+
+/// The reason of an error status, the same words a failed call gets.
+fn error_status(status: u16) -> String {
+    format!("engram error (HTTP {status})")
 }
 
 /// What the statusline says about memory over a focused chat.
@@ -542,6 +551,7 @@ impl ChatState {
             Ok(project) => Readiness::Ready(project),
             Err(ProjectError::NotGit) => Readiness::Unavailable(Reason::NotGit.text()),
             Err(ProjectError::Invalid) => Readiness::Unavailable(UNEXPECTED_REPLY.to_owned()),
+            Err(ProjectError::Status(status)) => Readiness::Unavailable(error_status(status)),
         };
         want
     }

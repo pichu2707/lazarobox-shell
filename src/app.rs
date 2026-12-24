@@ -245,11 +245,10 @@ pub enum AppEvent {
     /// pane tells its conversation the placeholders are gone.
     GuardReset(PaneId),
     /// The answer to `Effect::ProbeOrigin`: what the `origin` of `folder`
-    /// says about GitHub. `dialog` is whether `/github` asked.
+    /// says about GitHub, for `/github`.
     OriginProbed {
         pane: PaneId,
         folder: PathBuf,
-        dialog: bool,
         repo: GhRepo,
     },
     /// The answer to `Effect::CheckRepo`: whether `cwd`, the folder the chat
@@ -722,7 +721,6 @@ pub enum Effect {
     ProbeOrigin {
         pane: PaneId,
         folder: PathBuf,
-        dialog: bool,
     },
     /// Look, off the UI thread, whether `cwd`, the folder of chat `pane`,
     /// is part of a repository now. Read only; answered with one
@@ -1308,15 +1306,8 @@ pub struct App {
     /// The chats whose open steps (memory, prompt, list) wait for the folder
     /// to be settled: the probe, or the picker.
     opening: HashSet<PaneId>,
-    /// The GitHub repository (`owner/name`) of each chat's folder, as the last
-    /// probe found it; dropped when the folder changes.
-    github_repos: HashMap<PaneId, String>,
-    /// The folder each chat's `origin` was last asked for, to ask once.
-    github_probed: HashMap<PaneId, PathBuf>,
     /// The folder of the `/github` probe in flight, one per pane.
     github_probing: HashMap<PaneId, PathBuf>,
-    /// The (chat, repository) pairs the `/github` hint was shown for already.
-    github_hinted: HashSet<(PaneId, String)>,
     /// Chats opened in a folder outside HOME, until their picker closes: Esc
     /// keeps that folder and says the file tools cannot read it.
     outside_open: HashSet<PaneId>,
@@ -1561,10 +1552,7 @@ impl App {
             home: None,
             resume_folders: HashMap::new(),
             opening: HashSet::new(),
-            github_repos: HashMap::new(),
-            github_probed: HashMap::new(),
             github_probing: HashMap::new(),
-            github_hinted: HashSet::new(),
             outside_open: HashSet::new(),
             cd_requests: HashMap::new(),
             follow_folders: HashMap::new(),
@@ -2584,12 +2572,9 @@ impl App {
                 purpose,
                 result,
             } => self.on_folder_probed(pane, purpose, result),
-            AppEvent::OriginProbed {
-                pane,
-                folder,
-                dialog,
-                repo,
-            } => self.on_origin_probed(pane, &folder, dialog, repo),
+            AppEvent::OriginProbed { pane, folder, repo } => {
+                self.on_origin_probed(pane, &folder, repo)
+            }
             AppEvent::GuardReset(id) => self.on_guard_reset(id),
             AppEvent::Orchestra(id, event) => self.on_orchestra(id, event),
             AppEvent::FoldersProbed {
@@ -10031,8 +10016,6 @@ mod app_tests {
     mod github_command;
     /// The chat grant of the GitHub tools and where it ends.
     mod github_grant;
-    /// The hint that suggests `/github`.
-    mod github_hint;
     /// The keys that open the `/exec` and `/write` dialogs.
     mod grant_keys;
     mod issue_draft;

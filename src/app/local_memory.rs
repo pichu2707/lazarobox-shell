@@ -11,7 +11,7 @@ use crate::core::ai::chat::{
 use crate::core::ai::memory::local::{
     conflict::{self, Verdict},
     note::{NewNote, Origin},
-    port::{Failure, LocalCmd, LocalReply, ModelCall, NO_GIT_LINE, Replace, Root},
+    port::{Failure, LocalCmd, LocalReply, ModelCall, Replace, Root},
     screen::{masked, screen, screen_loaded, screen_trusted},
 };
 use crate::core::ai::tools::memory_note::{
@@ -279,7 +279,7 @@ impl App {
 
     /// A conversation view opened (or changed folder): asks for the notes of
     /// its project, once. Reads only, and never when `[ai.memory] local` is
-    /// off. A view without a directory has no project, and says so.
+    /// off. A view without a directory has no project: `/memory` says so.
     pub(super) fn begin_local_memory(&mut self, id: PaneId) -> Vec<Effect> {
         if !self.ai.memory.local {
             return Vec::new();
@@ -288,7 +288,6 @@ impl App {
             return Vec::new();
         };
         let Some(cwd) = chat.origin_cwd().map(|p| p.to_string_lossy().into_owned()) else {
-            chat.push_system(NO_GIT_LINE);
             chat.set_local_loaded(true);
             self.dirty = true;
             return Vec::new();
@@ -643,8 +642,12 @@ impl App {
                     self.dirty = true;
                 }
                 // A summary that waited for the root goes now; without a
-                // repository the line of the load is all there is to say.
+                // project it is dropped, and said if the user approved it.
                 let held = chat.take_local_summary();
+                if root.is_none() && held.as_ref().is_some_and(|(_, approved)| *approved) {
+                    chat.push_system(super::project_memory::SUMMARY_NOT_KEPT);
+                    self.dirty = true;
+                }
                 pending = held.filter(|_| root.is_some());
             }
             // The user's own note says so in its lines; it is not a summary.

@@ -975,7 +975,7 @@ fn is_github_row(kind: Option<&ItemKind>) -> bool {
 
 /// The line of the GitHub row: it only reads, so the caution above would be
 /// untrue; what enabling does is the block it starts in a chat. ASCII.
-const GITHUB_HINT: &str = "Reads issues and PRs in chat only; locks auto-run";
+const GITHUB_HINT: &str = "Issues and PRs in chat, or /github; locks auto-run";
 /// The line of the Git row: what reaches the workers too (#973). ASCII.
 const GIT_HINT: &str = "Reads status, diff, log; workers get it too";
 /// The caution of the Git write row: it changes the repository in a chat; a

@@ -15,10 +15,10 @@ no tasks · + creates one
                           │idle · 0s ago                                       │
                           └────────────────────────────────────────────────────┘
                           ┌ #900 new chat  · idle ─────────────────────────────┐
-                          │  remembered for this folder (after git init, your  │
-                          │  next message picks it up)                         │
                           │• working on pane 4                                 │
                           │• tests are green                                   │
+                          │                                                    │
+                          │                                                    │
                           │⚙ no calls yet                                      │
                           │no data                                             │
                           │idle · 0s ago                                       │

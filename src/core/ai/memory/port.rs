@@ -170,13 +170,9 @@ impl Reason {
         }
     }
 
-    /// The system line shown once in the transcript. A non-git project has
-    /// its own wording, without the `memory unavailable:` prefix.
+    /// The system line shown once in the transcript.
     pub fn line(&self) -> String {
-        match self {
-            Reason::NotGit => self.text(),
-            other => format!("memory unavailable: {}", other.text()),
-        }
+        format!("memory unavailable: {}", self.text())
     }
 }
 
@@ -436,9 +432,8 @@ mod tests {
     }
 
     #[test]
-    fn a_non_git_project_has_its_own_line_without_the_prefix() {
+    fn a_non_git_project_has_its_own_reason() {
         assert_eq!(Reason::NotGit.text(), "memory needs a git project");
-        assert_eq!(Reason::NotGit.line(), "memory needs a git project");
     }
 
     #[test]

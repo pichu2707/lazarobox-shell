@@ -1859,3 +1859,28 @@ mod with_processes {
         assert!(alive, "quitting the worker must not end the server");
     }
 }
+
+// An error status says nothing about the folder: it is a failure, and the
+// next look asks again.
+#[tokio::test(start_paused = true)]
+async fn an_error_status_is_not_a_folder_without_git_and_is_not_cached() {
+    let mut rig = up();
+    rig.fake.on(
+        "GET /project/current",
+        Act::Reply(401, br#"{"error":"secret detail"}"#.to_vec()),
+    );
+    for n in 1..=2 {
+        rig.link.send(resolve(n, "/a"));
+        match rig.answer().await {
+            MemReply::Project { result, .. } => {
+                assert!(
+                    !matches!(result, Ok(_) | Err(ProjectError::NotGit)),
+                    "{result:?}"
+                );
+                assert!(!format!("{result:?}").contains("secret"));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(rig.fake.count("GET /project/current"), 2);
+}

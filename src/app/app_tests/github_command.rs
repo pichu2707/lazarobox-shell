@@ -44,11 +44,10 @@ fn folder(a: &App) -> PathBuf {
     chat(a, id2()).origin_cwd().expect("a folder").to_path_buf()
 }
 
-fn probe_effect(a: &App, dialog: bool) -> Effect {
+fn probe_effect(a: &App) -> Effect {
     Effect::ProbeOrigin {
         pane: id2(),
         folder: folder(a),
-        dialog,
     }
 }
 
@@ -57,7 +56,6 @@ fn answer(a: &mut App, repo: GhRepo) -> Vec<Effect> {
     a.update(AppEvent::OriginProbed {
         pane: id2(),
         folder,
-        dialog: true,
         repo,
     })
 }
@@ -70,7 +68,7 @@ fn submit(a: &mut App, text: &str) -> Vec<Effect> {
 
 /// The dialog is open for `o/r`.
 fn dialog(a: &mut App) {
-    assert_eq!(submit(a, "/github"), vec![probe_effect(a, true)]);
+    assert_eq!(submit(a, "/github"), vec![probe_effect(a)]);
     assert_eq!(answer(a, slug("https://github.com/o/r.git")), vec![]);
     assert!(matches!(
         pending(a).map(|(ask, _)| ask),
@@ -96,7 +94,7 @@ fn the_command_probes_the_origin_and_is_not_a_message() {
     let mut a = tools_app();
     let before = messages(&a);
     let effects = submit(&mut a, "/github");
-    assert_eq!(effects, vec![probe_effect(&a, true)]);
+    assert_eq!(effects, vec![probe_effect(&a)]);
     assert_eq!(composer(&a), "");
     assert_eq!(messages(&a), before);
     assert_eq!(pending(&a), None, "the dialog waits for the answer");
@@ -246,7 +244,6 @@ fn an_answer_for_another_folder_is_dropped() {
     let effects = a.update(AppEvent::OriginProbed {
         pane: id2(),
         folder: PathBuf::from("/elsewhere"),
-        dialog: true,
         repo: slug("https://github.com/o/r.git"),
     });
     assert_eq!(effects, vec![]);
@@ -266,7 +263,7 @@ fn the_command_works_during_a_stream_and_applies_next_message() {
     let mut a = tools_app();
     let effects = submit(&mut a, "first");
     let (turn, running) = sent(&effects).unwrap();
-    assert_eq!(submit(&mut a, "/github"), vec![probe_effect(&a, true)]);
+    assert_eq!(submit(&mut a, "/github"), vec![probe_effect(&a)]);
     answer(&mut a, slug("https://github.com/o/r.git"));
     wait_for_arming();
     a.update(key('y'));
@@ -613,7 +610,7 @@ pub(super) fn list_app() -> App {
 fn a_probe_answer_with_the_list_open_is_cancelled_and_a_resume_opens_nothing() {
     use super::chat_history::resumed;
     let mut a = list_app();
-    assert_eq!(a.github_submit(id2()), vec![probe_effect(&a, true)]);
+    assert_eq!(a.github_submit(id2()), vec![probe_effect(&a)]);
     assert_eq!(
         answer(&mut a, slug("https://github.com/o/r.git")),
         vec![],
@@ -750,7 +747,7 @@ fn gaining_the_focus_arms_the_dialog_again() {
 #[test]
 fn the_command_says_it_is_checking_and_one_probe_runs_per_pane() {
     let mut a = tools_app();
-    assert_eq!(submit(&mut a, "/github"), vec![probe_effect(&a, true)]);
+    assert_eq!(submit(&mut a, "/github"), vec![probe_effect(&a)]);
     assert!(has_line(&a, "checking origin..."));
     // A second command meanwhile: a line, no second probe.
     assert_eq!(submit(&mut a, "/github"), vec![]);
@@ -761,7 +758,7 @@ fn the_command_says_it_is_checking_and_one_probe_runs_per_pane() {
     a.update(key('n'));
     wait_for_arming();
     a.update(key('n'));
-    assert_eq!(submit(&mut a, "/github"), vec![probe_effect(&a, true)]);
+    assert_eq!(submit(&mut a, "/github"), vec![probe_effect(&a)]);
 }
 
 #[test]
@@ -789,28 +786,15 @@ fn a_dropped_answer_says_why() {
 }
 
 #[test]
-fn a_dropped_answer_for_a_closed_pane_or_a_hint_says_nothing() {
+fn a_dropped_answer_for_a_closed_pane_or_another_folder_opens_nothing() {
     let mut a = tools_app();
     submit(&mut a, "/github");
     let gone = a.update(AppEvent::OriginProbed {
         pane: PaneId::for_test(99),
         folder: PathBuf::from("/x"),
-        dialog: true,
         repo: slug("https://github.com/o/r.git"),
     });
     assert_eq!(gone, vec![]);
-    let hint = a.update(AppEvent::OriginProbed {
-        pane: id2(),
-        folder: PathBuf::from("/elsewhere"),
-        dialog: false,
-        repo: slug("https://github.com/o/r.git"),
-    });
-    assert_eq!(hint, vec![]);
-    assert!(
-        lines(&a).iter().all(|l| !l.starts_with(CANCELLED_PREFIX)),
-        "{:?}",
-        lines(&a)
-    );
 }
 
 // The project rule: a dialog that vanishes says so. The menu opens over the
@@ -859,4 +843,62 @@ fn y_after_the_engine_lost_its_tools_grants_nothing_and_says_why() {
         );
         assert!(!has_line(&a, GITHUB_GRANTED_LINE), "{why}");
     }
+}
+
+// Starting a chat asks nothing about the repository: nothing is read and
+// nothing suggests `/github` until the user types it.
+#[test]
+fn opening_a_chat_and_changing_its_folder_read_no_origin() {
+    let mut a = launched(80, 25)
+        .with_ai(super::chat_live::ollama())
+        .with_tool_engines(&["ollama"]);
+    let mut effects = press(&mut a, "c");
+    effects.extend(a.apply_folder(id2(), PathBuf::from("/tmp")));
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, Effect::ProbeOrigin { .. })),
+        "{effects:?}"
+    );
+}
+
+// A chat launched from the task board takes `/github` like any other.
+#[test]
+fn the_command_probes_the_origin_in_a_chat_launched_from_the_board() {
+    use super::tasks::{
+        TREE, answer as board_answer, choose_chat, found, launchable_with, own,
+        probed as folder_ok, store, the_save,
+    };
+    use crate::core::ai::{chat::folder::Verdict, memory::local::port::TasksReply};
+
+    let mut tasks = store(&["a", "b"]);
+    tasks.tasks[0].worktree = Some(TREE.to_owned());
+    let mut a = found(launchable_with(tasks), &[])
+        .with_ai(super::chat_live::ollama())
+        .with_tool_engines(&["ollama"]);
+    choose_chat(&mut a);
+    let pane = a.focused();
+    a.update(AppEvent::EnginesDetected(super::chat_live::detection(&[
+        "llama3:8b",
+    ])));
+    let saved = the_save(&folder_ok(&mut a, pane, Verdict::Concrete));
+    let seq = own(&a);
+    a.update(board_answer(
+        seq,
+        pane,
+        TasksReply::Saved {
+            store: saved,
+            gitignore: None,
+        },
+    ));
+    super::tasks::close_board(&mut a);
+    a.show_pane(pane);
+    assert!(a.task_of(pane).is_some(), "launched for a task");
+    let effects = submit(&mut a, "/github");
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::ProbeOrigin { .. })),
+        "{effects:?}"
+    );
 }

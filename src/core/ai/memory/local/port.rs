@@ -18,9 +18,6 @@ use crate::core::{
 /// The most note files read in one load; the rest are counted and left out.
 pub const MAX_NOTES: usize = 5000;
 
-/// The line for a folder outside any git repository.
-pub const NO_GIT_LINE: &str = "memory: no git repository here; nothing is remembered for this folder (after git init, your next message picks it up)";
-
 /// Where a chat's memory is: the store root (the main checkout for a linked
 /// worktree) and the area of the chat folder.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -407,7 +404,8 @@ impl LocalReply {
     pub fn lines(&self) -> Vec<String> {
         let notes = |n: usize| format!("{n} note{}", if n == 1 { "" } else { "s" });
         match self {
-            Self::Loaded { root: None, .. } => vec![NO_GIT_LINE.to_owned()],
+            // Not a failure to announce: `/memory` says it when asked.
+            Self::Loaded { root: None, .. } => Vec::new(),
             Self::Loaded {
                 foreign,
                 unreadable,
@@ -672,13 +670,8 @@ mod tests {
     }
 
     #[test]
-    fn no_git_repository_says_so() {
-        assert_eq!(
-            loaded(false, 0, 0, 0).lines(),
-            [
-                "memory: no git repository here; nothing is remembered for this folder (after git init, your next message picks it up)"
-            ]
-        );
+    fn no_git_repository_adds_no_line() {
+        assert!(loaded(false, 0, 0, 0).lines().is_empty());
     }
 
     #[test]

@@ -42,9 +42,9 @@ pub enum Answer {
     /// The picker candidates (pane, picker id), each judged, and whether an
     /// earlier request was still on the disk, so none was made.
     Many(PaneId, u64, Vec<(Source, Result<Probed, Refusal>)>, bool),
-    /// The GitHub repository of a folder's `origin` (pane, folder, whether
-    /// `/github` asked rather than the hint).
-    Origin(PaneId, PathBuf, bool, GhRepo),
+    /// The GitHub repository of a folder's `origin` (pane, folder), for
+    /// `/github`.
+    Origin(PaneId, PathBuf, GhRepo),
     /// Whether a folder is part of a repository now (pane, folder, found; `None`: too slow or busy).
     Repo(PaneId, PathBuf, Option<bool>),
     /// The directory names that complete the field text the picker sent
@@ -172,14 +172,14 @@ impl Prober {
 
     /// Reads the `origin` of `folder` (see [`repo_of`]) and sends exactly one
     /// answer. Returns at once; needs a tokio runtime. No network is used.
-    pub fn start_origin(&self, pane: PaneId, folder: PathBuf, dialog: bool) {
+    pub fn start_origin(&self, pane: PaneId, folder: PathBuf) {
         let (tx, home, path) = (self.tx.clone(), self.env.home.clone(), self.path.clone());
         tokio::spawn(async move {
             let repo = match locate_git(&path) {
                 Some(git) => repo_of(&git, &folder, home.as_deref()).await,
                 None => GhRepo::Unreadable,
             };
-            let _ = tx.send(Answer::Origin(pane, folder, dialog, repo)).await;
+            let _ = tx.send(Answer::Origin(pane, folder, repo)).await;
         });
     }
 

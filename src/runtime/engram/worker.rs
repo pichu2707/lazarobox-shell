@@ -483,7 +483,8 @@ impl<T: Transport, L: Launcher> Worker<T, L> {
         }
         let reply = self.send(&route::project_current(cwd)).await?;
         let result = parse_project(reply.status, &reply.body);
-        if result != Err(ProjectError::Invalid) {
+        // Only an answer about the folder is kept; an error is asked again.
+        if matches!(result, Ok(_) | Err(ProjectError::NotGit)) {
             self.projects.insert(cwd.to_string(), result.clone());
         }
         Ok(result)

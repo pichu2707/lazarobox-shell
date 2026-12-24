@@ -98,7 +98,7 @@ The engram project MUST come from `GET /project/current?cwd=<origin cwd of the c
 #### Scenario: Only git projects [auto]
 - GIVEN fakes answering 200 with `project_source` `dir_basename` (project `tmp`), 200 `ambiguous` with `project:""`, and 200 `git_remote`
 - WHEN each is resolved
-- THEN the first two make memory unavailable for that chat with the line `memory needs a git project` and no save, session or context request is ever sent, and the third resolves
+- THEN the first two make memory unavailable for that chat with the reason `memory needs a git project`, adding no line (a reply outside 2xx is a failure, `engram error (HTTP <status>)`, never cached and never read as a non-git project), and no save, session or context request is ever sent, and the third resolves
 
 #### Scenario: Context of an unknown project [auto]
 - GIVEN a fake answering 404 `unknown_project` to `GET /context`

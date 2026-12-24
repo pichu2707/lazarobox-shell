@@ -55,17 +55,6 @@ fn the_github_family_is_not_offered_even_with_the_saved_toggle_or_a_grant() {
 }
 
 #[test]
-fn the_github_hint_is_not_probed_for_under_local_only() {
-    let mut a = tools_app();
-    a.github_probed.clear();
-    assert!(a.probe_hint(id2()).is_some(), "control: the mode is off");
-    let mut a = local_only_app();
-    a.github_probed.clear();
-    assert_eq!(a.probe_hint(id2()), None);
-    assert_eq!(a.probe_hints(), vec![]);
-}
-
-#[test]
 fn the_effective_update_check_is_the_saved_one_and_not_local_only() {
     let mut a = App::new(80, 24);
     assert!(a.update_check_on());
@@ -135,7 +124,6 @@ fn probe_reply(a: &mut App) -> Vec<Effect> {
     a.update(AppEvent::OriginProbed {
         pane: id2(),
         folder,
-        dialog: true,
         repo: crate::core::ai::tools::github::GhRepo::Found(
             crate::core::ai::tools::github::slug_of("https://github.com/o/r.git").unwrap(),
         ),

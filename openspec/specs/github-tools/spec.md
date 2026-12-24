@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Three read-only tools, `gh_issue_list`, `gh_issue_view` and `gh_pr_view`, let the chat read the issues and pull requests of the repository of its folder. They are off by default. Two things turn them on: a menu toggle, or a grant the user gives in one chat with `/github` (the command, the hint and the dialog are in chat-pane). Part of Goal #543. Tags: [auto] = `cargo test` (fake `gh`, fake clock, `TestBackend`); [manual] = real machine with a real `gh`.
+Three read-only tools, `gh_issue_list`, `gh_issue_view` and `gh_pr_view`, let the chat read the issues and pull requests of the repository of its folder. They are off by default. Two things turn them on: a menu toggle, or a grant the user gives in one chat with `/github` (the command and the dialog are in chat-pane). Part of Goal #543. Tags: [auto] = `cargo test` (fake `gh`, fake clock, `TestBackend`); [manual] = real machine with a real `gh`.
 
 Terms: "GitHub read" = a call of one of the three tools after the arguments passed validation. "Origin" = the git remote named `origin` of the chat's folder. "Local engine" and "cloud engine" are as in agent-tools, with one difference: in these tools an Ollama model whose name ends in `-cloud` counts as a cloud engine. "Turn" = one user message and everything until the final answer.
 

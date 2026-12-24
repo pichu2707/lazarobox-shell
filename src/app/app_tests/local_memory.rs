@@ -180,15 +180,10 @@ fn every_outcome_of_a_load_is_a_visible_system_line() {
 }
 
 #[test]
-fn a_folder_without_git_says_so() {
+fn opening_a_chat_in_a_folder_without_git_says_nothing() {
     let (mut a, _) = opened(true);
     a.update(loaded(0, false, 0, 0));
-    assert_eq!(
-        systems(&a),
-        [
-            "memory: no git repository here; nothing is remembered for this folder (after git init, your next message picks it up)"
-        ]
-    );
+    assert_eq!(systems(&a), Vec::<String>::new());
 }
 
 #[test]
@@ -236,16 +231,11 @@ fn a_save_outcome_shows_its_lines_and_never_reaches_the_model() {
 }
 
 #[test]
-fn a_chat_without_a_folder_says_there_is_no_git_project() {
+fn a_chat_without_a_folder_opens_quietly() {
     let mut a = launched(80, 25).with_ai(ai(false));
     a.open_chat(None);
     assert_eq!(a.begin_local_memory(chat_id()), vec![]);
-    assert_eq!(
-        systems(&a),
-        [
-            "memory: no git repository here; nothing is remembered for this folder (after git init, your next message picks it up)"
-        ]
-    );
+    assert_eq!(systems(&a), Vec::<String>::new());
 }
 
 fn failed(failure: Failure) -> AppEvent {
@@ -1008,10 +998,7 @@ fn outside_a_git_repository_the_panel_says_there_is_no_project() {
     let (mut a, _) = opened(true);
     a.update(loaded(0, false, 0, 0));
     ask_why(&mut a, "/memory");
-    assert_eq!(
-        body(&a),
-        ["no project: this folder is not in a git repository"]
-    );
+    assert_eq!(body(&a), ["no project here: nothing is remembered"]);
 }
 
 #[test]
@@ -1944,4 +1931,28 @@ fn a_chat_with_a_repository_checks_nothing() {
     a.update(repo_checked(Some(true)));
     type_text(&mut a, "hello");
     assert_eq!(sends(&press_enter(&mut a)), ["hello"]);
+}
+
+// A summary the user approved waits for the load; with no project to keep it,
+// it is said. An automatic one is dropped without a word.
+const NOT_KEPT: &str = "memory: summary not saved to .lzr/: this folder keeps no project memory";
+
+#[test]
+fn an_approved_summary_with_no_project_is_said_to_be_not_kept() {
+    let (mut a, _) = opened(true);
+    a.save_local_summary(chat_id(), "We chose Axum.", true);
+    a.update(loaded(0, false, 0, 0));
+    assert_eq!(systems(&a), [NOT_KEPT]);
+    // One approved after the load answered says it at once.
+    assert_eq!(a.save_local_summary(chat_id(), "Again.", true), vec![]);
+    assert_eq!(systems(&a), [NOT_KEPT, NOT_KEPT]);
+}
+
+#[test]
+fn an_automatic_summary_with_no_project_is_dropped_quietly() {
+    let (mut a, _) = opened(true);
+    a.save_local_summary(chat_id(), "We chose Axum.", false);
+    assert_eq!(a.update(loaded(0, false, 0, 0)), vec![]);
+    a.save_local_summary(chat_id(), "Again.", false);
+    assert_eq!(systems(&a), Vec::<String>::new());
 }

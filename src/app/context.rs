@@ -17,7 +17,7 @@ impl App {
     /// A conversation view opened (or was resumed): with memory active, asks
     /// engram for the project of its directory. The context follows when the
     /// project is known (see `on_project`). A view without a directory has
-    /// no project to look for, and says so at once.
+    /// no project to look for: its memory is unavailable.
     pub(super) fn begin_memory(&mut self, id: PaneId) -> Vec<Effect> {
         if !self.ai.memory.active() {
             return Vec::new();
@@ -31,7 +31,6 @@ impl App {
         }
         let Some(cwd) = chat.origin_cwd().map(|p| p.to_string_lossy().into_owned()) else {
             chat.set_unavailable(&Reason::NotGit.text());
-            chat.degrade_once(Reason::NotGit.line());
             self.dirty = true;
             return Vec::new();
         };
@@ -72,7 +71,9 @@ impl App {
                 .into_iter()
                 .collect(),
             Err(error) => {
-                chat.degrade_once(project_error_line(error));
+                if let Some(line) = project_error_line(error) {
+                    chat.degrade_once(line);
+                }
                 Vec::new()
             }
         }
