@@ -10,6 +10,8 @@ baseline.
 
 ## [Unreleased]
 
+## [1.65.1] - 2026-12-24
+
 ### Changed
 
 - **`git_commit` says when a commit may exist (#1067, third part).** HEAD is read before and after the commit. A commit that was made while git did not end well (a hook that hangs, the 120 s limit), a success that left HEAD where it was, and a HEAD that cannot be read afterwards are `unconfirmed:` results that say to look with `git_log` and `git_status` before committing again, instead of `git failed` or a plain success. A HEAD that moved is told as your commit, and a reset is suggested, only when its parent and message are the approved ones.
@@ -3672,7 +3674,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.65.0...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.65.1...HEAD
+[1.65.1]: https://github.com/pichu2707/lazarobox-shell/compare/v1.65.0...v1.65.1
 [1.65.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.64.0...v1.65.0
 [1.64.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.63.0...v1.64.0
 [1.63.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.62.5...v1.63.0
