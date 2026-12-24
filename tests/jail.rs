@@ -1359,3 +1359,41 @@ fn a_sigterm_the_program_ignores_ends_it_with_a_kill_after_a_short_grace() {
     assert_ne!(code, Some(0));
     assert!(took < std::time::Duration::from_secs(6), "{took:?}");
 }
+
+// `run_command` starts the helper with `fchdir` on the folder it holds open:
+// the jail keeps that folder, and its rules apply there as anywhere below the
+// root, also when the folder was renamed meanwhile.
+#[test]
+fn a_folder_entered_by_descriptor_is_kept_through_the_jail() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+
+    if !jail_available() {
+        return;
+    }
+    // Not under `/tmp`, which the toolchain rules refuse as a project.
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap().join("project");
+    let (sub, moved) = (root.join("sub"), root.join("moved"));
+    fs::create_dir_all(&sub).unwrap();
+    let held = fs::File::open(&sub).unwrap();
+    fs::rename(&sub, &moved).unwrap();
+    fs::create_dir(&sub).unwrap();
+    let args = job("/usr/bin/touch", &["here"], |spec| {
+        spec.rwx = vec![root.clone()];
+    });
+    let fd = held.as_raw_fd();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_lazarobox-shell"));
+    command.args(args.render()).stdin(Stdio::null());
+    // SAFETY: only `fchdir` runs between fork and exec.
+    unsafe {
+        command.pre_exec(move || match libc::fchdir(fd) {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        });
+    }
+    let out = command.output().expect("the helper starts");
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(moved.join("here").exists());
+    assert!(!sub.join("here").exists());
+}

@@ -90,7 +90,7 @@ Every `run_command` call MUST need an explicit user `y`, every time, in every ap
 - THEN the other worker's ask is unchanged and its worker is not resumed
 
 ### Requirement: Refusals before start
-`run_command` MUST be refused when any of these holds: no jail is active (Landlock ABI below 3, or a non-Linux system); the chat origin fails the root policy (when the origin is `$HOME`, a parent of `$HOME` or `/`, the text is the fixed `path not available: the chat's folder is your home, a folder above it or /, where commands cannot run; ask the user to run /cd <project folder>`, the same for every command and git verb and never naming the folder or a path); under WSL, the chat origin is a broad Windows drive folder (a drive root, `<drive>/Users` or a `<drive>/Users/<name>` profile root, granted or not; the text is `path not available: the chat's folder is <folder>, where commands cannot run; ask the user to run /cd <project folder>`, the same for every command and git verb, like the broad-folder text of writes); under WSL, the chat origin is any other Windows drive folder without the user's grant (the folder-level drive text of code-write, Root policy, the same for every command and git verb); `cwd` resolves outside the root; the chat holds unproposed staged changes (message `propose them first`); a run is already active in this chat; or two runs are already active across the whole app. A refusal MUST happen before any prompt. Tests always run against the disk, never against staged content.
+`run_command` MUST be refused when any of these holds: no jail is active (Landlock ABI below 3, or a non-Linux system); the chat origin fails the root policy (when the origin is `$HOME`, a parent of `$HOME` or `/`, the text is the fixed `path not available: the chat's folder is your home, a folder above it or /, where commands cannot run; ask the user to run /cd <project folder>`, the same for every command and git verb and never naming the folder or a path); under WSL, the chat origin is a broad Windows drive folder (a drive root, `<drive>/Users` or a `<drive>/Users/<name>` profile root, granted or not; the text is `path not available: the chat's folder is <folder>, where commands cannot run; ask the user to run /cd <project folder>`, the same for every command and git verb, like the broad-folder text of writes); under WSL, the chat origin is any other Windows drive folder without the user's grant (the folder-level drive text of code-write, Root policy, the same for every command and git verb); `cwd` is not a folder written as "Folder of a run" allows, or resolves outside the root; the chat holds unproposed staged changes (message `propose them first`); a run is already active in this chat; or two runs are already active across the whole app. A refusal MUST happen before any prompt. Tests always run against the disk, never against staged content.
 
 #### Scenario: No jail [auto]
 - GIVEN a system where the jail probe fails
@@ -111,6 +111,20 @@ Every `run_command` call MUST need an explicit user `y`, every time, in every ap
 - GIVEN two runs active in two chats or workers
 - WHEN a third `run_command` is called
 - THEN it is refused
+
+#### Scenario: Folder of a run [auto]
+A `cwd` that is the empty string MUST mean the same as no `cwd`, in the question, in where the command starts and in the call as recorded; a string of spaces is a path like any other. `cwd` is a folder relative to the root (the chat's folder, resolved: in a task's worktree it is the worktree), or an absolute path that is that root or is below it, part by part, as written. An absolute one MUST be turned into the relative form before any other use, so both forms get the same checks and the same texts. Everything else MUST get `path not available` without looking at the disk: `..` anywhere, `~`, an empty or unshowable text, and any other spelling of the root (a link to it, another case, `/var` for `/private/var`). The approval prompt MUST name the resolved folder the command starts in, relative to the root (`.` for the root), never the text of the call; a folder that would not show as it is MUST be refused.
+A command MUST start in the approved folder itself, or not at all. That folder is held open from the question on and the program starts from that descriptor. After the `y`, and again after any wait for a run slot, the call MUST be refused with `the folder of the command changed after the question: nothing ran; call run_command again` when, at that check, the path of the approved folder no longer leads to it, or the call would resolve to another folder or root. A folder renamed or moved after the last check is still the approved folder: the command starts in it, and the jail of the approved root still applies. For `npm`, `yarn` and `pnpm` the `package.json` MUST likewise be compared again after the wait: one edited or removed since the question runs nothing.
+- GIVEN the root `/p/app` and `cwd` `/p/app/src`
+- THEN it is judged, shown and run as `src`
+- GIVEN `cwd` `/p/app-other`, `/p/app/../app` or a link to `/p/app` from outside
+- THEN it is refused with `path not available` and nothing is asked
+
+#### Scenario: Folder changed after the question [auto]
+- GIVEN an approval prompt for a run
+- WHEN, before it starts, the folder is replaced, or a link now leads the call elsewhere
+- THEN nothing runs and the model is told so
+- AND an untouched folder runs after that one question
 
 #### Scenario: Cwd outside the root [auto]
 - GIVEN `cwd` `..` and `cwd` `/tmp`

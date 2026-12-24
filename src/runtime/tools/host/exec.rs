@@ -8,8 +8,11 @@ use std::{
     borrow::Cow,
     collections::HashMap,
     ffi::{OsStr, OsString},
-    fs,
-    os::unix::fs::PermissionsExt,
+    fs::{self, File},
+    os::{
+        fd::OwnedFd,
+        unix::fs::{MetadataExt, PermissionsExt},
+    },
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
@@ -35,7 +38,7 @@ use crate::{
             allow::{self, Program, RunError, RunRequest, parse_run},
             label,
             mcp::refusal_text,
-            paths::{REFUSED, SecretRoots, plain_relative},
+            paths::{REFUSED, SecretRoots, plain_below, plain_relative},
             registry::Family,
             run::RunOutcome,
             stage::{StageKey, State},
@@ -46,6 +49,7 @@ use crate::{
         fs::load_roots,
         integrity::{Change, Kind},
         new_nonce,
+        open::{fd_path, hold_beneath},
         runner::{Job, Unreported, run_jailed},
         scratch::Scratch,
         stage::Stages,
@@ -61,6 +65,8 @@ pub(super) const IN_REVIEW: &str = "a batch is waiting for the user's review";
 const NOT_APPLIED: &str = "your changes are not applied: stage them and propose them first with propose_batch; a command runs only after the user applied your batch";
 /// Text the prompt could not show exactly as it will run.
 const UNSHOWABLE: &str = "command cannot be shown safely";
+const FOLDER_CHANGED: &str =
+    "the folder of the command changed after the question: nothing ran; call run_command again";
 const COULD_NOT: &str = "could not run";
 const NOT_FOUND: &str = "the program was not found on the PATH";
 const PROGRAM_PANE: &str = "program not allowed: use cargo, npm, pnpm, yarn, pytest, go or python3 -m pytest; to run another command, ask the user with run_in_pane";
@@ -150,8 +156,7 @@ pub(super) struct Plan {
     /// What a package manager will read from `package.json` when it runs.
     pub(super) pin: Option<Pin>,
     pub(super) request: RunRequest,
-    pub(super) root: PathBuf,
-    pub(super) cwd: PathBuf,
+    pub(super) folder: Folder,
     pub(super) key: StageKey,
 }
 
@@ -164,6 +169,54 @@ pub(super) struct Pin {
     /// The sanitized lines the prompt shows: the script and its `pre`/`post`.
     pub(super) shown: Option<String>,
     scripts: String,
+}
+
+/// The folder of a command, held open: the program starts in this very
+/// folder, whatever its path leads to by then.
+#[derive(Clone, Debug)]
+pub(super) struct Folder {
+    root: PathBuf,
+    cwd: PathBuf,
+    dir: Arc<OwnedFd>,
+}
+
+impl Folder {
+    /// Opens `cwd` below `root`, both resolved, with no link on the way.
+    fn open(root: &Path, cwd: &Path) -> Option<Self> {
+        let dir = hold_beneath(root, cwd.strip_prefix(root).ok()?).ok()?;
+        (fd_path(&dir).ok()? == cwd).then(|| Self {
+            root: root.to_path_buf(),
+            cwd: cwd.to_path_buf(),
+            dir: Arc::new(dir),
+        })
+    }
+
+    /// Whether the path of the folder still leads to it. The descriptor held
+    /// here keeps its inode from being used again.
+    fn unchanged(&self) -> bool {
+        let inode = |folder: &Folder| {
+            let meta = File::from(folder.dir.try_clone().ok()?).metadata().ok()?;
+            Some((meta.dev(), meta.ino()))
+        };
+        Self::open(&self.root, &self.cwd)
+            .and_then(|now| inode(&now))
+            .is_some_and(|now| inode(self) == Some(now))
+    }
+}
+
+/// What the user was asked about, which must still hold after the `y`.
+pub(super) struct Asked {
+    folder: Folder,
+    pin: Option<Pin>,
+}
+
+impl Plan {
+    pub(super) fn asked(self) -> Asked {
+        Asked {
+            folder: self.folder,
+            pin: self.pin,
+        }
+    }
 }
 
 /// Judges a call. The checks come in the order of the spec; the first refusal
@@ -193,34 +246,43 @@ pub(super) async fn plan(host: &ToolHost, scope: &TurnScope, call: &Call) -> Res
                 .map(|entry| entry.target.real.clone())
                 .collect()
         });
-        let found = inspect(&env, &origin, &args, pending.clone(), &under, pane)?;
-        pending.map_or(Ok::<_, Cow<'static, str>>(found), Err)
+        let (request, root, cwd, pin) =
+            inspect(&env, &origin, &args, pending.clone(), &under, pane)?;
+        if let Some(why) = pending {
+            return Err(why);
+        }
+        let folder = Folder::open(&root, &cwd).ok_or(Cow::Borrowed(REFUSED))?;
+        Ok::<_, Cow<'static, str>>((request, folder, pin))
     })
     .await
     .map_err(|_| COULD_NOT)??;
     if host.exec.gate.is_busy(key) {
         return Err(CHAT_BUSY.into());
     }
-    let (request, root, cwd, pin) = judged;
+    let (request, folder, pin) = judged;
     Ok(Plan {
         pin,
         request,
-        root,
-        cwd,
+        folder,
         key,
     })
 }
 
-/// Fills in what only the host knows: the script bodies, the timeout the run
-/// will have and what an earlier cancelled run changed.
+/// Fills in what only the host knows: the folder the run will start in, the
+/// script bodies, the timeout the run will have and what an earlier cancelled run changed.
 pub(super) fn fill(host: &ToolHost, plan: &Plan, ask: &mut ApprovalAsk) {
     if let ApprovalAsk::Exec {
+        cwd,
         script,
         timeout_secs,
         earlier,
         ..
     } = ask
     {
+        // Never the model's text; `plan` refused what would not show.
+        if let Some(folder) = shown_folder(&plan.folder.root, &plan.folder.cwd) {
+            *cwd = folder;
+        }
         script.clone_from(&plan.pin.as_ref().and_then(|pin| pin.shown.clone()));
         *timeout_secs = plan.request.timeout.as_secs();
         *earlier = earlier_note(&host.exec.sink(plan.key).peek());
@@ -320,10 +382,24 @@ fn inspect(
     pane: bool,
 ) -> Result<(RunRequest, PathBuf, PathBuf, Option<Pin>), Cow<'static, str>> {
     let (roots, root) = root_of(env, origin)?;
+    let mut args = args.clone();
     let rel = match args["cwd"].as_str() {
-        Some(text) => plain_relative(text).ok_or(REFUSED)?,
+        Some(text) => {
+            let rel = plain_below(&root, text).ok_or(REFUSED)?;
+            // From here on an absolute folder is the relative one.
+            if Path::new(text).is_absolute() {
+                let text = if rel.as_os_str().is_empty() {
+                    Path::new(".")
+                } else {
+                    &rel
+                };
+                args["cwd"] = text.to_string_lossy().into_owned().into();
+            }
+            rel
+        }
         None => PathBuf::new(),
     };
+    let args = &args;
     let cwd = fs::canonicalize(root.join(&rel))
         .ok()
         .filter(|cwd| cwd.starts_with(&root) && cwd.is_dir() && roots.judge_real(cwd))
@@ -347,8 +423,22 @@ fn inspect(
     {
         return Err(UNSHOWABLE.into());
     }
+    // The ask names the resolved folder, so it must show as it is.
+    if shown_folder(&root, &cwd).is_none() {
+        return Err(UNSHOWABLE.into());
+    }
     let pin = pin(&request, &package);
     Ok((request, root, cwd, pin))
+}
+
+/// The folder `cwd` as the ask names it: relative to `root`, `.` for the root
+/// itself. `None` when it would not show as it is.
+fn shown_folder(root: &Path, cwd: &Path) -> Option<String> {
+    let rel = cwd.strip_prefix(root).ok()?.to_str()?;
+    if rel.is_empty() {
+        return Some(".".to_owned());
+    }
+    plain_relative(rel).map(|_| rel.to_owned())
 }
 
 /// Why `target` (`root` plus the plain relative `rel`) cannot be the folder of
@@ -499,7 +589,7 @@ pub(super) async fn run(
     host: &ToolHost,
     scope: &TurnScope,
     call: &Call,
-    asked: Option<Pin>,
+    asked: Option<Asked>,
 ) -> ((Outcome, ToolStatus, String), Option<Work>) {
     let (done, ran) = attempt(host, scope, call, asked).await;
     let (end, work) = ran.unzip();
@@ -524,24 +614,47 @@ pub(super) fn shown(call: &Call) -> (String, String) {
 }
 
 /// [`run`], with how the command ended when it ran.
-async fn attempt(host: &ToolHost, scope: &TurnScope, call: &Call, asked: Option<Pin>) -> Done {
+async fn attempt(host: &ToolHost, scope: &TurnScope, call: &Call, asked: Option<Asked>) -> Done {
     let fail = |why: &str| (ended(ToolStatus::Error, why.to_owned(), why), None);
     // Without a nonce the output cannot be wrapped, so nothing may start.
     let Some(nonce) = new_nonce() else {
         return fail(COULD_NOT);
     };
-    let plan = match plan(host, scope, call).await {
+    let Some(asked) = asked else {
+        return fail(COULD_NOT);
+    };
+    // The disk may have changed while the prompt was open.
+    if !asked.folder.unchanged() {
+        return fail(FOLDER_CHANGED);
+    }
+    let mut plan = match plan(host, scope, call).await {
         Ok(plan) => plan,
         Err(why) => return fail(&why),
     };
-    // The disk may have changed while the prompt was open.
-    if plan.pin != asked {
+    // The same text may lead elsewhere by now: a link, the chat's folder.
+    if (&plan.folder.root, &plan.folder.cwd) != (&asked.folder.root, &asked.folder.cwd) {
+        return fail(FOLDER_CHANGED);
+    }
+    if plan.pin != asked.pin {
         return fail(PACKAGE_CHANGED);
     }
     let permit = match host.exec.gate.acquire(plan.key).await {
         Ok(permit) => permit,
         Err(refused) => return fail(refused.text()),
     };
+    // The wait for a slot may be long. From here the descriptor of the
+    // approved folder decides where the program starts.
+    if !asked.folder.unchanged() {
+        return fail(FOLDER_CHANGED);
+    }
+    // So may the scripts. A manager with no `package.json` of its own walks
+    // up to a parent's, which nobody was shown.
+    let package = Package::read(&plan.folder.cwd);
+    let now = pin(&plan.request, &package);
+    if (now.is_some() && package.missing) || now != asked.pin {
+        return fail(PACKAGE_CHANGED);
+    }
+    plan.folder = asked.folder;
     let done = go(host, plan, &nonce).await;
     drop(permit);
     done.unwrap_or_else(|why| fail(&why))
@@ -638,14 +751,14 @@ fn job(
     let home = home.and_then(canonical).ok_or(REFUSED)?;
     let scratch = Scratch::unique(&parent.ok_or(NO_SANDBOX)?, "run").map_err(|_| COULD_NOT)?;
     let tool = plan.request.program;
-    let env = scrub(read, &plan.root, scratch.path());
+    let env = scrub(read, &plan.folder.root, scratch.path());
     let path = env.iter().find(|(name, _)| name == "PATH").map(|(_, v)| v);
-    let program = find(tool, &plan.root, path.map(OsString::as_os_str)).ok_or(NOT_FOUND)?;
+    let program = find(tool, &plan.folder.root, path.map(OsString::as_os_str)).ok_or(NOT_FOUND)?;
     let var = |name: &str| read(name).and_then(canonical);
     let layout = Layout {
         tool,
         home,
-        root: plan.root.clone(),
+        root: plan.folder.root.clone(),
         program: program.clone(),
         tmp: scratch.path().to_path_buf(),
         vars: Vars {
@@ -662,8 +775,9 @@ fn job(
         tool,
         program,
         argv: plan.request.args.iter().map(OsString::from).collect(),
-        root: plan.root,
-        cwd: plan.cwd,
+        root: plan.folder.root,
+        cwd: plan.folder.cwd,
+        dir: plan.folder.dir,
         scratch,
         timeout: plan.request.timeout,
         build_env,

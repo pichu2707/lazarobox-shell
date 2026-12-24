@@ -330,6 +330,196 @@ async fn a_folder_outside_the_root_and_a_broad_root_are_refused() {
     assert!(asks.asked().is_empty());
 }
 
+/// The folder each ask showed.
+fn asked_folders(asks: &Asks) -> Vec<String> {
+    asks.asked()
+        .iter()
+        .map(|ask| match ask {
+            ApprovalAsk::Exec { cwd, .. } => cwd.clone(),
+            other => panic!("not a command ask: {other:?}"),
+        })
+        .collect()
+}
+
+/// Runs `cargo test` in `cwd` from a chat of `origin` against a user who
+/// declines: the text the model got and the folders the user was shown.
+async fn judged(w: &World, origin: &Path, cwd: &str) -> (String, Vec<String>) {
+    let asks = Asks::new(Decision::Denied("the user declined"));
+    let (d, _rx) = w.turn(origin, asks.clone(), exec_set());
+    let out = d.call(command("cargo", &["test"], Some(cwd))).await;
+    (out.text, asked_folders(&asks))
+}
+
+fn declined(folder: &str) -> (String, Vec<String>) {
+    ("denied: the user declined".into(), vec![folder.into()])
+}
+
+fn not_available() -> (String, Vec<String>) {
+    ("path not available".into(), Vec::new())
+}
+
+// Scenario "Absolute cwd inside the root": it is the same folder as the
+// relative form, and the ask shows that form, never what the model wrote.
+#[tokio::test]
+async fn an_absolute_cwd_inside_the_root_is_the_relative_folder() {
+    let w = world();
+    std::fs::create_dir_all(w.proj.join("src/lib")).unwrap();
+    let root = w.proj.display();
+    for (cwd, folder) in [
+        (format!("{root}"), "."),
+        (format!("{root}/"), "."),
+        (format!("{root}/src"), "src"),
+        (format!("{root}/src/lib/"), "src/lib"),
+        (format!("{root}//./src"), "src"),
+    ] {
+        assert_eq!(judged(&w, &w.proj, &cwd).await, declined(folder), "{cwd}");
+    }
+}
+
+// The ask names where the command will run: the resolved folder.
+#[tokio::test]
+async fn the_ask_shows_the_folder_the_command_will_run_in() {
+    let w = world();
+    std::fs::create_dir_all(w.proj.join("src")).unwrap();
+    std::os::unix::fs::symlink(w.proj.join("src"), w.proj.join("link")).unwrap();
+    let root = w.proj.display();
+    for cwd in ["./src/.".into(), "link".into(), format!("{root}/link")] {
+        assert_eq!(judged(&w, &w.proj, &cwd).await, declined("src"), "{cwd}");
+    }
+}
+
+// Scenario "Cwd outside the root", absolute forms: one text, whether the place
+// exists or not, and no ask.
+#[tokio::test]
+async fn an_absolute_cwd_that_is_not_plainly_inside_the_root_is_refused() {
+    let w = world();
+    std::fs::create_dir_all(w.proj.join("src")).unwrap();
+    std::fs::create_dir_all(w.home.join("proj-other/src")).unwrap();
+    // A link to the root from outside: it only resolves inside.
+    std::os::unix::fs::symlink(&w.proj, w.home.join("alias")).unwrap();
+    // A link inside the root that leads out.
+    std::os::unix::fs::symlink(&w.home, w.proj.join("out")).unwrap();
+    let root = w.proj.display().to_string();
+    let home = w.home.display().to_string();
+    for cwd in [
+        "/".into(),
+        "/etc".into(),
+        "/no/such/folder".into(),
+        home.clone(),
+        format!("{home}/proj-other"),
+        format!("{home}/proj-other/src"),
+        format!("{home}/pro"),
+        format!("{home}/alias"),
+        format!("{home}/alias/src"),
+        format!("{root}/.."),
+        format!("{root}/src/.."),
+        format!("{root}/src/../.."),
+        format!("{root}/../proj-other"),
+        format!("{home}/proj-other/../proj"),
+        format!("{home}/nope/../proj"),
+        root.to_uppercase(),
+        "~".into(),
+        "~/proj".into(),
+        format!("{root}/~"),
+        format!(" {root}"),
+        format!("{root}/src "),
+        format!("{root}/src\n"),
+        format!("{root}/s\u{200b}rc"),
+        format!("{root}/\0"),
+    ] {
+        assert_eq!(judged(&w, &w.proj, &cwd).await, not_available(), "{cwd:?}");
+    }
+}
+
+// Every check on the folder is the one of the relative form.
+#[tokio::test]
+async fn an_absolute_cwd_inside_the_root_gets_the_answer_of_the_relative_form() {
+    let w = world();
+    std::fs::create_dir_all(w.proj.join(".ssh")).unwrap();
+    std::fs::write(w.proj.join("file.txt"), "x").unwrap();
+    std::os::unix::fs::symlink(&w.home, w.proj.join("out")).unwrap();
+    let root = w.proj.display();
+    // `.ssh` here is a folder of the project: whatever the relative form
+    // answers, the absolute one answers too.
+    for rel in [
+        "nope",
+        "file.txt",
+        "out",
+        "out/missing",
+        ".ssh",
+        ".ssh/x",
+        ".env",
+    ] {
+        let relative = judged(&w, &w.proj, rel).await;
+        if rel != ".ssh" {
+            assert!(relative.0.starts_with("path not available"), "{relative:?}");
+            assert!(relative.1.is_empty(), "{relative:?}");
+        }
+        let absolute = judged(&w, &w.proj, &format!("{root}/{rel}")).await;
+        assert_eq!(absolute, relative, "{rel}");
+    }
+}
+
+// The root is the folder the call runs in: a task's worktree does not reach
+// the main checkout, and a chat opened through a link has its real folder.
+#[tokio::test]
+async fn an_absolute_cwd_is_judged_against_the_folder_the_call_runs_in() {
+    let w = world();
+    let tree = w.home.join("proj-task-1");
+    std::fs::create_dir_all(tree.join("src")).unwrap();
+    std::fs::create_dir_all(w.proj.join("src")).unwrap();
+    let inside = format!("{}/src", tree.display());
+    assert_eq!(judged(&w, &tree, &inside).await, declined("src"));
+    let main = format!("{}/src", w.proj.display());
+    assert_eq!(judged(&w, &tree, &main).await, not_available());
+
+    let alias = w.home.join("alias");
+    std::os::unix::fs::symlink(&w.proj, &alias).unwrap();
+    assert_eq!(judged(&w, &alias, &main).await, declined("src"));
+    let spelled = format!("{}/src", alias.display());
+    assert_eq!(judged(&w, &alias, &spelled).await, not_available());
+}
+
+#[tokio::test]
+async fn an_absolute_cwd_shows_the_script_of_that_folder() {
+    let w = world();
+    let sub = w.proj.join("web");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(sub.join("package.json"), r#"{"scripts":{"test":"vitest"}}"#).unwrap();
+    let asks = Asks::new(Decision::Denied("the user declined"));
+    let (d, _rx) = w.turn(&w.proj, asks.clone(), exec_set());
+    let cwd = sub.display().to_string();
+    d.call(command("npm", &["test"], Some(&cwd))).await;
+    let [ApprovalAsk::Exec { cwd, script, .. }] = &asks.asked()[..] else {
+        panic!("{:?}", asks.asked());
+    };
+    assert_eq!(cwd, "web");
+    assert!(script.as_deref().unwrap_or_default().contains("vitest"));
+}
+
+#[tokio::test]
+async fn an_approved_command_with_an_absolute_cwd_runs_in_that_folder() {
+    let w = runnable(HELPER, gate());
+    std::fs::create_dir_all(w.proj.join("sub")).unwrap();
+    let sub = format!("{}/sub", w.proj.display());
+    let (out, _) = w.run(command("cargo", &["test"], Some(&sub))).await;
+    assert!(!out.is_error, "{out:?}");
+    assert!(out.text.contains(&format!("{sub}\n")), "{}", out.text);
+}
+
+// A resolved folder that would not show as it is cannot be asked about.
+#[tokio::test]
+async fn a_folder_that_would_not_show_as_it_is_is_refused_before_it_asks() {
+    let w = world();
+    std::fs::create_dir_all(w.proj.join("two  spaces")).unwrap();
+    std::os::unix::fs::symlink(w.proj.join("two  spaces"), w.proj.join("link")).unwrap();
+    let asks = Asks::new(Decision::Sent);
+    let (d, _rx) = w.turn(&w.proj, asks.clone(), exec_set());
+    let out = d.call(command("cargo", &["test"], Some("link"))).await;
+    assert_eq!(out.text, "command cannot be shown safely");
+    assert!(asks.asked().is_empty());
+}
+
 // What the user reads is what runs: text that would not show as it is is refused.
 #[tokio::test]
 async fn an_argument_that_would_not_show_as_it_is_is_refused() {
@@ -1885,4 +2075,255 @@ async fn a_worker_with_a_staged_batch_and_a_typo_cwd_gets_the_folder_named() {
         "{out:?}"
     );
     assert!(!out.text.contains("propose them first"), "{out:?}");
+}
+
+// --- the folder that was approved is the folder that runs ---
+
+use std::os::unix::fs::symlink;
+
+const FOLDER_CHANGED: &str = "the folder of the command changed after the question: nothing ran; \
+                              call run_command again";
+
+/// Says yes after `change` ran, as if the disk changed while the question was
+/// open.
+struct Meanwhile {
+    change: Box<dyn Fn() + Send + Sync>,
+    asked: Mutex<Vec<ApprovalAsk>>,
+}
+
+impl Meanwhile {
+    fn new(change: impl Fn() + Send + Sync + 'static) -> Arc<Self> {
+        Arc::new(Self {
+            change: Box::new(change),
+            asked: Mutex::default(),
+        })
+    }
+}
+
+impl Approver for Meanwhile {
+    fn ask(&self, _: CallId, ask: &ApprovalAsk) -> BoxFuture<'static, Answer> {
+        self.asked.lock().unwrap().push(ask.clone());
+        (self.change)();
+        async { Decision::Sent.into() }.boxed()
+    }
+}
+
+/// Runs `cargo test` in `cwd` from a chat of `origin`, with `change` done
+/// while the question is open: the text of the result.
+async fn changed_while_asked(
+    w: &World,
+    origin: &Path,
+    cwd: &str,
+    change: impl Fn() + Send + Sync + 'static,
+) -> String {
+    let asks = Meanwhile::new(change);
+    let (d, _rx) = w.turn(origin, asks.clone(), exec_set());
+    let out = d.call(command("cargo", &["test"], Some(cwd))).await;
+    assert_eq!(asks.asked.lock().unwrap().len(), 1, "{out:?}");
+    out.text
+}
+
+fn retarget(link: &Path, target: &Path) {
+    std::fs::remove_file(link).unwrap();
+    symlink(target, link).unwrap();
+}
+
+#[tokio::test]
+async fn a_link_retargeted_while_the_question_is_open_runs_nothing() {
+    let w = runnable(HELPER, gate());
+    let (a, b, link) = (w.proj.join("a"), w.proj.join("b"), w.proj.join("link"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    symlink(&a, &link).unwrap();
+    let text = changed_while_asked(&w, &w.proj, "link", move || retarget(&link, &b)).await;
+    assert_eq!(text, FOLDER_CHANGED);
+}
+
+#[tokio::test]
+async fn a_chat_folder_link_retargeted_while_the_question_is_open_runs_nothing() {
+    let w = runnable(HELPER, gate());
+    let (other, alias) = (w.home.join("other"), w.home.join("alias"));
+    std::fs::create_dir_all(w.proj.join("sub")).unwrap();
+    std::fs::create_dir_all(other.join("sub")).unwrap();
+    symlink(&w.proj, &alias).unwrap();
+    let link = alias.clone();
+    let text = changed_while_asked(&w, &alias, "sub", move || retarget(&link, &other)).await;
+    assert_eq!(text, FOLDER_CHANGED);
+}
+
+#[tokio::test]
+async fn a_root_moved_and_replaced_by_a_link_runs_nothing() {
+    let w = runnable(HELPER, gate());
+    let (proj, moved, other) = (w.proj.clone(), w.home.join("moved"), w.home.join("other"));
+    std::fs::create_dir_all(proj.join("sub")).unwrap();
+    std::fs::create_dir_all(other.join("sub")).unwrap();
+    let text = changed_while_asked(&w, &w.proj, "sub", move || {
+        std::fs::rename(&proj, &moved).unwrap();
+        symlink(&other, &proj).unwrap();
+    })
+    .await;
+    assert_eq!(text, FOLDER_CHANGED);
+}
+
+#[tokio::test]
+async fn a_folder_replaced_by_another_of_the_same_name_runs_nothing() {
+    let w = runnable(HELPER, gate());
+    let (sub, old) = (w.proj.join("sub"), w.proj.join("old"));
+    std::fs::create_dir_all(&sub).unwrap();
+    let text = changed_while_asked(&w, &w.proj, "sub", move || {
+        std::fs::rename(&sub, &old).unwrap();
+        std::fs::create_dir(&sub).unwrap();
+    })
+    .await;
+    assert_eq!(text, FOLDER_CHANGED);
+}
+
+#[tokio::test]
+async fn a_folder_replaced_while_waiting_for_a_slot_runs_nothing() {
+    let w = runnable(HELPER, RunGate::new(1, Duration::from_secs(30)));
+    let (sub, outside) = (w.proj.join("sub"), w.home.join("outside"));
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let held = w
+        .host
+        .exec
+        .gate
+        .acquire(StageKey::Pane(PaneId::for_test(2)))
+        .await
+        .unwrap();
+    let (d, _rx) = w.turn(&w.proj, Asks::new(Decision::Sent), exec_set());
+    let running =
+        tokio::spawn(async move { d.call(command("cargo", &["test"], Some("sub"))).await });
+    // The chat is claimed once the call waits for the slot.
+    while !w.host.exec.gate.is_busy(key()) {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    std::fs::rename(&sub, w.proj.join("old")).unwrap();
+    symlink(&outside, &sub).unwrap();
+    drop(held);
+    assert_eq!(running.await.unwrap().text, FOLDER_CHANGED);
+}
+
+#[tokio::test]
+async fn an_untouched_folder_runs_after_one_question() {
+    let w = runnable(HELPER, gate());
+    std::fs::create_dir_all(w.proj.join("sub")).unwrap();
+    symlink(w.proj.join("sub"), w.proj.join("link")).unwrap();
+    let sub = format!("{}/sub", w.proj.display());
+    for cwd in [sub.as_str(), "sub", "link"] {
+        let text = changed_while_asked(&w, &w.proj, cwd, || ()).await;
+        assert!(text.contains(&format!("{sub}\n")), "{cwd}: {text}");
+    }
+}
+
+/// Runs `npm install` for a project whose `package.json` has no scripts, with
+/// every run slot taken; `change` is done while the approved call waits.
+async fn npm_install_after_a_wait(change: impl FnOnce(&Path)) -> String {
+    let w = runnable(HELPER, RunGate::new(1, Duration::from_secs(30)));
+    // A program of the system, which the sandbox rules grant as it is. Linux
+    // and macOS both have it at this path.
+    symlink("/usr/bin/true", w.base().join("cargo/bin/npm")).unwrap();
+    let manifest = w.proj.join("package.json");
+    std::fs::write(&manifest, r#"{"name":"a"}"#).unwrap();
+    let held = w
+        .host
+        .exec
+        .gate
+        .acquire(StageKey::Pane(PaneId::for_test(2)))
+        .await
+        .unwrap();
+    let asks = Asks::new(Decision::Sent);
+    let (d, _rx) = w.turn(&w.proj, asks.clone(), exec_set());
+    let running = tokio::spawn(async move { d.call(command("npm", &["install"], None)).await });
+    while !w.host.exec.gate.is_busy(key()) {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    change(&manifest);
+    drop(held);
+    let text = running.await.unwrap().text;
+    assert_eq!(asks.asked().len(), 1, "{text}");
+    text
+}
+
+const PACKAGE_CHANGED: &str = "package.json changed after the question; ask again";
+
+#[tokio::test]
+async fn a_package_json_edited_while_waiting_for_a_slot_is_not_run() {
+    let text = npm_install_after_a_wait(|manifest| {
+        std::fs::write(manifest, r#"{"scripts":{"preinstall":"true"}}"#).unwrap();
+    })
+    .await;
+    assert_eq!(text, PACKAGE_CHANGED);
+}
+
+#[tokio::test]
+async fn a_package_json_deleted_while_waiting_for_a_slot_is_not_run() {
+    let text = npm_install_after_a_wait(|manifest| {
+        std::fs::remove_file(manifest).unwrap();
+    })
+    .await;
+    assert_eq!(text, PACKAGE_CHANGED);
+}
+
+#[tokio::test]
+async fn an_untouched_package_json_runs_after_the_wait() {
+    let text = npm_install_after_a_wait(|_| ()).await;
+    assert!(text.starts_with("exit code 0 after "), "{text}");
+}
+
+// A folder the user may enter but not list is a folder all the same: it is
+// asked about and the command starts in it.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_folder_that_may_not_be_listed_still_runs() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = runnable(HELPER, gate());
+    let (outer, inner) = (w.proj.join("a"), w.proj.join("a/b"));
+    std::fs::create_dir_all(&inner).unwrap();
+    let mode = |path: &Path, bits| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits)).unwrap();
+    };
+    for bits in [0o100, 0o300] {
+        mode(&inner, bits);
+        mode(&outer, bits);
+        let text = changed_while_asked(&w, &w.proj, "a/b", || ()).await;
+        mode(&outer, 0o700);
+        mode(&inner, 0o700);
+        assert!(
+            text.contains(&format!("{}\n", inner.display())),
+            "{bits:o}: {text}"
+        );
+    }
+}
+
+/// A `run_command` as the engines parse it, with `cwd` as the model wrote it.
+fn parsed(cwd: Option<&str>) -> Call {
+    let mut args = json!({"program": "cargo", "args": ["test"]});
+    if let Some(cwd) = cwd {
+        args["cwd"] = Value::from(cwd);
+    }
+    let none = Default::default();
+    crate::core::ai::tools::parse_call_in("run_command", &args, &none, exec_set()).unwrap()
+}
+
+// Spec ("Empty cwd"): `""` is the call that leaves `cwd` out, in the record
+// of the call, in the question and in where it starts.
+#[tokio::test]
+async fn an_empty_cwd_is_the_same_call_as_none() {
+    assert_eq!(parsed(Some("")), parsed(None));
+    assert_ne!(parsed(Some(" ")), parsed(None));
+    let w = runnable(HELPER, gate());
+    let mut seen = Vec::new();
+    for cwd in [None, Some("")] {
+        let asks = Asks::new(Decision::Sent);
+        let (d, _rx) = w.turn(&w.proj, asks.clone(), exec_set());
+        let out = d.call(parsed(cwd)).await;
+        assert!(
+            out.text.contains(&format!("{}\n", w.proj.display())),
+            "{cwd:?}: {}",
+            out.text
+        );
+        seen.push(asks.asked());
+    }
+    assert_eq!(seen[0], seen[1]);
 }

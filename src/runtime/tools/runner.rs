@@ -12,7 +12,7 @@ use std::fs::File;
 use std::future::Future;
 use std::io;
 use std::io::Read;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -59,6 +59,9 @@ pub struct Job {
     /// The canonical project root: the one `rwx` folder.
     pub root: PathBuf,
     pub cwd: PathBuf,
+    /// `cwd`, held open since it was approved: the program starts in this
+    /// folder, not in whatever the path leads to by then.
+    pub dir: Arc<OwnedFd>,
     /// The private `TMPDIR`, already in `spec.rw`. Removed when the run ends.
     pub scratch: Scratch,
     pub timeout: Duration,
@@ -268,6 +271,7 @@ pub async fn run_jailed(
         },
         Some(report),
         None,
+        Some(job.dir.as_fd()),
     )
     .await;
     let done = match started {
@@ -346,7 +350,7 @@ const CHUNK: usize = 16 * 1024;
 /// Starts `run`, reads its output until it ends and reaps it. Dropping the
 /// future kills the whole process group.
 pub async fn spawn_core(run: Run) -> io::Result<Done> {
-    spawn_with(run, None, None).await
+    spawn_with(run, None, None, None).await
 }
 
 /// [`spawn_core`] for the network step of remote git (#973), which runs
@@ -355,7 +359,7 @@ pub async fn spawn_core(run: Run) -> io::Result<Done> {
 /// leader is also the group leader, so the group kill works) and no file it
 /// writes may pass `fsize` bytes (a hostile pack cannot fill the disk).
 pub async fn spawn_net(run: Run, fsize: u64, data: Option<u64>) -> io::Result<Done> {
-    spawn_with(run, None, Some((fsize, data))).await
+    spawn_with(run, None, Some((fsize, data)), None).await
 }
 
 /// [`spawn_core`], handing the program `status` as descriptor [`STATUS_FD`]
@@ -364,19 +368,27 @@ async fn spawn_with(
     run: Run,
     status: Option<io::PipeWriter>,
     caps: Option<(u64, Option<u64>)>,
+    dir: Option<BorrowedFd<'_>>,
 ) -> io::Result<Done> {
     let started = Instant::now();
     let (reader, writer) = io::pipe()?;
     let mut command = Command::new(&run.program);
     command
         .args(&run.argv)
-        .current_dir(&run.cwd)
         .env_clear()
         .envs(run.env.iter().map(|(name, value)| (name, value)))
         .stdin(Stdio::null())
         .stdout(writer.try_clone()?)
         .stderr(writer)
         .kill_on_drop(true);
+    // A held folder takes the place of `run.cwd`, before any descriptor is
+    // moved by the steps below.
+    match dir {
+        Some(dir) => crate::runtime::proc::start_in(&mut command, dir.as_raw_fd()),
+        None => {
+            command.current_dir(&run.cwd);
+        }
+    }
     match caps {
         None => {
             command.process_group(0);

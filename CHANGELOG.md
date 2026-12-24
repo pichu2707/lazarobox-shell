@@ -15,6 +15,11 @@ baseline.
 - **`git_commit` says when a commit may exist (#1067, third part).** HEAD is read before and after the commit. A commit that was made while git did not end well (a hook that hangs, the 120 s limit), a success that left HEAD where it was, and a HEAD that cannot be read afterwards are `unconfirmed:` results that say to look with `git_log` and `git_status` before committing again, instead of `git failed` or a plain success. A HEAD that moved is told as your commit, and a reset is suggested, only when its parent and message are the approved ones.
 - **`git_push` says whether the push happened (#1067, third part).** It is judged by what the remote answered for the branch. A rejection and a failure before any data went out are `refused:`; a timeout while sending, an end with no clear answer and a push whose tip lazarobox could not record are `unconfirmed:` and say to run `git_fetch` to look before any new push. A `remote failed to report status` is no longer told as a rejection.
 
+### Fixed
+
+- **A command accepts an absolute `cwd` inside the project, or an empty one (#441).** Models that copy a full path, or send `""` for the chat folder, no longer get `path not available`; paths outside the project are refused as before, and the question names the folder the command will run in.
+- **A command starts in the folder you approved, or does not start.** If that folder changes while the question is open, nothing runs and the model is told to call again.
+
 ## [1.65.0] - 2026-12-23
 
 ### Added

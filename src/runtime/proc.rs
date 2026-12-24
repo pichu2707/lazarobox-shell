@@ -31,6 +31,22 @@ pub fn hand_over(command: &mut tokio::process::Command, fd: std::os::fd::RawFd, 
     }
 }
 
+/// Starts the program of `command` in the folder `dir` is open on, whatever
+/// the path of that folder leads to by then. The parent keeps `dir` open until
+/// the program has started.
+pub fn start_in(command: &mut tokio::process::Command, dir: std::os::fd::RawFd) {
+    // SAFETY: between fork and exec only `fchdir` runs (async-signal-safe),
+    // on a descriptor the parent keeps open.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::fchdir(dir) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
 /// Kills a process group on `kill()` or, while still armed, on drop.
 ///
 /// Put it after the `Child` it guards so it drops first: a dropped future then
