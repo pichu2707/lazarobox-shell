@@ -314,6 +314,8 @@ impl App {
         }
         let chat = self.panes.get(&pane).and_then(PaneState::chat_state);
         let Some(board) = self.tasks.as_mut().filter(|_| chat.is_some()) else {
+            // The rest of a hold on the board does not answer what it asks.
+            self.held_exit = self.hold.code();
             return self.show_pane(pane);
         };
         board.beside = Some(pane);

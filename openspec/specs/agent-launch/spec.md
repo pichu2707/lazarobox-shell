@@ -263,7 +263,7 @@ Jump from the board (`g`, or `Enter` on a terminal agent) follows the board's ag
 - THEN a notice says the agent is gone and the board stays open
 
 ### Requirement: A launched chat opens beside the board
-When a launch made from the board is recorded, the new lazarobox chat MUST be drawn beside the board with the keys left on the board, and the board MUST stay open. When a chat beside has the keys, or the board has a field or a question open, the panel MUST NOT change and a notice MUST name the tab of the new agent. In a narrow terminal the board stays and a notice names `Enter`. A terminal agent MUST be shown in its own tab, and the board closes. A chat that gets the task text in its input line MUST show its conversation, not its conversation list, so that `Enter` on the task and then `Enter` in the chat send it, and a notice MUST say those keys.
+When a launch made from the board is recorded, the new lazarobox chat MUST be drawn beside the board with the keys left on the board, and the board MUST stay open. When a chat beside has the keys, or the board has a field or a question open, the panel MUST NOT change and a notice MUST name the tab of the new agent. In a narrow terminal the board stays and a notice names `Enter`. A terminal agent MUST be shown in its own tab, and the board closes; a key still held from the board MUST NOT be typed into it, as long as its repeats come within 500 ms of each other and of the key. A first repeat that comes later than that, once the tab is open, counts as a new key and can still be typed. A chat that gets the task text in its input line MUST show its conversation, not its conversation list, so that `Enter` on the task and then `Enter` in the chat send it, and a notice MUST say those keys.
 
 #### Scenario: On the board with the agent beside [auto]
 - GIVEN 165 columns and a launch approved with `y`
@@ -274,6 +274,11 @@ When a launch made from the board is recorded, the new lazarobox chat MUST be dr
 - GIVEN the chat of #1 beside with the keys and a launch of #3 that ends
 - WHEN the save arrives
 - THEN #1 is still beside with the keys and the notice names #3 and its tab
+
+#### Scenario: A held key and the tab of a terminal agent [auto]
+- GIVEN `y` or `Enter` kept down on the board since it launched a terminal agent, its first repeat at most 500 ms later or before the tab opens
+- WHEN its tab opens
+- THEN the repeats are not sent to the program, and the same key pressed after it is let go is
 
 ### Requirement: Launching a blocked task needs a confirmation (D2)
 When the task is blocked (see task-dependencies, including `blocked · cycle`), launching an agent MUST ask a confirmation after the picker choice and before the disk warning, the second-agent confirmation, any worktree creation or any spawn. The text MUST name the blockers by id with their `(deleted)` or `(closed)` suffixes (ids only, never titles) and ask for `y`. Only an unmodified lowercase `y` confirms; any other key cancels with a notice and changes nothing. A held `y` MUST act once and never decide the confirmation by repeating. The confirmation MUST apply to the chat and to every terminal agent, and MUST NOT apply to a task that is not blocked. Confirming MUST only continue the normal launch; it MUST NOT change any edge or state beyond what a launch does. The worktree question that this `y` leads to MUST take no key for 0.8 s but `Esc` and `Ctrl+C`; each key it did not take MUST start that time again and say `Prompt just opened: answer again in a moment`, so that the same `y` kept down never makes the worktree. A worktree question opened with no such `y` keeps its rules. In a repo with no commit the first-commit question comes instead (see task-board): it and the worktree question after that commit wait their 0.8 s once, and a key pressed too soon does not start it again.
