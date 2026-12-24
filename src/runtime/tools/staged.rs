@@ -78,11 +78,19 @@ impl StagedView {
         roots.judge_real(&path).then_some(path)
     }
 
-    /// The staged text of the file `input` names. A git setting is never one.
-    pub(super) fn file(&self, roots: &SecretRoots, origin: &Path, input: &str) -> Option<&str> {
-        let path = Self::locate(roots, origin, input)?;
-        (!is_git_secret(&path))
-            .then(|| self.files.get(&path).map(String::as_str))
+    /// The staged text of `real`, the file the caller resolved `input` to:
+    /// the lookup follows no link again. A git setting is never one.
+    pub(super) fn file_at(
+        &self,
+        roots: &SecretRoots,
+        origin: &Path,
+        input: &str,
+        real: &Path,
+    ) -> Option<&str> {
+        // The gates of [`locate`](Self::locate), on the path already resolved.
+        display_target(roots.home(), origin, input)?;
+        (roots.judge_real(real) && !is_git_secret(real))
+            .then(|| self.files.get(real).map(String::as_str))
             .flatten()
     }
 

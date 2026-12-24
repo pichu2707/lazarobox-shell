@@ -190,6 +190,20 @@ Tools MUST only return or open paths inside `$HOME` (absolute, or `~`-relative a
 - WHEN `list_dir` is called on `~/dev/current`
 - THEN the entries of the real directory are returned
 
+#### What a read question names
+
+A question about a `read_file`, or about an edit of a file, MUST name the path as written, with `.` and `..` folded by text, only when the disk leads there by that name: no link below the chat folder or below `$HOME` on the way (links in those two folders themselves do not count). Otherwise, as with a link that leads elsewhere or `..` after a link, it MUST name the real path. After the `y` the call MUST read the real file the question named, or nothing: when the path then leads elsewhere, the result MUST say that nothing was read. A local read that nobody is asked about, because it is inside the chat's root, MUST stay inside that root whatever the disk does before the open. A `grep` that was asked about MUST search nothing when the chat folder then leads elsewhere. A review worker, which is asked nothing, MUST likewise read only the file its run's scope was judged for, or nothing. `find_dir`, `list_dir` and `glob` ask nothing and are not changed by this requirement.
+
+#### Scenario: A link that leads outside is named by its target [auto]
+- GIVEN `<root>/docs/link -> $HOME/private/sub` and `$HOME/private/notes.txt`
+- WHEN `read_file` is called on `docs/link/../notes.txt`
+- THEN the question, when there is one, names `$HOME/private/notes.txt`, never `<root>/docs/notes.txt`
+
+#### Scenario: A link retargeted while the question is open [auto]
+- GIVEN an open question about a link
+- WHEN the link is pointed at another file and the user answers `y`
+- THEN no file is read and the result says so
+
 #### Scenario: Path swapped after the check [design-confirm]
 - GIVEN a path that is replaced by a symlink to an excluded file between the check and the open
 - WHEN `read_file` runs

@@ -65,7 +65,7 @@ use crate::{
             label,
             mcp::refusal_text,
             panes::{self, Roster},
-            paths::{REFUSED, display_target, is_env_template},
+            paths::{REFUSED, is_env_template, named_target},
             registry::FamilySet,
             report::{self, RunReport},
             stage::StageKey,
@@ -910,6 +910,8 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
     // How an answer of the approval mode is taken: only as the facts this
     // ask carried allow.
     let mut unprompted = Unprompted::Never;
+    // Where the call may lead once it runs.
+    let mut within = Within::Anywhere;
     // A GitHub read: what the checks before the prompt found and the keys
     // the answer is remembered under. A GitHub read or a draft: the reason
     // of a decline made earlier in this turn.
@@ -924,7 +926,9 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
     };
     if let Ok(valid) = &checked {
         let home = host.home.as_deref().map(Path::new);
-        let shown = |path: &str| home.and_then(|home| display_target(home, &scope.origin, path));
+        // What a question about a path names, and the real file behind it.
+        let named =
+            |path: &str| home.map_or((None, None), |home| named_target(home, &scope.origin, path));
         match (valid, scope.locality, &scope.read_scope) {
             // A worker read runs unasked inside its run's scope (D6). Outside
             // it, or when the scope grants nothing, it asks as the same chat
@@ -939,7 +943,7 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
             // its review (S7b).
             (Call::ReadFile { path, .. }, _, Some(worker)) if scope.sees_stage() => {
                 match files::review_reach(&host, &scope, path).await {
-                    files::ReviewRead::Allowed => {}
+                    files::ReviewRead::Allowed(real) => within = Within::Named(Some(real)),
                     // A probe is refused with its reason and counts for nothing.
                     files::ReviewRead::Refused => checked = Err(OUT_OF_REVIEW_SCOPE.into()),
                     files::ReviewRead::RefusedStaged => {
@@ -972,8 +976,15 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                     files::reach(&host, &scope, path).await
                 };
                 let cloud = scope.reads_ask(locality);
+                // A read nobody is asked about stays in the root, whatever
+                // the disk does before it is opened.
+                if scoped.is_none() {
+                    within = Within::Root;
+                }
                 if scoped.is_none() && (cloud || reach == Reach::Other) {
-                    match shown(path) {
+                    let (shown, real) = named(path);
+                    within = Within::Named(real);
+                    match shown {
                         Some(shown) => {
                             if cloud {
                                 approves = Some(shown.clone());
@@ -1012,9 +1023,11 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                 if overwrites
                     || (matches!(valid, Call::EditFile { .. }) && edit_asks(locality, path)) =>
             {
-                match shown(path) {
+                let (shown, real) = named(path);
+                match shown {
                     Some(shown) => {
                         if !files::lock_set(&scope.allowed).contains(&shown) {
+                            within = Within::Named(real);
                             ask = Some(ApprovalAsk::read(shown.clone()));
                         }
                         approves = Some(shown);
@@ -1115,6 +1128,7 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
             // approval mode lets only the search of a concrete root go.
             (Call::Grep { .. }, locality, _) if scope.reads_ask(locality) => {
                 let found = files::search_reach(&host, &scope).await;
+                within = Within::Named(scope.origin.canonicalize().ok());
                 ask = ask_for(valid, Locality::Cloud);
                 if let Some(ApprovalAsk::Search { reach, .. }) = ask.as_mut() {
                     *reach = found;
@@ -1557,7 +1571,7 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                 (Decision::Unprompted, call @ (Call::ReadFile { .. } | Call::Grep { .. }))
                     if unprompted == Unprompted::AsIs =>
                 {
-                    files::run(&host, &scope, call).await
+                    files::run_within(&host, &scope, call, within.clone()).await
                 }
                 // The standing answer is for a pane's batch, which took the first
                 // arm: for any other call it is no one's consent.
@@ -1571,13 +1585,6 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                         // Exactly what the scope allowed, paged like any read:
                         // resolving the request again would reopen the race it
                         // closed.
-                        //
-                        // A review worker (read-only, with its proposer's batch to
-                        // look at, S7b) reads through the staged view instead,
-                        // kept in the root: the staged text is not on disk.
-                        (_, Call::ReadFile { .. }) if scope.sees_stage() => {
-                            files::run_within(&host, &scope, call, Within::Root).await
-                        }
                         (Some((roots, real)), Call::ReadFile { lines, .. }) => {
                             let limits = host.limits.clone();
                             match super::read_in_scope(roots, real, *lines, limits).await {
@@ -1591,7 +1598,10 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                                 }
                             }
                         }
-                        _ => files::run(&host, &scope, call).await,
+                        // A review worker lands here too: it reads through
+                        // the staged view, and only the file it was judged
+                        // for.
+                        _ => files::run_within(&host, &scope, call, within.clone()).await,
                     }
                 }
             }
@@ -1662,6 +1672,8 @@ mod memory_note_tests;
 mod orchestra_tests;
 #[cfg(test)]
 mod panes_tests;
+#[cfg(test)]
+mod read_named_tests;
 #[cfg(test)]
 mod restore_tests;
 #[cfg(test)]

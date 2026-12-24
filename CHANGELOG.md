@@ -19,6 +19,7 @@ baseline.
 
 - **A command accepts an absolute `cwd` inside the project, or an empty one (#441).** Models that copy a full path, or send `""` for the chat folder, no longer get `path not available`; paths outside the project are refused as before, and the question names the folder the command will run in.
 - **A command starts in the folder you approved, or does not start.** If that folder changes while the question is open, nothing runs and the model is told to call again.
+- **A question to read or edit a file names the real file.** After your `y` that file is the one read, or nothing is read; a read that asks nothing because it is in the chat folder stays in it.
 
 ## [1.65.0] - 2026-12-23
 

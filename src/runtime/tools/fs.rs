@@ -113,6 +113,8 @@ pub enum Failure {
     NotReadTool,
     /// A `grep` pattern that is too long or not a valid expression.
     BadPattern,
+    /// The path no longer leads to the file the question named.
+    Moved,
 }
 
 impl Failure {
@@ -127,6 +129,7 @@ impl Failure {
             Failure::EmptyQuery => "the query is empty",
             Failure::NotReadTool => "not a read tool",
             Failure::BadPattern => "the pattern is not a valid expression",
+            Failure::Moved => MOVED,
         }
     }
 }
@@ -282,7 +285,7 @@ pub fn execute_over(
 }
 
 /// Where a `read_file` may lead. The other tools keep their own bounds.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Within {
     /// Anywhere the path guard allows.
     Anywhere,
@@ -290,7 +293,14 @@ pub enum Within {
     /// the path the read opens: a read the approval mode let go because it
     /// stayed in the root.
     Root,
+    /// Only the real path the question named, `None` when it could not be
+    /// told. A `grep` must still find the root of the chat there.
+    Named(Option<PathBuf>),
 }
+
+/// What the model is told when [`Within::Named`] does not hold.
+pub(crate) const MOVED: &str =
+    "the path leads elsewhere than the question named: nothing was read; ask again";
 
 /// `execute_over` with a `read_file` kept [`Within`] a bound.
 pub fn execute_within(
@@ -303,6 +313,12 @@ pub fn execute_within(
 ) -> Result<String, Failure> {
     let roots = load_roots(env)?;
     let budget = Budget::new(limits, cancel);
+    // A search asked about walks the chat's root: still the one asked about.
+    if let (Within::Named(named), Call::Grep { .. }) = (&within, call)
+        && env.origin.canonicalize().ok() != *named
+    {
+        return Err(Failure::Moved);
+    }
     match call {
         Call::ReadFile { path, lines } => {
             read_file(&roots, env, path, *lines, limits, view, within)
@@ -431,17 +447,29 @@ fn read_file(
     view: Option<&StagedView>,
     within: Within,
 ) -> Result<String, Failure> {
-    let root = match within {
-        Within::Anywhere => None,
+    let root = match &within {
         Within::Root => Some(env.origin.canonicalize().map_err(|_| Failure::Refused)?),
+        Within::Named(named) if real_target(roots, &env.origin, path) != *named => {
+            return Err(Failure::Moved);
+        }
+        Within::Anywhere | Within::Named(_) => None,
     };
     let inside = |real: &Path| root.as_ref().is_none_or(|root| real.starts_with(root));
+    #[cfg(test)]
+    hooks::fire(&env.origin);
     // A staged text goes through the same cut, clean and redaction as a file.
     // It is in memory, so judging where it would be written is enough.
-    let staged = view.and_then(|v| v.file(roots, &env.origin, path));
-    if let Some(text) = staged.filter(|_| {
-        root.is_none() || real_target(roots, &env.origin, path).is_some_and(|real| inside(&real))
-    }) {
+    // Looked up under one resolution of the path, the one judged here: the
+    // named file when there is one, never the path followed again.
+    let staged = view.and_then(|view| {
+        let real = match &within {
+            Within::Named(named) => named.clone(),
+            Within::Anywhere | Within::Root => real_target(roots, &env.origin, path),
+        }?;
+        view.file_at(roots, &env.origin, path, &real)
+            .filter(|_| inside(&real))
+    });
+    if let Some(text) = staged {
         let bytes = text.as_bytes().to_vec();
         let body = match window {
             Some(window) => window_text(bytes, window, limits),
@@ -449,14 +477,17 @@ fn read_file(
         }?;
         return Ok(format!("{MARKER}\n{body}"));
     }
-    #[cfg(test)]
-    hooks::fire(&env.origin);
     let PathVerdict::Allowed(real) = resolve(roots, &env.origin, path) else {
         return Err(Failure::Refused);
     };
     // Kept in the root: judged on the real path, which the open proves.
     if !inside(&real) {
         return Err(Failure::Refused);
+    }
+    // Looked up again: it must still be the path that was named. The open
+    // follows no link, so what it opens is that path or nothing.
+    if matches!(&within, Within::Named(named) if named.as_ref() != Some(&real)) {
+        return Err(Failure::Moved);
     }
     read_real(roots, &real, window, limits)
 }

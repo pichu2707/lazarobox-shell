@@ -244,12 +244,49 @@ pub fn normalize(path: &Path) -> PathBuf {
     out
 }
 
-/// The path a read ask shows: `input` resolved against `origin` and `home` by
-/// text alone, the same way [`resolve`] does before it checks the disk. `None`
-/// when the result would not read the same once it is sanitized for display
-/// (too long, control, bidi or zero-width characters, a secret-looking run,
-/// not UTF-8): the user must never approve a path that differs from the one
-/// that is opened, so such a call is refused instead of asked.
+/// What a question about `input` names: the path to show, and the real file
+/// it stands for, which alone may be read after the answer.
+///
+/// The text of [`display_target`] is shown when the disk leads there by that
+/// name: no link below `origin` or below `home` on the way (links in those
+/// two folders themselves do not count). Otherwise, as with `..` after a link
+/// or a link to another place, the real path is shown.
+///
+/// `shown` is `None` when the path cannot be shown as it is. `real` follows
+/// every link, a file that does not exist under its deepest real folder, and
+/// is `None` when that cannot be told.
+pub fn named_target(home: &Path, origin: &Path, input: &str) -> (Option<String>, Option<PathBuf>) {
+    let full = expand_tilde(home, input).map(|path| match path.is_absolute() {
+        true => path,
+        false => origin.join(path),
+    });
+    let Some(full) = full else {
+        return (None, None);
+    };
+    let text = normalize(&full);
+    let real = canonical_new(&full);
+    let by_name = |base: &Path, real: &Path| {
+        let rest = text.strip_prefix(normalize(base));
+        rest.is_ok_and(|rest| {
+            base.canonicalize()
+                .is_ok_and(|base| base.join(rest) == real)
+        })
+    };
+    let shown = match &real {
+        Some(real) if *real != text && !by_name(origin, real) && !by_name(home, real) => real
+            .to_str()
+            .and_then(|real| display_target(home, origin, real)),
+        _ => display_target(home, origin, input),
+    };
+    (shown, real)
+}
+
+/// `input` resolved against `origin` and `home` by text alone, the same way
+/// [`resolve`] does before it checks the disk. `None` when the result would
+/// not read the same once it is sanitized for display (too long, control,
+/// bidi or zero-width characters, a secret-looking run, not UTF-8). Text
+/// alone does not say which file is opened: a question names
+/// [`named_target`].
 pub fn display_target(home: &Path, origin: &Path, input: &str) -> Option<String> {
     let expanded = expand_tilde(home, input)?;
     let full = if expanded.is_absolute() {
