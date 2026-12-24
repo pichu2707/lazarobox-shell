@@ -1235,48 +1235,13 @@ The dialog MUST be state of the chat pane drawn over its composer, like the pend
 - WHEN the dialog is rendered
 - THEN no control or escape character is drawn
 
-### Requirement: The GitHub hint
-When the chat is open, tools are on, the GitHub tools are off (no toggle, no grant), the chat folder is in a repository whose `origin` is on `github.com`, and the pane has not shown the hint for that repository yet, the pane MUST show one visible guidance row above the composer that suggests typing `/github` and names the repository. The hint MUST be shown at most once per chat pane for each repository, MUST NOT be shown again after a decline or a grant, and MUST NOT be shown when the toggle is on, a grant exists, tools are off, `origin` is missing or not on GitHub, the folder is unknown, or the chat was launched from the task board (there `/github` typed by the user MUST keep working). After a folder change (see chat-folder) to another repository the hint MAY show once for that one. The hint is guidance above the composer, not a line of the transcript: not stored, not sent to any engine, not part of any request, so the model never sees it. It MUST NOT block the render thread or the event loop, MUST NOT use the network and MUST NOT open the dialog. It MUST fit one line at 80 columns, MUST shorten by dropping the repository name before it cuts the word `/github`, and MUST be ASCII only on `TERM=linux`.
+### Requirement: No GitHub suggestion
+Opening a chat, changing its folder or changing a setting MUST NOT read the `origin` of the folder, and MUST NOT show any line or guidance that suggests `/github` or mentions the repository. The `origin` is read only when the user types `/github` (see The `/github` command). `/github` MUST stay findable: the chat key table of the README and the caution line of the `GitHub` row of the Tools tab name it.
 
-#### Scenario: Hint shown [auto, TestBackend + insta]
-- GIVEN a chat in a clone whose `origin` is `github.com/o/r`, tools on, the GitHub tools off
-- WHEN the pane is shown
-- THEN one guidance row above the composer suggests `/github` and names `o/r`, and no dialog is open
-
-#### Scenario: Hint shown once [auto]
-- GIVEN the hint was shown
-- WHEN the user sends five messages, switches tabs and back, and the pane redraws
-- THEN the hint line is shown no more than once for `o/r`
-
-#### Scenario: No hint after decline or grant [auto]
-- GIVEN the hint was shown and `/github` was declined, and in another run granted
-- WHEN a new message is sent
-- THEN no hint appears again for `o/r`
-
-#### Scenario: No hint when it does not apply [auto]
-- GIVEN each of: the toggle on; a grant; tools off; no `origin`; `origin` on `gitlab.com`; an unknown folder
-- WHEN the pane is shown
-- THEN no hint appears
-
-#### Scenario: No hint in a task chat [auto]
-- GIVEN a chat launched from the task board in a worktree whose `origin` is `github.com/o/r`
-- WHEN the pane is shown
-- THEN no hint appears, and `/github` typed there still reads the origin for the dialog
-
-#### Scenario: Model never sees the hint [auto]
-- GIVEN the hint was shown
-- WHEN the next request is built and the store is read
-- THEN neither holds the hint text
-
-#### Scenario: Hint at 80 columns and TERM=linux [auto, TestBackend + insta]
-- GIVEN a width of 80 and a long repository name, and in another run a `linux` console
-- WHEN the hint is rendered
-- THEN it takes one line, `/github` is intact, and on the console it is ASCII only
-
-#### Scenario: New repository after /cd [auto]
-- GIVEN the hint was shown for `o/a`, with a grant for `o/a` in another run, and the folder changes to a clone of `o/b`
-- WHEN the pane is shown
-- THEN the grant has ended and the hint may show once for `o/b`
+#### Scenario: A new chat reads no origin [auto]
+- GIVEN tools on and the GitHub tools off
+- WHEN a chat opens and its folder changes
+- THEN no origin probe is asked for and no guidance about `/github` is shown
 
 ### Requirement: read_pane approval preview
 A pending `read_pane` approval MUST be drawn as a scrollable preview of the EXACT text that would be sent: after `redact(clean())`, with the truncation marker if any, and naming the pane (`read pane N`). The preview MUST scroll with the keys the prompt shows, and the same frozen value MUST be what is drawn and what `y` sends. The preview reuses the batch-review view: `y` stays locked until every line has been seen (scrolled to), then arms after the arming delay, as in the existing batch review. Keys `n`, Esc and Ctrl+C deny; the arming delay of the Approval prompt applies. The composer text and cursor MUST be kept. The model's text is untrusted: control and escape sequences MUST NOT reach the terminal.

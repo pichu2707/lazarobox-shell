@@ -106,19 +106,6 @@ fn the_turn_carries_the_source_that_requires_local() {
     );
 }
 
-#[test]
-fn the_github_hint_is_not_shown_in_a_marked_folder() {
-    let mut a = app_in(false);
-    a.ai.set_toggle(ToolToggle::Github, false);
-    let repo = "acme/app".to_owned();
-    a.github_repos.insert(id2(), repo);
-    assert!(a.github_hint(id2()).is_some(), "control: unmarked");
-    let mut a = app_in(true);
-    a.ai.set_toggle(ToolToggle::Github, false);
-    a.github_repos.insert(id2(), "acme/app".to_owned());
-    assert_eq!(a.github_hint(id2()), None);
-}
-
 // The calls no chat owns follow the global switch alone (S5 stays global).
 #[test]
 fn update_checks_and_the_newer_build_ignore_the_project_rule() {

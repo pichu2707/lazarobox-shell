@@ -340,16 +340,14 @@ fn a_chat_still_streams_with_engram_down() {
 }
 
 #[test]
-fn a_directory_that_is_not_a_git_project_says_so_once() {
-    for error in [ProjectError::NotGit, ProjectError::NotGit] {
-        let (mut a, _) = opened(true);
-        a.update(AppEvent::Memory(MemReply::Project {
-            pane: chat_id(),
-            epoch: 0,
-            result: Err(error),
-        }));
-        assert_eq!(systems(&a), ["memory needs a git project"]);
-    }
+fn a_directory_that_is_not_a_git_project_adds_no_line() {
+    let (mut a, _) = opened(true);
+    a.update(AppEvent::Memory(MemReply::Project {
+        pane: chat_id(),
+        epoch: 0,
+        result: Err(ProjectError::NotGit),
+    }));
+    assert_eq!(systems(&a), Vec::<String>::new());
 }
 
 #[test]
@@ -385,7 +383,7 @@ fn a_chat_without_a_directory_is_not_a_git_project_and_asks_for_nothing() {
             _ => None,
         })
         .collect();
-    assert_eq!(lines, ["memory needs a git project"]);
+    assert_eq!(lines, Vec::<&str>::new());
 }
 
 #[test]

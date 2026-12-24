@@ -1353,8 +1353,8 @@ async fn run_loop(
                     folder::Answer::Many(pane, id, found, busy) => {
                         AppEvent::FoldersProbed { pane, id, found, busy }
                     }
-                    folder::Answer::Origin(pane, folder, dialog, repo) => {
-                        AppEvent::OriginProbed { pane, folder, dialog, repo }
+                    folder::Answer::Origin(pane, folder, repo) => {
+                        AppEvent::OriginProbed { pane, folder, repo }
                     }
                     folder::Answer::Repo(pane, cwd, found) => {
                         AppEvent::RepoChecked { pane, cwd, found }
@@ -2399,17 +2399,12 @@ impl Panes {
                         result: Err(crate::core::ai::chat::folder::Refusal::NotFound),
                     }),
                 },
-                Effect::ProbeOrigin {
-                    pane,
-                    folder,
-                    dialog,
-                } => match self.folder_probes.as_ref() {
-                    Some(prober) => prober.start_origin(pane, folder, dialog),
+                Effect::ProbeOrigin { pane, folder } => match self.folder_probes.as_ref() {
+                    Some(prober) => prober.start_origin(pane, folder),
                     // No runtime to read it with: nothing can be granted.
                     None => feedback.push(AppEvent::OriginProbed {
                         pane,
                         folder,
-                        dialog,
                         repo: GhRepo::Unreadable,
                     }),
                 },

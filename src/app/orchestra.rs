@@ -1252,7 +1252,6 @@ impl App {
             self.trust_prompt(id),
             self.delegate_line(id),
             self.board_chat_line(id),
-            self.github_hint(id),
             self.toggle_hint(id),
         ]
         .into_iter()

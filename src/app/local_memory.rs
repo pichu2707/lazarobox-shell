@@ -11,7 +11,7 @@ use crate::core::ai::chat::{
 use crate::core::ai::memory::local::{
     conflict::{self, Verdict},
     note::{NewNote, Origin},
-    port::{Failure, LocalCmd, LocalReply, ModelCall, NO_GIT_LINE, Replace, Root},
+    port::{Failure, LocalCmd, LocalReply, ModelCall, Replace, Root},
     screen::{masked, screen, screen_loaded, screen_trusted},
 };
 use crate::core::ai::tools::memory_note::{
@@ -279,7 +279,7 @@ impl App {
 
     /// A conversation view opened (or changed folder): asks for the notes of
     /// its project, once. Reads only, and never when `[ai.memory] local` is
-    /// off. A view without a directory has no project, and says so.
+    /// off. A view without a directory has no project: `/memory` says so.
     pub(super) fn begin_local_memory(&mut self, id: PaneId) -> Vec<Effect> {
         if !self.ai.memory.local {
             return Vec::new();
@@ -288,7 +288,6 @@ impl App {
             return Vec::new();
         };
         let Some(cwd) = chat.origin_cwd().map(|p| p.to_string_lossy().into_owned()) else {
-            chat.push_system(NO_GIT_LINE);
             chat.set_local_loaded(true);
             self.dirty = true;
             return Vec::new();

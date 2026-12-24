@@ -423,7 +423,7 @@ Notes and conversations have separate lifetimes: a note is distilled knowledge t
 - THEN no prompt is shown, no `DELETE` is sent, and the links of the evicted conversation are removed
 
 ### Requirement: Degradation and hints
-When memory is enabled but not usable, the chat MUST work normally and memory errors MUST NEVER block, delay or fail a reply. For each conversation view the transcript MUST show once the system line `memory unavailable: <reason>` with the reason one of `engram is not running`, `old engram server on :<port>, restart it with 3.x`, `port <port> is not engram`, `engram did not answer`, `engram not found on PATH`, `engram on PATH is 1.x; upgrade it`, `could not start engram` (optionally followed by `: <short hint>`, the sanitized last line of the `engram serve` log or a short lowercase errno-style text such as `permission denied`, at most 120 characters) or `engram on PATH changed; not started` (the binary on PATH is no longer the file the user was shown at the offer). A project that is not a git project (`dir_basename` or `ambiguous`) MUST show instead, once, the system line `memory needs a git project` (without the `memory unavailable:` prefix). Memory keys (save note, summary) in a state other than ready MUST show the notice `Memory is not ready: <reason>`, request a new health probe (which the worker runs only if at least 10 s passed since the last one), and MUST open nothing. With memory off they show `Memory is off; enable it in the menu (Ctrl+Space m)`. The statusline shows the state (see statusline). A view that waits for a memory reply (project or context) MUST give up after 5 seconds without one and treat it as `engram did not answer`: the worker can drop a `Busy` reply when its reply channel is full, so no view may wait without a bound.
+When memory is enabled but not usable, the chat MUST work normally and memory errors MUST NEVER block, delay or fail a reply. For each conversation view the transcript MUST show once the system line `memory unavailable: <reason>` with the reason one of `engram is not running`, `old engram server on :<port>, restart it with 3.x`, `port <port> is not engram`, `engram did not answer`, `engram not found on PATH`, `engram on PATH is 1.x; upgrade it`, `could not start engram` (optionally followed by `: <short hint>`, the sanitized last line of the `engram serve` log or a short lowercase errno-style text such as `permission denied`, at most 120 characters) or `engram on PATH changed; not started` (the binary on PATH is no longer the file the user was shown at the offer). A project that is not a git project (`dir_basename` or `ambiguous`) is not a failure: it MUST NOT add any system line; memory is unavailable for that view with the reason `memory needs a git project`, which the memory keys and the statusline state. Memory keys (save note, summary) in a state other than ready MUST show the notice `Memory is not ready: <reason>`, request a new health probe (which the worker runs only if at least 10 s passed since the last one), and MUST open nothing. With memory off they show `Memory is off; enable it in the menu (Ctrl+Space m)`. The statusline shows the state (see statusline). A view that waits for a memory reply (project or context) MUST give up after 5 seconds without one and treat it as `engram did not answer`: the worker can drop a `Busy` reply when its reply channel is full, so no view may wait without a bound.
 
 #### Scenario: Engram down, chat works [auto]
 - GIVEN nothing on the memory port and memory enabled
@@ -433,7 +433,7 @@ When memory is enabled but not usable, the chat MUST work normally and memory er
 #### Scenario: Each reason [auto]
 - GIVEN health and project results for down, old, foreign, a non-git project (`dir_basename`, `ambiguous`), timeout and missing binary
 - WHEN each conversation view opens
-- THEN the line carries the matching reason
+- THEN the line carries the matching reason, and the non-git project adds no line
 
 #### Scenario: A lost reply gives up after a bounded wait [auto]
 - GIVEN a conversation view waiting for the project or the context of memory, and the worker never answers (its queue was full and the `Busy` reply could not be delivered, or the worker is gone)
@@ -486,7 +486,7 @@ The engram project used by a chat (project resolution, the context block, the me
 #### Scenario: Non-git target [auto]
 - GIVEN a chat with memory ready
 - WHEN the folder changes to a directory that is not a git project
-- THEN the old memory line and block are removed and `memory needs a git project` is shown once
+- THEN the old memory line and block are removed and no line is added
 
 #### Scenario: Notes after a change [auto]
 - GIVEN a note linked under project A and a change to project B

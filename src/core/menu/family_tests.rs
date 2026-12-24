@@ -186,7 +186,7 @@ fn only_the_rows_that_change_files_or_run_code_carry_a_caution() {
     // Its own hint: GitHub only reads, so the "change files" caution is untrue.
     let hint = on("GitHub").caution().unwrap();
     assert_ne!(Some(hint), on("Write").caution());
-    assert_eq!(hint, "Reads issues and PRs in chat only; locks auto-run");
+    assert_eq!(hint, "Issues and PRs in chat, or /github; locks auto-run");
     assert!(hint.is_ascii() && hint.len() <= 44 + 8, "{hint}");
     // #973 (S3): the git rows say what reaches the workers.
     let git = on("Git").caution().unwrap();

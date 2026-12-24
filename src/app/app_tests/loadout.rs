@@ -609,40 +609,6 @@ fn a_failed_reread_refuses_the_launch() {
     assert!(a.board().is_some_and(|b| b.prompt(80).is_some()));
 }
 
-// Review S6: the GitHub hint never offers `/github` to a chat whose loadout
-// leaves it out.
-#[test]
-fn the_github_hint_is_not_shown_when_the_loadout_leaves_github_out() {
-    use crate::core::ai::tools::github::{GhRepo, slug_of};
-    let probe = |a: &mut App| {
-        let folder = chat(a, id2()).origin_cwd().expect("a folder").to_path_buf();
-        let repo = GhRepo::Found(slug_of("https://github.com/o/r.git").unwrap());
-        a.update(AppEvent::OriginProbed {
-            pane: id2(),
-            folder,
-            dialog: false,
-            repo,
-        });
-    };
-    let mut a = tools_app();
-    a.panes.get_mut(&id2()).unwrap().size.cols = 100;
-    probe(&mut a);
-    assert!(a.github_hint(id2()).is_some(), "without a loadout it shows");
-    let mut a = tools_app();
-    a.panes.get_mut(&id2()).unwrap().size.cols = 100;
-    hold(&mut a, read_only());
-    probe(&mut a);
-    assert_eq!(a.github_hint(id2()), None);
-    a.github_probed.remove(&id2());
-    assert!(a.probe_hint(id2()).is_none());
-    // A loadout that names github keeps the hint.
-    let mut a = tools_app();
-    a.panes.get_mut(&id2()).unwrap().size.cols = 100;
-    hold(&mut a, caps(json!({"families": ["github"]})));
-    probe(&mut a);
-    assert!(a.github_hint(id2()).is_some());
-}
-
 // Review S7: the loadout alone decides what it leaves out; local-only is its
 // own rule.
 #[test]

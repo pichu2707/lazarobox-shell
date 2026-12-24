@@ -679,18 +679,18 @@ async fn a_prober_reads_the_origin_off_the_loop_and_names_the_folder() {
     let (tx, mut rx) = tokio::sync::mpsc::channel(4);
     let prober = Prober::new(f.env.clone(), tx);
     let pane = crate::core::layout::PaneId::FIRST;
-    prober.start_origin(pane, project.clone(), true);
-    let Some(Answer::Origin(got_pane, folder, dialog, repo)) = rx.recv().await else {
+    prober.start_origin(pane, project.clone());
+    let Some(Answer::Origin(got_pane, folder, repo)) = rx.recv().await else {
         panic!("expected an origin answer");
     };
-    assert_eq!((got_pane, folder.clone(), dialog), (pane, project, true));
+    assert_eq!((got_pane, folder.clone()), (pane, project));
     assert_eq!(repo.to_string(), "o/r");
-    // Another folder, another answer: no repository, and `dialog` is carried.
-    prober.start_origin(pane, f.root.join("srv/x"), false);
-    let Some(Answer::Origin(_, folder, dialog, repo)) = rx.recv().await else {
+    // Another folder, another answer: no repository.
+    prober.start_origin(pane, f.root.join("srv/x"));
+    let Some(Answer::Origin(_, folder, repo)) = rx.recv().await else {
         panic!("expected an origin answer");
     };
-    assert_eq!((folder, dialog), (f.root.join("srv/x"), false));
+    assert_eq!(folder, f.root.join("srv/x"));
     assert_eq!(repo, GhRepo::NoRepo);
 }
 

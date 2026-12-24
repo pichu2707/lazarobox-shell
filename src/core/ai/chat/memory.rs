@@ -69,11 +69,12 @@ impl MemoryLine {
 }
 
 /// The system line for a project that cannot be used. A directory that is not
-/// a git project has its own wording; the rest say why memory is unavailable.
-pub fn project_error_line(error: &ProjectError) -> String {
+/// a git project has none: it is not a failure, and the memory keys say it
+/// when asked.
+pub fn project_error_line(error: &ProjectError) -> Option<String> {
     match error {
-        ProjectError::NotGit => Reason::NotGit.line(),
-        ProjectError::Invalid => format!("memory unavailable: {UNEXPECTED_REPLY}"),
+        ProjectError::NotGit => None,
+        ProjectError::Invalid => Some(format!("memory unavailable: {UNEXPECTED_REPLY}")),
     }
 }
 

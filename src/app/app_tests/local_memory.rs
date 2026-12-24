@@ -180,15 +180,10 @@ fn every_outcome_of_a_load_is_a_visible_system_line() {
 }
 
 #[test]
-fn a_folder_without_git_says_so() {
+fn opening_a_chat_in_a_folder_without_git_says_nothing() {
     let (mut a, _) = opened(true);
     a.update(loaded(0, false, 0, 0));
-    assert_eq!(
-        systems(&a),
-        [
-            "memory: no git repository here; nothing is remembered for this folder (after git init, your next message picks it up)"
-        ]
-    );
+    assert_eq!(systems(&a), Vec::<String>::new());
 }
 
 #[test]
@@ -236,16 +231,11 @@ fn a_save_outcome_shows_its_lines_and_never_reaches_the_model() {
 }
 
 #[test]
-fn a_chat_without_a_folder_says_there_is_no_git_project() {
+fn a_chat_without_a_folder_opens_quietly() {
     let mut a = launched(80, 25).with_ai(ai(false));
     a.open_chat(None);
     assert_eq!(a.begin_local_memory(chat_id()), vec![]);
-    assert_eq!(
-        systems(&a),
-        [
-            "memory: no git repository here; nothing is remembered for this folder (after git init, your next message picks it up)"
-        ]
-    );
+    assert_eq!(systems(&a), Vec::<String>::new());
 }
 
 fn failed(failure: Failure) -> AppEvent {
@@ -1010,7 +1000,7 @@ fn outside_a_git_repository_the_panel_says_there_is_no_project() {
     ask_why(&mut a, "/memory");
     assert_eq!(
         body(&a),
-        ["no project: this folder is not in a git repository"]
+        ["nothing is remembered for this folder: no git repository"]
     );
 }
 
