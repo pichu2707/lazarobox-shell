@@ -9,7 +9,7 @@ use crate::core::ai::tools::hint;
 
 /// The start of every text the host or the loop returns for a call that did
 /// not run (pinned by a test against the real constants).
-const REFUSALS: [&str; 19] = [
+const REFUSALS: [&str; 20] = [
     hint::REFUSED,
     "denied: ",
     "the tool failed",
@@ -21,6 +21,7 @@ const REFUSALS: [&str; 19] = [
     "missing argument",
     "argument must be a string",
     "unexpected argument",
+    "wrong argument: ",
     "argument too long",
     "pane must be",
     "scrollback must be",

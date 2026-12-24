@@ -11,7 +11,7 @@ use super::ledger::{
     Row, Unit, Verdict,
 };
 use super::run::{NextTurn, Refusal, Roster, Run, RunLimits, RunState, WorkerEvent};
-use super::tools::{OrchCall, OrchError, parse};
+use super::tools::{BadArg, OrchCall, OrchError, parse};
 use super::worker::{ErrorClass, WorkerStatus};
 use crate::core::ai::chat::engine::Availability;
 use crate::core::ai::config::Task;
@@ -199,11 +199,20 @@ fn the_handoff_call_is_checked_and_a_bad_verdict_becomes_unknown() {
     };
     assert_eq!(note.verdict, Verdict::Unknown);
     for (args, error) in [
-        (json!({}), OrchError::MissingArgument),
-        (json!({ "id": 0 }), OrchError::WrongType),
-        (json!({ "id": 1, "verdict": 3 }), OrchError::WrongType),
-        (json!({ "id": 1, "done": 3 }), OrchError::WrongType),
-        (json!({ "id": 1, "x": 1 }), OrchError::ExtraArgument),
+        (json!({}), OrchError::Arg(BadArg::NoTarget)),
+        (json!({ "id": 0 }), OrchError::Arg(BadArg::Id)),
+        (
+            json!({ "id": 1, "verdict": 3 }),
+            OrchError::Arg(BadArg::NoteType),
+        ),
+        (
+            json!({ "id": 1, "done": 3 }),
+            OrchError::Arg(BadArg::NoteType),
+        ),
+        (
+            json!({ "id": 1, "x": 1 }),
+            OrchError::Arg(BadArg::WorkerExtra),
+        ),
     ] {
         assert_eq!(parse("handoff", &args), Err(error), "{args}");
     }
@@ -215,9 +224,12 @@ fn the_handoff_call_is_checked_and_a_bad_verdict_becomes_unknown() {
     );
     assert_eq!(
         parse("finish", &json!({ "summary": "s", "x": 1 })),
-        Err(OrchError::ExtraArgument)
+        Err(OrchError::Arg(BadArg::FinishExtra))
     );
-    assert_eq!(parse("finish", &json!({})), Err(OrchError::MissingArgument));
+    assert_eq!(
+        parse("finish", &json!({})),
+        Err(OrchError::Arg(BadArg::SummaryMissing))
+    );
 }
 
 // D22 (17.5): an internal worker has no handoff to wait for: finish does not

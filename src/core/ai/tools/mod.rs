@@ -38,8 +38,8 @@ use serde_json::{Map, Value};
 #[cfg(test)]
 use super::orchestra::Toolset;
 use super::orchestra::tools::{
-    BRIEF_KEYS, MAX_BRIEF_FILES, MAX_BRIEF_PATH, MAX_BRIEF_TEXT, MAX_PROMPT_BYTES, MAX_WAIT_IDS,
-    OrchCall, WAIT_MAX_SECS, parse as parse_orchestra,
+    BRIEF_KEYS, BadArg, MAX_BRIEF_FILES, MAX_BRIEF_PATH, MAX_BRIEF_TEXT, MAX_PROMPT_BYTES,
+    MAX_WAIT_IDS, OrchCall, OrchError, WAIT_MAX_SECS, parse as parse_orchestra,
 };
 use registry::{ArgDef, ArgKind, ArgValue, Family, FamilySet, ToolDef, parse_args, schema};
 
@@ -686,6 +686,8 @@ pub enum ToolError {
     NoteRefs,
     /// `memory_note`: an area that is not one short repo-relative line.
     NoteArea,
+    /// An orchestration tool: the argument it names.
+    Orchestra(BadArg),
 }
 
 /// The one required string argument of the 0.18.0 tools.
@@ -1388,7 +1390,16 @@ fn parse_built_in(name: &str, args: &Value, set: FamilySet) -> Result<Call, Tool
         }
         _ => Cow::Borrowed(args),
     };
-    let parsed = parse_args(def.args, &declared, set)?;
+    let parsed = parse_args(def.args, &declared, set).map_err(|error| {
+        // The table refuses `wait` ids or a missing `kind` before the
+        // orchestra parse, which can name the argument. Still refused.
+        if def.family == Family::Orchestra
+            && let Err(OrchError::Arg(bad)) = parse_orchestra(name, args)
+        {
+            return ToolError::Orchestra(bad);
+        }
+        error
+    })?;
     if def.family == Family::Github {
         return Ok(Call::Github(github::parse(name, args, &parsed)?));
     }
@@ -3312,12 +3323,12 @@ mod tests {
         let code = json!({"kind": "code", "prompt": "p", "priority": "high"});
         assert_eq!(
             orch("spawn_agent", code, Toolset::Orchestrator),
-            Err(ToolError::ExtraArgument)
+            Err(ToolError::Orchestra(BadArg::BriefOnOtherKind))
         );
         let typed = json!({"kind": "simple", "goal": 1});
         assert_eq!(
             orch("spawn_agent", typed, Toolset::Orchestrator),
-            Err(ToolError::WrongType)
+            Err(ToolError::Orchestra(BadArg::BriefText))
         );
     }
 
@@ -3471,43 +3482,56 @@ mod tests {
     #[test]
     fn malformed_orchestration_calls_are_refused_with_the_usual_errors() {
         use ToolError::*;
+        let arg = ToolError::Orchestra;
         let bad = |name: &str, args: Value| orch(name, args, Toolset::Orchestrator);
         for (name, args, want) in [
             ("spawn_agent", json!([1]), NotAnObject),
-            ("spawn_agent", json!({"kind": "code"}), MissingArgument),
-            ("spawn_agent", json!({"kind": 1, "prompt": "p"}), WrongType),
+            (
+                "spawn_agent",
+                json!({"kind": "code"}),
+                arg(BadArg::PromptMissing),
+            ),
+            (
+                "spawn_agent",
+                json!({"kind": 1, "prompt": "p"}),
+                arg(BadArg::Kind),
+            ),
             (
                 "spawn_agent",
                 json!({"kind": "code", "prompt": "p", "x": 1}),
-                ExtraArgument,
+                arg(BadArg::BriefOnOtherKind),
             ),
             (
                 "spawn_agent",
                 json!({"kind": "orchestrate", "prompt": "p"}),
-                WrongType,
+                arg(BadArg::Kind),
             ),
             (
                 "spawn_agent",
                 json!({"kind": "code", "prompt": ""}),
-                MissingArgument,
+                arg(BadArg::PromptEmpty),
             ),
             (
                 "spawn_agent",
                 json!({"kind": "code", "prompt": "a".repeat(16 * 1024 + 1)}),
                 TooLong,
             ),
-            ("wait", json!({"ids": []}), MissingArgument),
-            ("wait", json!({"ids": [0]}), WrongType),
-            ("wait", json!({"ids": [-1]}), WrongType),
-            ("wait", json!({"ids": ["1"]}), WrongType),
+            ("wait", json!({"ids": []}), arg(BadArg::IdsMissing)),
+            ("wait", json!({"ids": [0]}), arg(BadArg::Ids)),
+            ("wait", json!({"ids": [-1]}), arg(BadArg::Ids)),
+            ("wait", json!({"ids": ["1"]}), arg(BadArg::Ids)),
             ("wait", json!({"ids": vec![1; 33]}), TooLong),
-            ("wait", json!({"ids": [1], "timeout": -1}), WrongType),
-            ("wait", json!({"ids": [4294967296u64]}), WrongType),
-            ("collect", json!({}), MissingArgument),
-            ("collect", json!({"id": 0}), WrongType),
-            ("cancel", json!({"id": 0}), WrongType),
-            ("cancel", json!({"id": 1.5}), WrongType),
-            ("cancel", json!({"id": 1, "x": 1}), ExtraArgument),
+            (
+                "wait",
+                json!({"ids": [1], "timeout": -1}),
+                arg(BadArg::Timeout),
+            ),
+            ("wait", json!({"ids": [4294967296u64]}), arg(BadArg::Ids)),
+            ("collect", json!({}), arg(BadArg::IdMissing)),
+            ("collect", json!({"id": 0}), arg(BadArg::Id)),
+            ("cancel", json!({"id": 0}), arg(BadArg::Id)),
+            ("cancel", json!({"id": 1.5}), arg(BadArg::Id)),
+            ("cancel", json!({"id": 1, "x": 1}), arg(BadArg::IdOnly)),
         ] {
             assert_eq!(bad(name, args.clone()), Err(want), "{name} {args}");
         }

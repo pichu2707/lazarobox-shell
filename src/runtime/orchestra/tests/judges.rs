@@ -419,9 +419,12 @@ async fn a_lens_review_with_no_judge_answer_runs_no_judge() {
 // Spec (Judge mode): the orchestrator cannot spawn a judge by kind.
 #[test]
 fn the_orchestrator_cannot_spawn_a_judge_by_kind() {
-    use crate::core::ai::orchestra::tools::{OrchError, parse};
+    use crate::core::ai::orchestra::tools::{BadArg, OrchError, parse};
     let args = serde_json::json!({"kind": "judge", "prompt": "rule it"});
-    assert_eq!(parse("spawn_agent", &args), Err(OrchError::BadKind));
+    assert_eq!(
+        parse("spawn_agent", &args),
+        Err(OrchError::Arg(BadArg::Kind))
+    );
 }
 
 // Only `a_correction_says_what_it_fixes...` uses this flag, so no other test
