@@ -14,6 +14,7 @@ const UNREADABLE: &str = "tasks: the result in the file cannot be read; it was l
 const NOTE_CUT: &str = "tasks: result note cut to 500 characters";
 const REPEATED: &str =
     "tasks: those results were already sent to this agent; h again sends them again";
+const NO_RESULTS: &str = "blockers have no result yet; v then u reads one";
 const NO_TASK: &str = "tasks: that agent was not launched for a task";
 
 /// The tasks that reached done between two stores and have a branch to read.
@@ -90,8 +91,7 @@ fn handoff(store: &Store, owner: TaskId, line: bool) -> Result<Rendered, String>
         .filter_map(|t| TaskResult::read(t).map(|r| (t, r)))
         .collect();
     if found.is_empty() {
-        let line = "blockers have no result yet; v then u reads one";
-        return Err(format!("tasks: #{}'s {line}", owner.0));
+        return Err(format!("tasks: #{}'s {}", owner.0, NO_RESULTS));
     }
     let sources: Vec<Source> = (found.iter())
         .map(|(t, result)| Source {
@@ -147,7 +147,10 @@ impl App {
             .map(|b| (b.store(), b.blocked().is_some()));
         let made = match (refuses_text(&tile), store) {
             (Some(line), _) => Err(line.to_owned()),
-            (None, Some((Some(store), _))) => handoff(store, owner, tile.term.is_some()),
+            (None, Some((Some(store), _))) => {
+                let made = handoff(store, owner, tile.term.is_some());
+                made.map_err(|why| self.plain_words(why))
+            }
             (None, Some((None, read_only))) => {
                 Err([READING, READ_ONLY][usize::from(read_only)].to_owned())
             }

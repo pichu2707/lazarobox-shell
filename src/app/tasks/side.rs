@@ -120,6 +120,9 @@ impl App {
             self.notice = Some(why.to_owned());
             return Vec::new();
         };
+        if self.board_chat().is_none() && board.is_some_and(Board::asks_wide) {
+            return self.keep(Mode::Wide(None, None));
+        }
         let mut effects = Vec::new();
         let chat = self.board_chat().unwrap_or_else(|| {
             effects = self.open_chat_in(Some(repo.clone()), true);

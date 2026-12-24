@@ -28,6 +28,24 @@ pub(super) fn too_soon(now: Instant, armed: Option<Instant>, key: &KeyEvent, hel
 }
 
 impl App {
+    /// Whether a question that may have been opened by the `y` of another keeps
+    /// its key, and until when it takes none. Each key it did not take starts
+    /// the wait again: the repeats of a held `y` never answer it, however late
+    /// the first one comes.
+    pub(super) fn waits(
+        &mut self,
+        armed: Option<Instant>,
+        key: &KeyEvent,
+        held: bool,
+    ) -> Option<Option<Instant>> {
+        too_soon(self.now(), armed, key, held).then(|| {
+            armed.map(|_| {
+                self.notice = Some(crate::app::run::JUST_OPENED.to_owned());
+                self.now() + ASK_ARM_DELAY
+            })
+        })
+    }
+
     /// Opens the question. No key of the user opened it: for a moment it takes
     /// none.
     pub(super) fn ask_prepare(&mut self, resume: Resume) {

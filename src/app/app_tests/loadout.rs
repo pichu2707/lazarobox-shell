@@ -2845,6 +2845,7 @@ mod context {
                 pane,
                 id: TaskId(1),
                 root: TREE.to_owned(),
+                folder: false,
                 token,
                 paths: vec!["docs/a.md".to_owned(), "b.md".to_owned()],
                 title: None,
@@ -3110,7 +3111,7 @@ mod context {
             path: "a.md".to_owned(),
             text: "x\u{feff}y\u{200b}z\rw".to_owned(),
         };
-        let block = render_context(TaskId(1), None, None, &[file]).text;
+        let block = render_context((TaskId(1), false), None, None, &[file]).text;
         answer_with(&mut a, pane, Some(&block), two_files());
         assert_eq!(chat(&a, pane).composer().text(), block);
         assert_eq!(chat(&a, pane).context(), Some(&two_files()));
@@ -3150,7 +3151,7 @@ mod context {
             path: "a.md".to_owned(),
             text: "\t".repeat(4096),
         };
-        let block = render_context(TaskId(1), None, None, &[file]).text;
+        let block = render_context((TaskId(1), false), None, None, &[file]).text;
         answer_with(&mut a, pane, Some(&block), two_files());
         assert_eq!(
             chat(&a, pane).composer().text().chars().count(),
@@ -3188,7 +3189,7 @@ mod context {
             path: "docs/a.md".to_owned(),
             text: body.to_owned(),
         };
-        render_context(TaskId(1), None, Some("a note"), &[file]).text
+        render_context((TaskId(1), false), None, Some("a note"), &[file]).text
     }
 
     // The task file holds the path only: neither the launch, nor the answer

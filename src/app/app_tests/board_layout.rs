@@ -162,7 +162,7 @@ fn a_command_is_answered_under_the_list_only_when_it_is_whole() {
 /// The block of a task as it is sent, six rows and the line after it.
 fn sent_block(a: &mut App) -> String {
     use crate::core::tasks::context::render_context;
-    let text = render_context(TaskId(1), Some("Blog models"), Some("a note"), &[]).text;
+    let text = render_context((TaskId(1), false), Some("Blog models"), Some("a note"), &[]).text;
     let one = a.focused();
     chat_mut(a, one).composer_mut().paste(&text);
     text
@@ -250,7 +250,7 @@ fn the_line_of_a_context_not_sent_goes_once_it_is_sent() {
     chat_mut(&mut a, one).composer_mut().clear();
     let origin = a.chat_origin(one).unwrap().to_string_lossy().into_owned();
     a.context_asked.insert(one, (TaskId(1), 7, origin, false));
-    let text = render_context(TaskId(1), Some("Blog models"), None, &[]).text;
+    let text = render_context((TaskId(1), false), Some("Blog models"), None, &[]).text;
     a.update(AppEvent::TaskGit(TaskGitReply::Context {
         pane: one,
         id: TaskId(1),
