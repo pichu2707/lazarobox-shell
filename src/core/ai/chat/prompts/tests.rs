@@ -582,6 +582,48 @@ fn a_prompt_without_the_sentence_gets_the_coding_block_too() {
     );
 }
 
+// #441: a turn that offers both the pane and `run_command` says which one
+// runs tests and builds; any other turn keeps its block byte for byte.
+#[test]
+fn a_turn_with_the_pane_and_run_command_runs_tests_with_run_command() {
+    let chat = builtin(Profile::Programmer, Task::Chat);
+    for families in [FamilySet::LEGACY.with(Family::Exec), FamilySet::ALL] {
+        let families = families.without(Family::Orchestra);
+        for system in [chat, "My own prompt."] {
+            let got = with_tools(system, families);
+            assert_eq!(got.matches(PANE_TESTS).count(), 1, "{families:?}");
+        }
+    }
+    for families in [
+        FamilySet::LEGACY,
+        FamilySet::LEGACY.with(Family::Write),
+        FamilySet::EMPTY.with(Family::Read).with(Family::Exec),
+        FamilySet::ALL,
+    ] {
+        let got = with_tools(chat, families);
+        assert!(!got.contains("run_command"), "{families:?}");
+        assert!(!got.contains("run_in_pane"), "{families:?}");
+    }
+}
+
+// The user can still ask for their pane, and a program `run_command` does not
+// take still has somewhere to go.
+#[test]
+fn the_pane_tests_sentence_leaves_the_pane_for_the_user_and_other_programs() {
+    for needle in [
+        "To run tests or a build, call run_command, not run_in_pane.",
+        "when the user asks for their pane",
+        "run_command does not take the program",
+    ] {
+        assert!(PANE_TESTS.contains(needle), "{needle}");
+    }
+    assert!(PANE_TESTS.is_ascii() && !PANE_TESTS.contains('\n'));
+    let lower = PANE_TESTS.to_lowercase();
+    for banned in ["press enter", "type it", "auto", "you run"] {
+        assert!(!lower.contains(banned), "{banned:?}");
+    }
+}
+
 #[test]
 fn the_coding_block_asks_to_finish_every_step_and_claim_only_shown_results() {
     assert!(TOOLS.contains(NO_CHANGES));

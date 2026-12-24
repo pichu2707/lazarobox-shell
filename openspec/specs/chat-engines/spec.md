@@ -1213,6 +1213,13 @@ An empty answer (only whitespace) MUST get the same treatment with the user mess
 ### Requirement: The tools prompt follows the coding families
 When a turn offers the write, exec or git write tools, the tools block of its system prompt MUST replace the sentence `You cannot change files yourself; any change needs a command the user reviews and runs.` with a block that names only what the turn's families allow (write and edit files, staged until it proposes the batch, for write; run tests and builds for exec; add and commit with git for git write); that says it must do every step the user asks in the same turn, one call after another; that it must not stop to say what it will do next; and that it must not claim a file, test run or commit that no tool result of the turn shows. A turn with only the read, search, git read and pane tools MUST keep the sentence. The `run_in_pane` tool description MUST NOT say the model cannot change files, so it never contradicts the system prompt of a turn with the write tools (#439).
 
+A turn that offers both `run_in_pane` and `run_command` (and is not the coordinator's) MUST also tell the model, right after that block: `To run tests or a build, call run_command, not run_in_pane. Use run_in_pane for them only when the user asks for their pane or run_command does not take the program.` A turn without both MUST NOT get the sentence. It is guidance only: a `run_in_pane` call with a test command is asked and run like any other, and neither tool's description changes (#441).
+
+#### Scenario: Pane and run_command [auto]
+- GIVEN a turn that offers `run_in_pane` and `run_command`
+- WHEN the system prompt is built
+- THEN it holds the sentence once, and a turn without one of the two tools does not hold it
+
 #### Scenario: Coding families [auto]
 - GIVEN a turn that offers the write tools
 - WHEN its first request is sent

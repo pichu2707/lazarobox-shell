@@ -17,6 +17,7 @@ baseline.
 
 ### Fixed
 
+- **Chat is told to run tests and builds with `run_command` (#441).** When a turn offers both `run_command` and `run_in_pane`, the system prompt now says to use `run_command` for tests and builds, because local models typed them into your pane instead. You can still ask for a command in your pane, and it is asked for as before.
 - **A command accepts an absolute `cwd` inside the project, or an empty one (#441).** Models that copy a full path, or send `""` for the chat folder, no longer get `path not available`; paths outside the project are refused as before, and the question names the folder the command will run in.
 - **A command starts in the folder you approved, or does not start.** If that folder changes while the question is open, nothing runs and the model is told to call again.
 
