@@ -13,7 +13,7 @@ baseline.
 ### Changed
 
 - **A new chat no longer talks about GitHub or git.** The `Type /github to let this chat read ...` hint is gone, and no chat reads the folder's `origin` until you type `/github`. The command is listed in the chat keys of the README and on the **GitHub** row of the menu.
-- **A folder with no git opens quietly.** The lines `memory: no git repository here; ...` and `memory needs a git project` no longer appear in the chat. `/memory` and the memory keys still say why nothing is remembered, and a note that cannot be saved still says so.
+- **A folder with no git opens quietly.** The lines `memory: no git repository here; ...` and `memory needs a git project` no longer appear in the chat. `/memory` still says that nothing is remembered there, as do the memory keys when engram memory is on, and a note or an approved summary that cannot be saved still says so. An engram error status is now reported as such instead of reading as a folder with no git.
 
 ### Fixed
 

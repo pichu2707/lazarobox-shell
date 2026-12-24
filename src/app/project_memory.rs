@@ -10,6 +10,10 @@ use crate::core::ai::memory::local::{
     screen::{masked, screen},
 };
 
+/// What an approved summary says in a chat whose folder has no project.
+pub(super) const SUMMARY_NOT_KEPT: &str =
+    "memory: summary not saved to .lzr/: this folder keeps no project memory";
+
 impl App {
     /// Saves `text` as the summary note of chat `id`, upserted under the
     /// topic of the conversation. It goes to the local store whatever
@@ -35,8 +39,14 @@ impl App {
             return Vec::new();
         }
         let Some(root) = chat.local_root().cloned() else {
-            // The load has not answered: the latest waits for it.
-            chat.hold_local_summary(text, approved);
+            // The load has not answered: the latest waits for it. Once it has,
+            // there is no project; only a summary the user approved says so.
+            if !chat.local_loaded() {
+                chat.hold_local_summary(text, approved);
+            } else if approved {
+                chat.push_system(SUMMARY_NOT_KEPT);
+                self.dirty = true;
+            }
             return Vec::new();
         };
         if approved {

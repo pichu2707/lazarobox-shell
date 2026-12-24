@@ -18,6 +18,9 @@ pub enum ProjectError {
     NotGit,
     /// The reply was not the expected shape.
     Invalid,
+    /// An error status: it says nothing about the folder. Only the number is
+    /// kept, never the body.
+    Status(u16),
 }
 
 /// A short, sanitized reason a call failed (at most `REASON_CAP` characters,
@@ -77,12 +80,15 @@ fn failure(status: u16, body: &[u8]) -> Failure {
     fail(known.map_or_else(|| format!("engram error (HTTP {status})"), str::to_string))
 }
 
-/// Resolves the project of `GET /project/current`. The server never answers
-/// 404 or 409 there, so the status is ignored and `project_source` decides: a
+/// Resolves the project of `GET /project/current`. A status outside 2xx is
+/// `Status`; otherwise `project_source` decides: a
 /// `git_*` source with a non-empty project resolves, any other source is
 /// `NotGit` (so is a JSON object without `project_source` or `project`, or with
 /// a `null` project), a reply that is not a JSON object is `Invalid`.
-pub fn parse_project(_status: u16, body: &[u8]) -> Result<String, ProjectError> {
+pub fn parse_project(status: u16, body: &[u8]) -> Result<String, ProjectError> {
+    if !(200..300).contains(&status) {
+        return Err(ProjectError::Status(status));
+    }
     let map = object(body).ok_or(ProjectError::Invalid)?;
     let field = |name: &str| match map.get(name) {
         None | Some(serde_json::Value::Null) => Ok(None),
@@ -290,7 +296,13 @@ mod tests {
                 String::from_utf8_lossy(body)
             );
         }
-        assert_eq!(parse_project(500, b""), Err(ProjectError::Invalid));
+        for status in [401, 500] {
+            let result = parse_project(status, br#"{"error":"boom"}"#);
+            assert!(
+                !matches!(result, Ok(_) | Err(ProjectError::NotGit)),
+                "{status}: {result:?}"
+            );
+        }
     }
 
     #[test]

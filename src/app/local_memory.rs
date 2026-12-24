@@ -642,8 +642,12 @@ impl App {
                     self.dirty = true;
                 }
                 // A summary that waited for the root goes now; without a
-                // repository the line of the load is all there is to say.
+                // project it is dropped, and said if the user approved it.
                 let held = chat.take_local_summary();
+                if root.is_none() && held.as_ref().is_some_and(|(_, approved)| *approved) {
+                    chat.push_system(super::project_memory::SUMMARY_NOT_KEPT);
+                    self.dirty = true;
+                }
                 pending = held.filter(|_| root.is_some());
             }
             // The user's own note says so in its lines; it is not a summary.

@@ -861,3 +861,44 @@ fn opening_a_chat_and_changing_its_folder_read_no_origin() {
         "{effects:?}"
     );
 }
+
+// A chat launched from the task board takes `/github` like any other.
+#[test]
+fn the_command_probes_the_origin_in_a_chat_launched_from_the_board() {
+    use super::tasks::{
+        TREE, answer as board_answer, choose_chat, found, launchable_with, own,
+        probed as folder_ok, store, the_save,
+    };
+    use crate::core::ai::{chat::folder::Verdict, memory::local::port::TasksReply};
+
+    let mut tasks = store(&["a", "b"]);
+    tasks.tasks[0].worktree = Some(TREE.to_owned());
+    let mut a = found(launchable_with(tasks), &[])
+        .with_ai(super::chat_live::ollama())
+        .with_tool_engines(&["ollama"]);
+    choose_chat(&mut a);
+    let pane = a.focused();
+    a.update(AppEvent::EnginesDetected(super::chat_live::detection(&[
+        "llama3:8b",
+    ])));
+    let saved = the_save(&folder_ok(&mut a, pane, Verdict::Concrete));
+    let seq = own(&a);
+    a.update(board_answer(
+        seq,
+        pane,
+        TasksReply::Saved {
+            store: saved,
+            gitignore: None,
+        },
+    ));
+    super::tasks::close_board(&mut a);
+    a.show_pane(pane);
+    assert!(a.task_of(pane).is_some(), "launched for a task");
+    let effects = submit(&mut a, "/github");
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::ProbeOrigin { .. })),
+        "{effects:?}"
+    );
+}

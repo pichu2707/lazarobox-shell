@@ -19,8 +19,9 @@ use crate::core::width::cut;
 pub const NO_NOTES: &str = "no notes yet";
 /// Shown while the load of the project notes has not answered.
 pub const LOADING: &str = "loading the project memory…";
-/// Shown when the chat folder is not in a git repository.
-pub const NO_PROJECT: &str = "nothing is remembered for this folder: no git repository";
+/// Shown when the chat folder has no project: outside git, or a home folder.
+/// The reason comes first and fits a 40-column pane.
+pub const NO_PROJECT: &str = "no project here: nothing is remembered";
 /// Shown when the memory thread could not load the notes.
 pub const UNAVAILABLE: &str = "the project memory is unavailable (see the memory line above)";
 /// What `p` says with no note to act on.
