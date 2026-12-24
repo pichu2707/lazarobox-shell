@@ -14,6 +14,8 @@ baseline.
 
 - **The task board works in a folder with no git repository.** Open it in any project folder and `+` creates a task: no question, no `git init`. The tasks are kept in the folder's own `.lzr/tasks.json`, a subfolder shows the board of the nearest folder above that has one, and the header names the folder and a notice its path. Your home folder, `/`, `/tmp` and other folders that are too broad still take no tasks, and the board says why. In these folders a `.lzr` or `tasks.json` that is a link is refused.
 
+- **Agents work in a folder with no git repository.** `a` launches an agent in the folder itself. Several can work there at once: with lazarobox chats a notice names the others, and with a terminal agent among them a question comes first, as they can overwrite each other's files. When the board is of a folder above the one you opened, the picker shows its path and the first launch asks; `o` asks too before it opens the board's chat. In these folders a `y` kept down never answers the question that follows.
+
 ### Changed
 
 - **A new chat no longer talks about GitHub or git.** The `Type /github to let this chat read ...` hint is gone, and no chat reads the folder's `origin` until you type `/github`. The command is listed in the chat keys of the README and on the **GitHub** row of the menu.

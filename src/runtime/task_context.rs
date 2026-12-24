@@ -82,23 +82,28 @@ pub fn env_in(root: &Path) -> ToolEnv {
 }
 
 /// The block for a chat's input line and the report: the files of `paths` read
-/// in `env.origin`, and the task note when the loadout asked for it.
+/// in `env.origin`, and the task note when the loadout asked for it. In the
+/// `folder` of a board with no repository nothing speaks of a worktree.
 pub fn give(
     env: &ToolEnv,
     id: TaskId,
-    paths: &[String],
+    (paths, folder): (&[String], bool),
     title: Option<&str>,
     note: Option<&str>,
 ) -> (Option<String>, ContextReport) {
-    let (files, report) = read(env, paths);
-    block(id, title, note, files, report)
+    let (files, mut report) = read(env, paths);
+    if folder {
+        let outside = report.left.iter_mut().filter(|l| l.1 == Left::Outside);
+        outside.for_each(|l| l.1 = Left::OutsideFolder);
+    }
+    block((id, folder), title, note, files, report)
 }
 
 /// The block of `files` and the note, and the report with the files that did
 /// not fit in it moved from given to left. `None` when there is nothing to
 /// give: no file was read and no note was asked for.
 pub fn block(
-    id: TaskId,
+    (id, folder): (TaskId, bool),
     title: Option<&str>,
     note: Option<&str>,
     files: Vec<ContextFile>,
@@ -109,7 +114,7 @@ pub fn block(
     if files.is_empty() && empty(&title) && empty(&note) {
         return (None, report);
     }
-    let made = render_context(id, title.as_deref(), note.as_deref(), &files);
+    let made = render_context((id, folder), title.as_deref(), note.as_deref(), &files);
     let kept = files.len() - made.left_out;
     let cut = |f: &&ContextFile| f.text.contains(READ_MARKER) || f.text.contains(NO_CUT_MARKER);
     report.cut = files[..kept].iter().filter(cut).count();
@@ -278,7 +283,7 @@ mod tests {
             fs::write(r.wt.join(name), "z".repeat(3000)).unwrap();
         }
         let (files, report) = read(&r.env, &paths(&["a", "b", "c", "d"]));
-        let (text, report) = block(TaskId(5), None, None, files, report);
+        let (text, report) = block((TaskId(5), false), None, None, files, report);
         let text = text.unwrap();
         assert!(text.chars().count() <= BLOCK_CHARS);
         assert_eq!(report.given, 2);
@@ -290,7 +295,13 @@ mod tests {
         let r = rig();
         fs::write(r.wt.join("secret-token.md"), "secret-token body").unwrap();
         let (files, report) = read(&r.env, &paths(&["secret-token.md", "secret-token-gone.md"]));
-        let (_, report) = block(TaskId(5), None, Some("secret-token"), files, report);
+        let (_, report) = block(
+            (TaskId(5), false),
+            None,
+            Some("secret-token"),
+            files,
+            report,
+        );
         let said = format!("{} {report:?}", report.summary());
         assert!(!said.contains("secret-token"), "{said}");
     }
@@ -304,12 +315,12 @@ mod tests {
         }
         fs::write(r.wt.join("c"), "word ".repeat(5000)).unwrap();
         let (files, report) = read(&r.env, &paths(&["a", "b", "c"]));
-        let (_, report) = block(TaskId(5), None, None, files, report);
+        let (_, report) = block((TaskId(5), false), None, None, files, report);
         assert_eq!((report.given, report.cut), (2, 0));
         assert_eq!(left(&report), vec![(3, Left::Room)]);
         // The same file alone is in the block, cut.
         let (files, report) = read(&r.env, &paths(&["c"]));
-        let (_, report) = block(TaskId(5), None, None, files, report);
+        let (_, report) = block((TaskId(5), false), None, None, files, report);
         assert_eq!((report.given, report.cut), (1, 1));
     }
 
@@ -319,7 +330,7 @@ mod tests {
         let token = "sk-AAAAAAAAAAAAAAAAAAAAZZZZZZZZZZZZZZZZZZZZ";
         let title = format!("Rotate {token}");
         let (text, report) = block(
-            TaskId(5),
+            (TaskId(5), false),
             Some(&title),
             None,
             Vec::new(),
@@ -330,7 +341,32 @@ mod tests {
         assert!(!text.contains("AAAAAAAAAA"), "{text}");
         assert_eq!(report, ContextReport::default());
         // No title, no note and no file: nothing to give.
-        let none = block(TaskId(5), None, None, Vec::new(), ContextReport::default());
+        let none = block(
+            (TaskId(5), false),
+            None,
+            None,
+            Vec::new(),
+            ContextReport::default(),
+        );
         assert_eq!(none.0, None);
+    }
+
+    #[test]
+    fn a_task_of_a_plain_folder_hears_nothing_of_a_worktree() {
+        let r = rig();
+        symlink("../outside.txt", r.wt.join("out")).unwrap();
+        let give = |folder| {
+            let paths = paths(&["out"]);
+            give(&r.env, TaskId(5), (&paths, folder), Some("Blog"), None)
+        };
+        let (text, report) = give(true);
+        let said = format!("{} {}", text.unwrap(), report.summary()).to_lowercase();
+        for word in ["git", "worktree", "repo", "checkout"] {
+            assert!(!said.contains(word), "{word}: {said}");
+        }
+        assert!(said.contains("title: blog") && said.contains("outside the folder"));
+        let (text, report) = give(false);
+        assert!(text.unwrap().contains("not in this worktree"));
+        assert!(report.summary().contains("outside the worktree"));
     }
 }

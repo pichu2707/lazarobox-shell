@@ -31,10 +31,11 @@ const PICK_KEYS: &str =
     "tasks: Up/Down choose, p loadout, s saves it as a kit, Enter launches, Esc cancels";
 const SAVE_KIT_KEYS: &str =
     "tasks: s saves the task's own caps as a kit: choose the lazarobox chat row and p: saved first";
-const CANCELLED: &str = "tasks: launch cancelled; nothing was started";
+pub(super) const CANCELLED: &str = "tasks: launch cancelled; nothing was started";
 pub(super) const NO_LIVE: &str = "tasks: no live agent to stop";
 pub(super) const STOP_CHAT: &str = "tasks: stop a chat in its own pane; Enter opens it";
 const COULD_NOT_START: &str = "tasks: the agent could not start; the task is unchanged";
+const MOVED: &str = "tasks: this folder is not where it was; no agent opened";
 const ASKING: &str = "tasks: checking the repo for a first commit";
 pub(super) const NO_AGENT: &str =
     "tasks: no live agent for this task; a launches one, Esc Esc closes";
@@ -99,11 +100,17 @@ fn not_beside(id: TaskId, path: &str) -> String {
 const ROWS: usize = TERMINAL_AGENTS.len() + 1;
 
 impl Opening {
+    /// Whether the agent works in the folder of the board itself.
+    fn in_folder(&self) -> bool {
+        self.path == self.repo
+    }
+
     /// Why the probe of the folder does not accept it for this task's chat.
     fn refusal(&self, result: &Result<Probed, Refusal>) -> Option<String> {
         let why = match result {
             Ok(p) => match p.verdict {
                 Verdict::Concrete if p.path == self.path => return None,
+                Verdict::Concrete if self.in_folder() => return Some(MOVED.to_owned()),
                 Verdict::Concrete => {
                     return Some(not_beside(self.task, &self.path.to_string_lossy()));
                 }
@@ -180,11 +187,11 @@ impl App {
 }
 
 impl App {
-    /// The shell lazarobox opened in `worktree`, while it is a live pane. An
+    /// The shell lazarobox opened in `path` for task `id`, while it is a live pane. An
     /// ended pane is only kept for its mark, and a shell the user opened is
     /// theirs: neither is adopted.
-    fn shell_of(&self, worktree: &Path) -> Option<PaneId> {
-        let pane = *self.task_shells.get(worktree)?;
+    fn shell_of(&self, path: &Path, id: TaskId) -> Option<PaneId> {
+        let pane = *self.task_shells.get(&(path.to_path_buf(), id))?;
         let live = self.panes.get(&pane).is_some_and(|s| !s.is_ended());
         live.then_some(pane)
     }
@@ -238,6 +245,7 @@ impl App {
             id: open.task,
             token,
             root,
+            folder: open.in_folder(),
             paths: loadout.context,
             title: task.filter(|_| brief).map(|t| t.title.clone()),
             note: task.filter(|_| loadout.note).map(|t| t.note.clone()),
@@ -255,10 +263,9 @@ impl App {
         made: Option<&(Option<String>, ContextReport)>,
     ) -> Vec<Effect> {
         let Some((text, report)) = made else {
-            self.notice = Some(format!(
-                "tasks: #{}: the context files were not read; the git thread is not running",
-                id.0
-            ));
+            let line = "the context files were not read; the git thread is not running";
+            let line = self.plain_words(format!("tasks: #{}: {line}", id.0));
+            self.notice = Some(line);
             return Vec::new();
         };
         if self
@@ -324,6 +331,15 @@ impl App {
                 report.overflow = true;
             }
         }
+        let folder = asked.is_some_and(|(_, _, root, _)| {
+            (self.task_key_of(pane)).is_some_and(|key| key.repo == Path::new(&root))
+        });
+        let origin = origin.unwrap_or_default();
+        let overlap = self.overlap_lines(&origin, pane).filter(|_| folder);
+        let say = |line: String| match &overlap {
+            Some((first, _)) => join_notices(first, &line),
+            None => line,
+        };
         let brief = (self.panes.get(&pane).and_then(PaneState::chat_state))
             .is_some_and(|c| c.loadout().is_none());
         if brief {
@@ -339,10 +355,14 @@ impl App {
                 _ => "the task text is in the input line; Enter sends it",
             };
             let shell = ["", "; no room for a shell"][usize::from(alone)];
-            self.notice = Some(format!("tasks: #{}: {line}{shell}", id.0));
+            self.notice = Some(say(format!("tasks: #{}: {line}{shell}", id.0)));
             return Vec::new();
         }
-        self.notice = Some(format!("tasks: #{}: context: {}", id.0, report.summary()));
+        self.notice = Some(say(format!(
+            "tasks: #{}: context: {}",
+            id.0,
+            report.summary()
+        )));
         if let Some(chat) = self.panes.get_mut(&pane).and_then(PaneState::chat_mut) {
             chat.set_context(report);
         }
@@ -568,7 +588,7 @@ impl App {
         if graph.is_some_and(|g| g.wait_of(id) != graph::Wait::Free) {
             return self.keep(Mode::Early(id, choice));
         }
-        self.choose_ready(id, choice)
+        self.choose_ready(id, choice, false)
     }
 
     /// Only `y` launches on a task that still waits; a held key keeps the
@@ -587,7 +607,7 @@ impl App {
             self.notice = Some(CANCELLED.to_owned());
             return Vec::new();
         }
-        let effects = self.choose_ready(id, choice);
+        let effects = self.choose_ready(id, choice, true);
         if let Some(check) = self.tasks.as_mut().and_then(|b| b.committing.as_mut()) {
             check.after_y = true;
         }
@@ -595,17 +615,42 @@ impl App {
     }
 
     /// The launch of picker row `at` once the questions about the task's
-    /// waiting are answered: the worktree and a second agent come next.
-    fn choose_ready(&mut self, id: TaskId, choice: Choice) -> Vec<Effect> {
+    /// waiting are answered: the worktree and a second agent come next. With
+    /// `after_y` the next question takes no key for a moment.
+    pub(super) fn choose_ready(
+        &mut self,
+        id: TaskId,
+        choice: Choice,
+        after_y: bool,
+    ) -> Vec<Effect> {
+        let armed = after_y.then(|| self.now() + ASK_ARM_DELAY);
         match self.worktree_of(id) {
             None => {
                 self.notice = Some(GONE.to_owned());
                 Vec::new()
             }
-            Some(Some(_)) if self.running_pane(id).is_some() => self.keep(Mode::Shared(id, choice)),
-            Some(Some(path)) => self.launch(id, path, choice),
+            Some(Some(_)) if self.tasks.as_ref().is_some_and(Board::asks_wide) => {
+                self.keep(Mode::Wide(Some((id, choice)), armed))
+            }
+            Some(Some(path)) => match self.shared_prompt(id, choice) {
+                Some(line) => self.keep(Mode::Shared(id, choice, line, armed)),
+                None => self.launch(id, path, choice),
+            },
             Some(None) => self.ask_commits(id, Some((id, choice))),
         }
+    }
+
+    /// The question of a launch where another agent works on the same files.
+    fn shared_prompt(&self, id: TaskId, choice: Choice) -> Option<String> {
+        if self.on_plain() {
+            return self.ask_overlap(choice);
+        }
+        self.running_pane(id).map(|_| {
+            format!(
+                "#{} has a live agent; both share its branch and files and can overwrite each other \u{b7} y launches, other keys cancel",
+                id.0
+            )
+        })
     }
 
     /// Before a worktree is asked for: git is asked, off the UI thread,
@@ -677,13 +722,12 @@ impl App {
     /// Only `y` starts a second agent on a task that has a live one.
     pub(super) fn on_shared_key(
         &mut self,
-        id: TaskId,
-        choice: Choice,
+        (id, choice, line, armed): (TaskId, Choice, String, Option<Instant>),
         key: &KeyEvent,
         held: bool,
     ) -> Vec<Effect> {
-        if held {
-            return self.keep(Mode::Shared(id, choice));
+        if let Some(armed) = self.waits(armed, key, held) {
+            return self.keep(Mode::Shared(id, choice, line, armed));
         }
         if (key.code, key.modifiers) != (KeyCode::Char('y'), KeyModifiers::NONE) {
             self.notice = Some(CANCELLED.to_owned());
@@ -698,9 +742,15 @@ impl App {
         }
     }
 
-    /// The worktree of task `id`; `None` when the task is not on the board.
+    /// Where the agents of task `id` work: its worktree, or in a folder with no
+    /// repository the folder itself as the runtime named it, whatever the file
+    /// records; `None` when the task is not on the board.
     fn worktree_of(&self, id: TaskId) -> Option<Option<String>> {
-        let task = (self.tasks.as_ref()?.store()?.tasks.iter()).find(|t| t.id == id)?;
+        let board = self.tasks.as_ref()?;
+        let task = board.store()?.tasks.iter().find(|t| t.id == id)?;
+        if board.plain {
+            return Some(Some(board.repo().to_string_lossy().into_owned()));
+        }
         Some(task.worktree.clone())
     }
 
@@ -783,18 +833,22 @@ impl App {
         };
         // The file may have changed since the picker: the task must still be
         // there and the worktree still its own.
-        let Some(task) = store.tasks.iter().find(|t| t.id == id) else {
+        let plain = self.on_plain();
+        let Some(tree) = self.worktree_of(id) else {
             self.notice = Some(format!("tasks: #{} is gone; no agent opened", id.0));
             return Vec::new();
         };
-        if task.worktree.as_deref() != Some(path.as_str()) {
-            self.notice = Some(format!(
-                "tasks: #{}'s worktree changed; no agent opened",
-                id.0
-            ));
+        let unasked = self.tasks.as_ref().is_some_and(Board::asks_wide);
+        if unasked || tree.as_deref() != Some(path.as_str()) {
+            // Picked in the folder itself, which may be a repository by now, or
+            // in a repository that is now a wider folder nobody was asked about.
+            self.notice = Some(match plain || Path::new(&path) == repo {
+                true => MOVED.to_owned(),
+                false => format!("tasks: #{}'s worktree changed; no agent opened", id.0),
+            });
             return Vec::new();
         }
-        if beside(Path::new(&cwd), id, Path::new(&path)).is_err() {
+        if !plain && beside(Path::new(&cwd), id, Path::new(&path)).is_err() {
             self.notice = Some(not_beside(id, &path));
             return Vec::new();
         }
@@ -814,7 +868,7 @@ impl App {
         let path = PathBuf::from(path);
         // A running agent, or else the shell lazarobox opened for it, is where
         // the new one opens.
-        let live = (self.running_pane(id)).or_else(|| self.shell_of(&path));
+        let live = (self.running_pane(id)).or_else(|| self.shell_of(&path, id));
         if let Some(pane) = live {
             self.show_pane_quietly(pane);
         }
@@ -824,7 +878,7 @@ impl App {
             Some(program) => {
                 let kind = NewPane::Agent {
                     program,
-                    repo: PathBuf::from(&cwd),
+                    repo: PathBuf::from(if plain { &path } else { Path::new(&cwd) }),
                     cwd: path.clone(),
                 };
                 match live {
@@ -849,7 +903,7 @@ impl App {
             (room && shell != pane).then_some(shell)
         });
         match shell {
-            Some(Some(shell)) => drop(self.task_shells.insert(path.clone(), shell)),
+            Some(Some(shell)) => drop(self.task_shells.insert((path.clone(), id), shell)),
             // Said first, so that a notice of the launch itself can follow.
             Some(None) => self.notice = Some(NO_SHELL_ROOM.to_owned()),
             None => {}
@@ -861,6 +915,16 @@ impl App {
             None => {
                 if let Some(line) = self.connectors_notice(id, loadout.as_ref(), &path) {
                     self.notice = Some(line);
+                }
+                if let Some((notice, line)) = self.overlap_lines(&path, pane).filter(|_| plain) {
+                    // First: the rest of the launch's notice may be cut.
+                    self.notice = Some(match self.notice.take() {
+                        Some(rest) => join_notices(&notice, &rest),
+                        None => notice,
+                    });
+                    if let Some(chat) = self.panes.get_mut(&pane).and_then(PaneState::chat_mut) {
+                        chat.push_system_line(line);
+                    }
                 }
                 Link::Chat(pane)
             }

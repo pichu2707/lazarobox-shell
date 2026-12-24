@@ -110,14 +110,16 @@ pub enum TaskGitCmd {
         cwd: String,
         probes: Vec<Probe>,
     },
-    /// The context files of a chat's loadout, read in the worktree `root`
-    /// (and the task `note`, when the loadout asks for it).
+    /// The context files of a chat's loadout, read in `root`, the worktree or
+    /// the `folder` itself of a board with no repository (and the task `note`,
+    /// when the loadout asks for it).
     Context {
         pane: PaneId,
         id: TaskId,
         /// Tells this read from an older one for the same pane.
         token: u64,
         root: String,
+        folder: bool,
         paths: Vec<String>,
         title: Option<String>,
         note: Option<String>,

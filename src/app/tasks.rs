@@ -25,6 +25,7 @@ use crate::core::tasks::{
     tiles::{self, Chip, Tile},
 };
 use std::{cell::RefCell, collections::VecDeque};
+use unicode_width::UnicodeWidthStr;
 
 mod cleanup;
 mod deps;
@@ -140,7 +141,11 @@ enum Mode {
     /// The picker of the agent to launch for this task, and the row it is on.
     Pick(TaskId, Choice),
     /// The confirmation of a second agent on this task, for picker row `usize`.
-    Shared(TaskId, Choice),
+    /// A time: another question's `y` opened it, and it takes no key until then.
+    Shared(TaskId, Choice, String, Option<Instant>),
+    /// The question about a folder wider than the opened one, before this
+    /// launch or, with none, before the board's chat; the time as in `Shared`.
+    Wide(Option<(TaskId, Choice)>, Option<Instant>),
     /// The confirmation of stopping the live terminal agent of this task.
     /// It names the pane it asked about: only that one is stopped.
     Stop(TaskId, &'static str, PaneId),
@@ -217,6 +222,9 @@ pub struct Board {
     /// The tasks are of a folder with no repository: its agents work in the
     /// folder itself, and nothing here is asked of git.
     plain: bool,
+    /// The path of that folder when it is above the opened one, and whether
+    /// the user said that its agents may work in all of it.
+    wide: Option<(String, bool)>,
     /// Which load this board waits for.
     seq: u64,
     view: View,
@@ -342,6 +350,7 @@ impl Board {
             cwd,
             repo: None,
             plain: false,
+            wide: None,
             seq,
             view: View::Loading,
             selected: 0,
@@ -626,16 +635,13 @@ impl Board {
                     .store()
                     .and_then(|s| s.tasks.iter().find(|t| t.id == *id));
                 let segment = pick_segment(task, *choice, &self.kits);
+                let place = self.pick_place(width);
+                let width = width.saturating_sub(UnicodeWidthStr::width(&*place));
                 let line = pick_line(*id, *choice, &self.detected, width, &segment);
-                return Some((line, None));
+                return Some((format!("{place}{line}"), None));
             }
-            Mode::Shared(id, _) => {
-                let line = format!(
-                    "#{} has a live agent; both share its branch and files and can overwrite each other · y launches, other keys cancel",
-                    id.0
-                );
-                return Some((line, None));
-            }
+            Mode::Shared(_, _, line, _) => return Some((line.clone(), None)),
+            Mode::Wide(launch, _) => return Some((self.ask_wide(launch.is_some(), width)?, None)),
             Mode::Stop(id, program, _) => {
                 let line = format!("stop #{}'s {program}? y stops, any other key cancels", id.0);
                 return Some((line, None));
@@ -1055,10 +1061,18 @@ impl App {
         // saved or read ends no wait of this one and shows no tasks on it.
         let mine = own || self.tasks.as_ref().is_some_and(|b| b.seq == seq);
         let first = mine && self.tasks.as_ref().is_some_and(|b| b.repo.is_none());
-        let opened = (first.then_some(repo).flatten().zip(other))
+        let above = repo.zip(other).filter(|_| mine);
+        let wide = above
+            .filter(|_| plain)
+            .map(|(root, _)| self.whole_path(root));
+        // Also when a repository that was there on open is gone.
+        let asked = self.tasks.as_ref().and_then(|b| b.wide.clone());
+        let known = asked.filter(|(path, _)| wide.as_ref() == Some(path));
+        let opened = (above.filter(|_| first || wide.is_some() && known.is_none()))
             .map(|(root, other)| self.opened_line(root, plain, other));
         if let (true, Some(board), Some(repo)) = (mine, self.tasks.as_mut(), repo) {
             (board.repo, board.plain) = (Some(repo.to_path_buf()), plain);
+            board.wide = known.or(wide.map(|path| (path, false)));
         }
         // Any answer but a load ends the save that waited for it.
         let ends_wait = mine && !matches!(reply, TasksReply::Loaded(_));
@@ -1539,7 +1553,10 @@ impl App {
             Mode::Start(id) => self.on_start_key(id, key, held),
             Mode::Forget(id) => self.on_forget_key(id, key, held),
             Mode::Pick(id, choice) => self.on_pick_key(id, choice, key, held),
-            Mode::Shared(id, choice) => self.on_shared_key(id, choice, key, held),
+            Mode::Shared(id, choice, line, armed) => {
+                self.on_shared_key((id, choice, line, armed), key, held)
+            }
+            Mode::Wide(launch, armed) => self.on_wide_key((launch, armed), key, held),
             Mode::Stop(id, program, pane) => self.on_stop_key((id, program, pane), key, held),
             Mode::Input(aim, field, fresh) => self.on_input_key((aim, field, fresh), key, held),
             Mode::Clean(id, armed) => self.on_clean_key((id, armed), key, held),
@@ -1754,9 +1771,10 @@ impl App {
                 return self.keep(Mode::Field(edit, field, false));
             }
         };
+        let no_ids = [NO_IDS, plain::NO_IDS][usize::from(self.on_plain())];
         match rename {
             None => self.save_with(|store, now| {
-                let id = TaskId::take(&mut store.next_id).map_err(|_| NO_IDS)?;
+                let id = TaskId::take(&mut store.next_id).map_err(|_| no_ids)?;
                 store
                     .tasks
                     .push(Task::new(id, &title, now).map_err(title_line)?);

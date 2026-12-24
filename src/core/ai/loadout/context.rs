@@ -9,6 +9,8 @@ pub enum Left {
     /// Outside the worktree, a link out of it, a hidden or secret file, or not
     /// a regular file.
     Outside,
+    /// [`Self::Outside`] for a task that works in its folder itself.
+    OutsideFolder,
     Missing,
     NotText,
     Unreadable,
@@ -21,6 +23,7 @@ impl Left {
         match self {
             Left::Path => "not a safe path",
             Left::Outside => "outside the worktree or hidden",
+            Left::OutsideFolder => "outside the folder or hidden",
             Left::Missing => "missing",
             Left::NotText => "not text",
             Left::Unreadable => "unreadable",

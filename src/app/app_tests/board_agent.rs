@@ -221,7 +221,10 @@ fn no_late_event_takes_the_keys_from_the_agent_beside() {
         StreamEvent::Done(crate::core::ai::chat::engine::Finish::Stop),
     ));
     assert_x_reaches(&mut a, one, "the end of a turn");
-    let shell = (a.task_shells[&PathBuf::from(TREE)], PtyEvent::Exited);
+    let shell = (
+        a.task_shells[&(PathBuf::from(TREE), TaskId(1))],
+        PtyEvent::Exited,
+    );
     a.update(AppEvent::Pty(shell.0, shell.1));
     assert_x_reaches(&mut a, one, "the end of its shell");
     a.update(AppEvent::Pty(PaneId::FIRST, PtyEvent::Exited));
@@ -405,7 +408,7 @@ fn a_y_on_its_way_does_not_answer_the_agent_that_arrives() {
             for was_focus in [true, false] {
                 let (mut a, one, two) = agents(140, 30);
                 if !was_focus {
-                    let shell = a.task_shells[&PathBuf::from(TREE)];
+                    let shell = a.task_shells[&(PathBuf::from(TREE), TaskId(1))];
                     let tab = tab_of(&a, one);
                     a.tabs[tab].focus = shell;
                 }
@@ -815,7 +818,7 @@ fn going_to_the_tab_of_the_chat_beside_closes_the_board_there() {
 fn no_terminal_changes_size_while_agents_come_and_go() {
     for zoomed in [false, true] {
         let (mut a, one, two) = agents(140, 30);
-        let shell = a.task_shells[&PathBuf::from(TREE)];
+        let shell = a.task_shells[&(PathBuf::from(TREE), TaskId(1))];
         close_board(&mut a);
         let tab = tab_of(&a, one);
         prefixed(&mut a, &format!("b{}", tab + 1));
@@ -943,7 +946,7 @@ pub(super) fn prompt_ready(a: &mut App, chat: PaneId) {
 pub(super) fn asking(command: &str) -> (App, PaneId, PaneId) {
     let (mut a, one, _) = beside_one(140, 30);
     a.cwd_readable = true;
-    let shell = a.task_shells[&PathBuf::from(TREE)];
+    let shell = a.task_shells[&(PathBuf::from(TREE), TaskId(1))];
     prompt_ready(&mut a, one);
     a.update(AppEvent::Pty(shell, PtyEvent::Output(b"$ ".to_vec())));
     a.update(AppEvent::Run(

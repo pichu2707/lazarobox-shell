@@ -204,9 +204,12 @@ pub fn vet_agent(env: &ToolEnv, path: &OsStr, spec: &SpawnSpec) -> Result<PathBu
     let (Some(guard), tree) = (spec.guard.as_ref(), &spec.cwd) else {
         return Err("no agent to start".to_owned());
     };
+    // An agent of a folder with no repository works in the folder itself.
+    let plain = *tree == guard.repo;
+    let what = ["worktree", "folder"][usize::from(plain)];
     let gone = || {
         format!(
-            "the worktree {} is gone or not the recorded folder",
+            "the {what} {} is gone or not the recorded folder",
             tree.display()
         )
     };
@@ -214,7 +217,7 @@ pub fn vet_agent(env: &ToolEnv, path: &OsStr, spec: &SpawnSpec) -> Result<PathBu
         Ok(real) if real == *tree => {}
         Ok(_) => {
             return Err(format!(
-                "the worktree {} is not the recorded folder (paths differ after resolving links)",
+                "the {what} {} is not the recorded folder (paths differ after resolving links)",
                 tree.display()
             ));
         }
@@ -228,8 +231,10 @@ pub fn vet_agent(env: &ToolEnv, path: &OsStr, spec: &SpawnSpec) -> Result<PathBu
     let bin = find_on_path(guard.name, path).ok_or_else(missing)?;
     let real = fs::canonicalize(&bin).map_err(|_| missing())?;
     // The board may be open on a subfolder or in a linked worktree: the repo
-    // is the main checkout it belongs to.
-    let repo = workspace::memory_root(&guard.repo, None).map(|(store, _)| store);
+    // is the main checkout it belongs to. One that is the home folder itself
+    // is nobody's project: what is installed under it is not the project's.
+    let home = env.home.as_deref().map(Path::new);
+    let repo = workspace::memory_root(&guard.repo, home).map(|(store, _)| store);
     let repo = repo
         .or_else(|| fs::canonicalize(&guard.repo).ok())
         .unwrap_or_else(|| guard.repo.clone());
@@ -237,7 +242,8 @@ pub fn vet_agent(env: &ToolEnv, path: &OsStr, spec: &SpawnSpec) -> Result<PathBu
         return Err(missing());
     }
     if real.starts_with(tree) || real.starts_with(&repo) {
-        return Err(format!("{} is inside the worktree or the repo", guard.name));
+        let what = ["the worktree or the repo", "this folder"][usize::from(plain)];
+        return Err(format!("{} is inside {what}", guard.name));
     }
     Ok(bin)
 }
@@ -370,6 +376,7 @@ fn handle(git: &Git, cmd: TaskGitCmd) -> TaskGitReply {
             id,
             token,
             root,
+            folder,
             paths,
             title,
             note,
@@ -380,7 +387,7 @@ fn handle(git: &Git, cmd: TaskGitCmd) -> TaskGitReply {
             made: Some(task_context::give(
                 &task_context::env_in(Path::new(&root)),
                 id,
-                &paths,
+                (&paths, folder),
                 title.as_deref(),
                 note.as_deref(),
             )),
@@ -3022,6 +3029,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_agent_of_a_plain_folder_may_live_in_a_home_that_is_a_repo() {
+        let (_dir, env, spec, root) = vet_rig();
+        let (home, proj) = (root.join("home"), root.join("home/notes"));
+        fs::create_dir_all(&proj).unwrap();
+        fs::create_dir(home.join(".git")).unwrap();
+        let mut spec = spec;
+        spec.cwd = proj.clone();
+        spec.guard.as_mut().unwrap().repo = proj.clone();
+        // Installed for the user, under the home but not in the folder.
+        fs::create_dir_all(home.join(".local/bin")).unwrap();
+        script(&home.join(".local/bin/claude"));
+        let path = home.join(".local/bin");
+        let got = vet_agent(&env, path.as_os_str(), &spec);
+        assert_eq!(got, Ok(home.join(".local/bin/claude")));
+        // One in the folder itself is still refused, in words of a folder.
+        script(&proj.join("claude"));
+        let err = vet_agent(&env, proj.as_os_str(), &spec).unwrap_err();
+        assert_eq!(err, "claude is inside this folder");
+        // And a folder that is gone.
+        fs::remove_dir_all(&proj).unwrap();
+        let err = vet_agent(&env, path.as_os_str(), &spec).unwrap_err();
+        assert!(
+            err.starts_with("the folder ") && !err.contains("worktree"),
+            "{err}"
+        );
+    }
+
+    #[test]
     fn a_missing_or_swapped_or_refused_worktree_is_refused() {
         let (_dir, env, spec, root) = vet_rig();
         script(&root.join("bin/claude"));
@@ -3622,6 +3657,7 @@ pub(crate) mod tests {
             id: TaskId(3),
             token: 5,
             root: "/nonexistent/worktree".to_owned(),
+            folder: false,
             paths: vec!["a.md".to_owned(), "../b.md".to_owned()],
             title: None,
             note: Some("keep".to_owned()),
@@ -3656,6 +3692,7 @@ pub(crate) mod tests {
             id: TaskId(3),
             token: 5,
             root: "/nonexistent/worktree".to_owned(),
+            folder: false,
             paths: vec![],
             title: Some(hostile.clone()),
             note: Some(hostile),

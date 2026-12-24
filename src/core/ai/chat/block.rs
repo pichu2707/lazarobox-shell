@@ -72,7 +72,7 @@ mod tests {
     use crate::core::tasks::{TaskId, context::render_context};
 
     fn sent() -> String {
-        render_context(TaskId(12), Some("Blog"), None, &[]).text
+        render_context((TaskId(12), false), Some("Blog"), None, &[]).text
     }
 
     #[test]
@@ -103,7 +103,7 @@ mod tests {
 
     #[test]
     fn only_the_frame_lazarobox_writes_is_a_block() {
-        let loadout = render_context(TaskId(3), None, Some("mind the cap"), &[]).text;
+        let loadout = render_context((TaskId(3), false), None, Some("mind the cap"), &[]).text;
         assert_eq!(leading(&loadout).unwrap().task, "3");
         let text = sent();
         let frame = text.lines().nth(1).unwrap();
