@@ -1,9 +1,156 @@
-//! The board of a folder that takes no tasks: it stays open and says why.
+//! The board of a folder with no repository: tasks are kept there, nothing is
+//! asked of git and nothing on screen speaks of it.
 
 use super::orchestra_toggle::screen_at;
-use super::tasks::{TOO_BROAD, git_cmds, own, prompt, refused};
+use super::tasks::{TOO_BROAD, enter, git_cmds, own, prompt, refused, the_save};
 use super::*;
-use crate::core::ai::memory::local::port::LocalReply;
+use crate::core::{
+    ai::memory::local::port::{LocalCmd, LocalReply, TasksReply},
+    tasks::{TaskId, TaskState, store::Store},
+};
+
+const FOLDER: &str = "/home/ana/my-project";
+
+pub(super) fn answer(seq: u64, reply: TasksReply) -> AppEvent {
+    AppEvent::LocalMemory(LocalReply::Tasks {
+        pane: PaneId::FIRST,
+        seq,
+        repo: Some(FOLDER.into()),
+        plain: true,
+        reply,
+    })
+}
+
+/// A board opened in [`FOLDER`], or in `sub` of it, on `store`.
+pub(super) fn plain(sub: &str, store: Store) -> App {
+    let cwd = format!("{FOLDER}{sub}");
+    let mut a = launched(120, 30).with_env(Some("/bin/zsh"), None, cwd.into());
+    press(&mut a, "B");
+    let loaded = answer(own(&a), TasksReply::Loaded(store));
+    let effects = a.update(loaded);
+    assert!(git_cmds(&effects).is_empty(), "{effects:?}");
+    a
+}
+
+/// What a plain folder never says or shows.
+pub(super) fn no_git_words(a: &App) {
+    let screen = screen_at(a, 120, 30);
+    let said = format!("{screen}\n{}", a.notice().unwrap_or_default()).to_lowercase();
+    for word in ["git", "repo", "worktree", "branch", "⎇"] {
+        assert!(!said.contains(word), "`{word}`:\n{said}");
+    }
+}
+
+/// #1, as a hand edit or a repository that is gone may have left it.
+fn edited() -> Store {
+    let mut store = super::tasks::store(&["a"]);
+    let task = &mut store.tasks[0];
+    task.worktree = Some("/home/ana/elsewhere-task-1-a".to_owned());
+    task.branch = Some("task/1-a".to_owned());
+    task.base = Some("main".to_owned());
+    store
+}
+
+#[test]
+fn a_task_is_created_in_a_plain_folder_with_no_question() {
+    let mut a = plain("", Store::empty());
+    no_git_words(&a);
+    insta::assert_snapshot!("board_plain_empty", screen_at(&a, 80, 25));
+    a.update(key('+'));
+    assert!(prompt(&a).is_some_and(|p| p.starts_with("new task")));
+    a.update(key('x'));
+    let effects = a.update(enter());
+    assert!(git_cmds(&effects).is_empty(), "{effects:?}");
+    // The save names the folder the tasks were read from.
+    let root = effects.iter().find_map(|e| match e {
+        Effect::LocalMemory(LocalCmd::TasksSave { root, .. }) => Some(root.clone()),
+        _ => None,
+    });
+    assert_eq!(root, Some(FOLDER.into()));
+    let saved = the_save(&effects);
+    let seq = own(&a);
+    a.update(answer(
+        seq,
+        TasksReply::Saved {
+            store: saved,
+            gitignore: None,
+        },
+    ));
+    assert_eq!(a.board().unwrap().tasks().len(), 1);
+    no_git_words(&a);
+}
+
+#[test]
+fn a_board_found_above_shows_the_name_of_its_folder() {
+    let a = plain("/src/deep", Store::empty());
+    let screen = screen_at(&a, 80, 25);
+    let head = screen.lines().find(|l| l.contains("Supervise")).unwrap();
+    assert!(head.contains("Supervise · my-project · 0 tasks"), "{head}");
+}
+
+#[test]
+fn keys_about_a_copy_say_that_there_is_none() {
+    let mut a = plain("", edited());
+    for (c, said) in [
+        (
+            's',
+            "tasks: nothing to set up: agents work in this folder itself; a launches one",
+        ),
+        (
+            'c',
+            "tasks: nothing to clean up: agents work in this folder itself",
+        ),
+        (
+            'R',
+            "tasks: nothing to check: what agents change is already here",
+        ),
+    ] {
+        let_go();
+        let effects = a.update(key(c));
+        assert!(effects.is_empty(), "{c}: {effects:?}");
+        assert_eq!((a.notice(), prompt(&a)), (Some(said), None), "{c}");
+        no_git_words(&a);
+    }
+    let_go();
+    a.update(key('Q'));
+    assert!(a.notice().is_some_and(|n| n.contains("+ new")));
+    no_git_words(&a);
+}
+
+#[test]
+fn a_recorded_worktree_counts_for_nothing_in_a_plain_folder() {
+    let mut a = plain("", edited());
+    no_git_words(&a);
+    // Done: no cleanup is offered and no branch is read.
+    a.update(key('m'));
+    let effects = a.update(key('4'));
+    let saved = the_save(&effects);
+    assert_eq!(saved.tasks[0].state, TaskState::Done);
+    assert!(saved.tasks[0].worktree.is_some(), "the file keeps it");
+    let seq = own(&a);
+    let effects = a.update(answer(
+        seq,
+        TasksReply::Saved {
+            store: saved,
+            gitignore: None,
+        },
+    ));
+    assert!(git_cmds(&effects).is_empty(), "{effects:?}");
+    assert_eq!(prompt(&a), None);
+    // Its result is only the note.
+    a.update(key('v'));
+    let line = "result #1: none yet · e edits the note, Esc closes";
+    assert_eq!(prompt(&a).as_deref(), Some(line));
+    for c in ['u', 'w'] {
+        assert!(a.update(key(c)).is_empty());
+        no_git_words(&a);
+    }
+    a.update(esc());
+    // And it can be deleted.
+    a.update(key('d'));
+    let effects = a.update(key('y'));
+    assert!(the_save(&effects).tasks.is_empty());
+}
 
 #[test]
 fn a_refused_folder_says_why_and_offers_no_key() {
@@ -14,16 +161,31 @@ fn a_refused_folder_says_why_and_offers_no_key() {
         pane: PaneId::FIRST,
         seq,
         repo: None,
+        plain: false,
         reply: refused(),
     }));
     assert!(git_cmds(&effects).is_empty(), "{effects:?}");
     assert_eq!((a.input(), a.notice()), (InputMode::Tasks, Some(TOO_BROAD)));
     insta::assert_snapshot!("board_plain_too_broad", screen_at(&a, 80, 25));
-    for c in "+armdbsxco".chars() {
+    for c in "+armdbsxcovlhR".chars() {
         let_go();
         a.update(key('Q'));
         let effects = a.update(key(c));
         assert!(effects.is_empty(), "{c}: {effects:?}");
         assert_eq!((prompt(&a), a.notice()), (None, Some(TOO_BROAD)), "{c}");
     }
+}
+
+#[test]
+fn a_reread_names_the_folder_the_tasks_came_from() {
+    let mut a = plain("/src", super::tasks::store(&["a"]));
+    // Another board's save met the file: this one reads it again.
+    let other = answer(0, TasksReply::Conflict(Store::empty()));
+    let effects = a.update(other);
+    let [LocalCmd::TasksLoad { cwd, root, .. }] = &super::tasks::loads(&effects)[..] else {
+        panic!("{effects:?}");
+    };
+    assert_eq!(cwd, "/home/ana/my-project/src");
+    assert_eq!(root.as_deref(), Some(Path::new(FOLDER)));
+    assert_eq!(a.board().unwrap().tasks()[0].id, TaskId(1));
 }

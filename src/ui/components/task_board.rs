@@ -496,7 +496,8 @@ impl<'a> TaskBoard<'a> {
             let x = area.x + u16::try_from(used).unwrap_or(0);
             buf.set_stringn(x, area.y, text, width.saturating_sub(used), style);
         };
-        for count in &counts {
+        let folder = self.board.folder().map(|name| cut_graphemes(&name, 24));
+        for count in folder.iter().chain(&counts) {
             let next = used + 3 + text_width(count);
             if next + wait_w > width {
                 break;
@@ -1151,6 +1152,7 @@ mod tests {
         if let Some(store) = tasks {
             let reply = TasksReply::Loaded(store);
             app.update(AppEvent::LocalMemory(LocalReply::Tasks {
+                plain: false,
                 pane: PaneId::FIRST,
                 seq: 1,
                 repo: Some("/repo".into()),
@@ -1426,6 +1428,7 @@ mod tests {
         let reply = TasksReply::Loaded(tasks);
         let pane = PaneId::FIRST;
         app.update(AppEvent::LocalMemory(LocalReply::Tasks {
+            plain: false,
             pane,
             seq: 1,
             repo: Some("/repo".into()),

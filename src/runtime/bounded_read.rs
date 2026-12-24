@@ -2,8 +2,8 @@
 //! file.
 
 use std::{
-    fs::OpenOptions,
-    io::{ErrorKind, Read},
+    fs::{File, OpenOptions},
+    io::{self, ErrorKind, Read},
     os::unix::fs::OpenOptionsExt,
     path::Path,
 };
@@ -25,14 +25,17 @@ pub enum ReadError {
 /// device is refused before a single byte is read. At most `cap + 1` bytes
 /// are ever read.
 pub fn read_regular(path: &Path, cap: u64) -> Result<Vec<u8>, ReadError> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|error| match error.kind() {
-            ErrorKind::NotFound => ReadError::Missing,
-            _ => ReadError::Unreadable,
-        })?;
+    let mut options = OpenOptions::new();
+    let file = options.read(true).custom_flags(libc::O_NONBLOCK).open(path);
+    read_opened(file, cap)
+}
+
+/// [`read_regular`] of a file its caller opened, without blocking.
+pub fn read_opened(file: io::Result<File>, cap: u64) -> Result<Vec<u8>, ReadError> {
+    let file = file.map_err(|error| match error.kind() {
+        ErrorKind::NotFound => ReadError::Missing,
+        _ => ReadError::Unreadable,
+    })?;
     match file.metadata() {
         Ok(meta) if meta.is_file() => {}
         Ok(_) => return Err(ReadError::NotRegular),

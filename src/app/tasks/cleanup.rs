@@ -63,7 +63,8 @@ impl App {
         let task = board
             .store()
             .and_then(|s| s.tasks.iter().find(|t| t.id == id));
-        let becoming = task.is_some_and(|t| t.worktree.is_some() && t.state != TaskState::Done);
+        let becoming =
+            task.is_some_and(|t| board.tree_of(t).is_some() && t.state != TaskState::Done);
         if becoming && !board.offers.contains(&id) {
             board.offers.push_back(id);
         }

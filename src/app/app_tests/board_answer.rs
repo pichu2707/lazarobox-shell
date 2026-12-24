@@ -1116,6 +1116,7 @@ fn a_terminal_agent_on_the_card_takes_text_and_no_answer() {
     (store.tasks, store.next_id) = (vec![task], 901);
     let reply = TasksReply::Loaded(store);
     a.update(AppEvent::LocalMemory(LocalReply::Tasks {
+        plain: false,
         pane,
         seq: 1,
         repo: Some(REPO.into()),

@@ -1,0 +1,29 @@
+---
+source: src/app/app_tests/board_plain.rs
+expression: "screen_at(&a, 80, 25)"
+---
+Supervise · my-project · 0 tasks · 0 agents · 0 live
+no tasks · + creates one   no chat or agent open
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+0 tasks · 0 agents · 0 live · Enter open · o chat · + new · Esc Esc close

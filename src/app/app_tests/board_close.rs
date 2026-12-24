@@ -297,6 +297,7 @@ fn another_repository_gets_the_default() {
     press(&mut a, "B");
     let seq = own(&a);
     a.update(AppEvent::LocalMemory(LocalReply::Tasks {
+        plain: false,
         pane: PaneId::FIRST,
         seq,
         repo: Some("/other".into()),
