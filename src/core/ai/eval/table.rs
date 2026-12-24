@@ -44,6 +44,7 @@ impl Run {
         let r = &self.result;
         let mut list: Vec<_> = r.missing.iter().map(|l| ("missing", (*l).into())).collect();
         list.extend(r.failed.iter().map(|l| ("failed", (*l).into())));
+        list.extend(r.unmet.iter().map(|c| ("outcome", (*c).into())));
         let pairs = r
             .out_of_order
             .iter()
@@ -90,7 +91,7 @@ impl Row {
         for run in self.runs.iter().filter(|run| !run.passed()) {
             let mut seen: Vec<String> = Vec::new();
             for (kind, detail) in run.reasons() {
-                let name = if kind == "missing" || kind == "failed" {
+                let name = if matches!(kind, "missing" | "failed" | "outcome") {
                     format!("{kind}:{detail}")
                 } else {
                     kind.to_owned()
@@ -220,6 +221,8 @@ pub struct Header {
     /// The short git sha of the lazarobox that ran.
     pub sha: String,
     pub runs: usize,
+    /// The `num_ctx` each model was asked for.
+    pub context: Vec<(String, Option<usize>)>,
 }
 
 /// The hardware line: the given text, else the GPU name and memory, else `cpu`.
@@ -275,6 +278,21 @@ fn secs(time: Duration) -> u64 {
     time.as_secs() + u64::from(time.subsec_millis() >= 500)
 }
 
+/// What the `context` line says: one size when every model got the same, else
+/// each model's. A table taken with another context is not comparable.
+fn context(models: &[(String, Option<usize>)]) -> String {
+    let size = |c: &Option<usize>| c.map_or("not sent".to_owned(), |c| c.to_string());
+    match models.first() {
+        Some((_, first)) if models.iter().all(|(_, c)| c == first) => size(first),
+        _ => {
+            let each: Vec<_> = (models.iter())
+                .map(|(model, c)| format!("{model} {}", size(c)))
+                .collect();
+            each.join(", ")
+        }
+    }
+}
+
 /// The table as plain ASCII text: the header, one row per model and task, and
 /// a summary per model and category.
 pub fn render(header: &Header, rows: &[Row]) -> String {
@@ -287,11 +305,12 @@ pub fn render(header: &Header, rows: &[Row]) -> String {
         width(|r| r.category.key().len()),
     );
     let mut out = format!(
-        "lazarobox local-model eval, format 1\ndate: {}\nollama: {}\nhardware: {}\nruns: {}\nlazarobox: {}\n\n",
+        "lazarobox local-model eval, format 2\ndate: {}\nollama: {}\nhardware: {}\nruns: {}\ncontext: num_ctx {}\nlazarobox: {}\n\n",
         clean(&header.date),
         clean(&header.ollama),
         clean(&header.hardware),
         header.runs,
+        context(&header.context),
         clean(&header.sha)
     );
     let mut summary = BTreeMap::<(&str, &str), (usize, usize)>::new();

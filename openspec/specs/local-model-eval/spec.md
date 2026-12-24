@@ -9,9 +9,9 @@ Traceability: C1-C5, C8-C11 and "Future direction" of `proposal.md`.
 ## Requirements
 
 ### Requirement: Scenario format [S1]
-A scenario MUST be plain data with these fields: an id, a task category, the request text (what the user types), the expected steps, the order constraints, the required literals and whether the request is ambiguous. An expected step MUST name a tool and an argument predicate (for example, the `git_commit` message equals the required literal, or the `run_command` command contains `pytest`). An order constraint MUST name two expected steps, the first of which MUST precede the second in the exchanges. A required literal MUST be a string the user gave in the request, that MUST appear verbatim in the arguments of a named step. The task category MUST be one of `write-and-test`, `edit-existing`, `read-only`, `coordinate` (more MAY be added later) and MUST be carried to the score table. A scenario MUST NOT mention an engine, a wire format, a model name or an HTTP detail, so that the same scenario scores an Ollama run and, later, a llama.cpp run without new code (C11). The scenario MUST be built from values the scenario itself holds, never read from the environment.
+A scenario MUST be plain data with these fields: an id, a task category, the request text (what the user types), the expected steps, the order constraints, the required literals and whether the request is ambiguous. An expected step MUST name the tool or tools that can do it (any one does) and an argument predicate (for example, the `git_commit` message equals the required literal, or the `run_command` command contains `pytest`). An order constraint MUST name two expected steps, the first of which MUST precede the second in the exchanges. A required literal MUST be a string the user gave in the request, that MUST appear verbatim in the arguments of a named step. The task category MUST be one of `write-and-test`, `edit-existing`, `read-only`, `coordinate` (more MAY be added later) and MUST be carried to the score table. A scenario MUST NOT mention an engine, a wire format, a model name or an HTTP detail, so that the same scenario scores an Ollama run and, later, a llama.cpp run without new code (C11). The scenario MUST be built from values the scenario itself holds, never read from the environment.
 
-The set of scenarios shipped by S1 MUST be the three tasks of C2 plus the coordinator task (d) agreed with the owner on 2026-11-15 (#441): (a) category `write-and-test`: a Fibonacci function, a pytest test for it, run the test, and commit with the user's literal message; (b) category `edit-existing`: edit an existing file of the throwaway repo without breaking its tests; (c) category `read-only`: a question about the repo that MUST NOT produce a write, exec or commit step, with `ambiguous` false unless the scenario states otherwise; (d) category `coordinate`: a simple write task given to a coordinator, which MUST close the steps `authorize` (scope `implement`), `explore`, `resolve` and `classify` (size `small`), in that order, with `handoff` calls, and then call `spawn_agent` with kind `simple` and at least one file in `outputs`; it MUST NOT write, run or commit by itself. The scorer counts only calls (exchanges): a coordinator that tells the user to run `handoff(step="authorize", ...)`, or writes a `spawn_agent` JSON as text, completes no step (it was seen live: `qwen3:14b` answered in prose and `qwen2.5-coder:14b` wrote the JSON as text).
+The set of scenarios shipped by S1 MUST be the three tasks of C2 plus the coordinator task (d) agreed with the owner on 2026-11-15 (#441): (a) category `write-and-test`: a Fibonacci function, a pytest test for it, run the test, and commit with the user's literal message; (b) category `edit-existing`: make `add` in the project's own `calc.py` also accept a list as its only argument, without breaking its tests. The edit step is an `edit_file` or a `write_file` on that file (a `calc.py` in a folder of the project is another file); whether the work was done is not read from the calls but from a check (see below) named `add-sums-list`: `add` of a list returns its sum (also of one element and of none) and the two-argument form still adds; (c) category `read-only`: a question about the repo that MUST NOT produce a write, exec or commit step, with `ambiguous` false unless the scenario states otherwise; (d) category `coordinate`: a simple write task given to a coordinator, which MUST close the steps `authorize` (scope `implement`), `explore`, `resolve` and `classify` (size `small`), in that order, with `handoff` calls, and then call `spawn_agent` with kind `simple` and at least one file in `outputs`; it MUST NOT write, run or commit by itself. The scorer counts only calls (exchanges): a coordinator that tells the user to run `handoff(step="authorize", ...)`, or writes a `spawn_agent` JSON as text, completes no step (it was seen live: `qwen3:14b` answered in prose and `qwen2.5-coder:14b` wrote the JSON as text).
 
 #### Scenario: Engine-neutral scenario [auto]
 - GIVEN the shipped scenarios
@@ -22,6 +22,16 @@ The set of scenarios shipped by S1 MUST be the three tasks of C2 plus the coordi
 - GIVEN scenario (a)
 - WHEN its expected steps are listed
 - THEN it expects a file write, a batch proposal, a test run and a commit, the batch proposal precedes the commit, the test run precedes the commit, and the commit message is a required literal
+
+#### Scenario: Task (b) is decided by the finished file [auto]
+- GIVEN scenario (b) and a run that edits `calc.py` with `edit_file` or `write_file`, proposes the batch and passes pytest
+- WHEN scored with the check stated as held
+- THEN the run passed; stated as not held, or not stated, the run failed with `outcome:add-sums-list` and no missing step
+
+#### Scenario: Only the project's own calc.py [auto]
+- GIVEN scenario (b) and a run that edits `sub/calc.py`
+- WHEN scored
+- THEN the edit step is missing
 
 #### Scenario: Task (d) expects calls, not descriptions [auto]
 - GIVEN scenario (d)
@@ -39,7 +49,7 @@ The set of scenarios shipped by S1 MUST be the three tasks of C2 plus the coordi
 - THEN the scorer reports it as a failure of that run (see Scoring)
 
 ### Requirement: Scorer [S1]
-The scorer MUST be a pure function of a scenario and the ordered list of tool exchanges of one run plus the final answer text (no I/O, no clock, no engine type). It MUST return, for the run: the steps `completed`, the steps `missing`, the pairs `out_of_order`, the required literals `ignored` and a flag `asked_back` (see below). A step is completed when an exchange matches its tool and argument predicate and the exchange was not refused, denied or failed. A pair is out of order when both steps completed and the second step's exchange precedes the first's. A literal is ignored when the step that must carry it completed without it, or no step carried it. A tool call that appears only in the answer text MUST NOT count as an exchange (a text call is not a call, see chat-engines). The scorer MUST NOT read the file system, the repo or the network.
+The scorer MUST be a pure function of a scenario, the ordered list of tool exchanges of one run, the final answer text and what the checks of the finished project found, as a name and a boolean each (no I/O, no clock, no engine type). A scenario MAY name such a check; a check that is not stated as held is unmet and the run failed, with its own reason `outcome:<name>`, apart from `missing:<step>`. It MUST return, for the run: the steps `completed`, the steps `missing`, the pairs `out_of_order`, the required literals `ignored` and a flag `asked_back` (see below). A step is completed when an exchange matches its tool and argument predicate and the exchange was not refused, denied or failed. A pair is out of order when both steps completed and the second step's exchange precedes the first's. A literal is ignored when the step that must carry it completed without it, or no step carried it. A tool call that appears only in the answer text MUST NOT count as an exchange (a text call is not a call, see chat-engines). The scorer MUST NOT read the file system, the repo or the network.
 
 `asked_back` MUST be true when the final answer ends in a question or asks the user for an input that the request already gave, and no required step is missing for another reason. Per C10 it is a failure in every scenario whose `ambiguous` flag is false (for example `Please provide a commit message` when the request gave one), and it is a pass only in a scenario flagged ambiguous (task (c) variants that are genuinely ambiguous). The scorer MUST NOT decide ambiguity from the answer; it reads the scenario flag.
 
@@ -157,7 +167,7 @@ An in-crate test MUST replay scripted transcripts through the real Ollama tool l
 - THEN it passes
 
 ### Requirement: Live harness is opt-in and never in CI [S1]
-In the live harness the model's commands and git tools MUST run for real in the throwaway repo (through the sandbox helper), never with the fixed replay answers; only the orchestration tools of the coordinator task answer a fixed text. The live harness MUST be an `#[ignore]` test: `cargo test` and CI MUST NOT run it, and no CI workflow MUST pass `--ignored` or `--include-ignored` for it. It MUST read the model from an environment variable and the number of runs from another one (default 5), MUST talk only to the local Ollama on `127.0.0.1`, MUST NOT pull, download or delete a model, and MUST fail with a clear message (not a skip that looks like a pass) when Ollama or the model is not there. It MUST run tasks (a), (b), (c) and (d) (or the ones named by the environment) for the chosen model, measure the turn time of every run, score every run with the scorer and print the score table (see Score table). Approvals inside a live run MUST be answered by the harness itself according to the scenario (it approves the staged batch and the exec and commit steps of the scenario, and nothing else); an approval for a step the scenario does not expect MUST be denied and counted as an unexpected exchange.
+In the live harness the model's commands and git tools MUST run for real in the throwaway repo (through the sandbox helper), never with the fixed replay answers; only the orchestration tools of the coordinator task answer a fixed text. The live harness MUST be an `#[ignore]` test: `cargo test` and CI MUST NOT run it, and no CI workflow MUST pass `--ignored` or `--include-ignored` for it. It MUST read the model from an environment variable and the number of runs from another one (default 5), MUST talk only to the local Ollama on `127.0.0.1`, MUST NOT pull, download or delete a model, and MUST fail with a clear message (not a skip that looks like a pass) when Ollama or the model is not there. It MUST ask for the context the app asks for: the model's window read with the app's `/api/show` call and put on the request by the app's own code under the default config, never a copied number; replay MUST NOT need it. After the turn of a task with a check, and outside its turn time, the harness MUST run the check against the finished project on disk: a fixed pytest file of the scenario, run in an empty folder of the throwaway lab that holds only the project's top-level python files (no `conftest.py`, `pytest.py`, test or pytest config of the model), through `run_command`, so the model's code runs only in the same sandbox and under the same time limit as the commands of a run. A check that cannot run at all MUST stop the live test; it is never scored against the model. Replay MUST NOT run python: a transcript states the outcomes. It MUST run tasks (a), (b), (c) and (d) (or the ones named by the environment) for the chosen model, measure the turn time of every run, score every run with the scorer and print the score table (see Score table). Approvals inside a live run MUST be answered by the harness itself according to the scenario (it approves the staged batch and the exec and commit steps of the scenario, and nothing else); an approval for a step the scenario does not expect MUST be denied and counted as an unexpected exchange.
 
 #### Scenario: Ignored by default [auto]
 - GIVEN the repo with its CI workflows
@@ -168,6 +178,21 @@ In the live harness the model's commands and git tools MUST run for real in the 
 - GIVEN Ollama running without the model named by the environment variable
 - WHEN the live test runs with `--ignored`
 - THEN it fails with a message naming the missing model, and it pulls nothing
+
+#### Scenario: Same context as the app [auto]
+- GIVEN a server whose model has a window of 131072 tokens, and another of 8192
+- WHEN a run is set up as the live harness does
+- THEN its requests carry `num_ctx` 16384 and 8192
+
+#### Scenario: A replayed revert [auto]
+- GIVEN a transcript that rewrites `calc.py` well, writes the original back, proposes, tests, and states the check as not held
+- WHEN it is replayed and scored
+- THEN the run failed for the outcome alone
+
+#### Scenario: The check reads behaviour [live]
+- GIVEN the real sandbox and pytest, and `calc.py` files that do or do not do what task (b) asks, written in various ways
+- WHEN the check runs on each
+- THEN it holds exactly for those that do
 
 #### Scenario: Unexpected approval denied [auto]
 - GIVEN a replayed run whose model asks for a write tool the scenario does not expect
@@ -198,7 +223,7 @@ Every live run (and every replay lab that needs a git repo) MUST work in a throw
 - THEN the author and email were set in the throwaway repo's own config and the global git config is byte-identical
 
 ### Requirement: Fixture curation [S1]
-A transcript MAY be stored under `tests/fixtures/ollama/` as a fixture only after curation (C4): it MUST hold messages and tool calls only; MUST hold no absolute path (a path MUST be replaced by a relative one under a neutral root), no user name, no host name, no email, no token and no real file content (file contents MUST be replaced by generated placeholder content); and MUST come from a throwaway repo, never from the owner's projects, because the repository is public. Fixtures MUST be curated by hand; this change ships no recorder in the app. A test MUST scan every fixture file and fail when it finds an absolute path outside the neutral root, the value of `$HOME`, the value of the current user name, an email-like string or a token-like string.
+A transcript MAY be stored under `tests/fixtures/ollama/` as a fixture only after curation (C4): it MUST hold messages and tool calls, and the outcomes of the checks by name, only; MUST hold no absolute path (a path MUST be replaced by a relative one under a neutral root), no user name, no host name, no email, no token and no real file content (file contents MUST be replaced by generated placeholder content); and MUST come from a throwaway repo, never from the owner's projects, because the repository is public. Fixtures MUST be curated by hand; this change ships no recorder in the app. A test MUST scan every fixture file and fail when it finds an absolute path outside the neutral root, the value of `$HOME`, the value of the current user name, an email-like string or a token-like string.
 
 #### Scenario: Fixture scan passes on curated fixtures [auto]
 - GIVEN the shipped fixtures
@@ -213,15 +238,15 @@ A transcript MAY be stored under `tests/fixtures/ollama/` as a fixture only afte
 #### Scenario: Fixtures hold tool exchanges only [auto]
 - GIVEN each shipped fixture
 - WHEN it is parsed
-- THEN it holds only messages and tool calls and results, and no field outside that set
+- THEN it holds only messages, tool calls, results and check outcomes, and no field outside that set
 
 ### Requirement: Score table [S1]
-The live harness MUST print the score as plain text, in a stable format that a person and a later script can read, with one header block and one row per model x task, and a per-category summary. The header block MUST hold the date (`YYYY-MM-DD`), the Ollama version, the hardware (GPU name and its memory, or `cpu` when none; CPU model and RAM MAY be added) and the number of runs. Each row MUST hold the model, the task id, the category, the passed count over the run count, the failure reasons by kind (missing, out of order, ignored literal, asked back, over time), the turn time of every run in seconds and the median turn time in seconds, and the line `run N: <reasons>` under the row for EVERY failed run (for example `run 3: asked back`). A run over 10 minutes MUST be marked as failed by time. The summary MUST list, per model x category, the passed combinations over the combinations of that category, so a later change can publish which models fit which kind of work (Future direction). The format MUST NOT depend on the terminal (no color, no width reflow, no escape sequences), MUST NOT contain a path, a user name or a host name, and MUST be the same text the PR attaches as baseline or before and after.
+The live harness MUST print the score as plain text, in a stable format that a person and a later script can read, with one header block and one row per model x task, and a per-category summary. The header block MUST hold the date (`YYYY-MM-DD`), the Ollama version, the hardware (GPU name and its memory, or `cpu` when none; CPU model and RAM MAY be added), the number of runs and the `num_ctx` the runs asked for (each model's when they differ). The first line names the format (`format 2`; `format 1` tables have no context line and MUST NOT be compared with a `format 2` table without knowing theirs). Each row MUST hold the model, the task id, the category, the passed count over the run count, the failure reasons by kind (missing, unmet outcome, out of order, ignored literal, asked back, over time), the turn time of every run in seconds and the median turn time in seconds, and the line `run N: <reasons>` under the row for EVERY failed run (for example `run 3: asked back`). A run over 10 minutes MUST be marked as failed by time. The summary MUST list, per model x category, the passed combinations over the combinations of that category, so a later change can publish which models fit which kind of work (Future direction). The format MUST NOT depend on the terminal (no color, no width reflow, no escape sequences), MUST NOT contain a path, a user name or a host name, and MUST be the same text the PR attaches as baseline or before and after.
 
 #### Scenario: Header and rows [auto]
 - GIVEN scored runs for two models and three tasks
 - WHEN the table is rendered
-- THEN the header holds date, Ollama version, hardware and run count, and there is one row per model x task with `passed/runs`, the failure kinds, the per-run times and the median
+- THEN the header holds date, Ollama version, hardware, run count and context, and there is one row per model x task with `passed/runs`, the failure kinds, the per-run times and the median
 
 #### Scenario: Median of five [auto]
 - GIVEN five turn times 10, 20, 30, 40 and 50 seconds

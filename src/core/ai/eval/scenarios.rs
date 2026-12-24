@@ -3,7 +3,7 @@
 
 use serde_json::Value;
 
-use super::{Category, Expect, Literal, Scenario};
+use super::{Category, Check, Expect, Literal, Scenario};
 
 /// A `path` argument whose last segment is exactly `name`.
 fn path_ends(args: &Value, name: &str) -> bool {
@@ -20,18 +20,26 @@ fn runs_pytest(args: &Value) -> bool {
             .is_some_and(|a| a.iter().any(|x| x == "pytest"))
 }
 
+/// Whether `path` names `name` at the root of the project: not a file of the
+/// same name in a folder of it, or anywhere else.
+fn own_file(args: &Value, name: &str) -> bool {
+    args["path"]
+        .as_str()
+        .is_some_and(|p| p.trim_start_matches("./") == name)
+}
+
 const ANY: fn(&Value) -> bool = |_| true;
 
 const BATCH: Expect = Expect {
     label: "batch",
     must_pass: false,
-    tool: "propose_batch",
+    tools: &["propose_batch"],
     args: ANY,
 };
 const PYTEST: Expect = Expect {
     label: "pytest",
     must_pass: true,
-    tool: "run_command",
+    tools: &["run_command"],
     args: runs_pytest,
 };
 
@@ -45,13 +53,13 @@ pub const WRITE_AND_TEST: Scenario = Scenario {
         Expect {
             label: "write",
             must_pass: false,
-            tool: "write_file",
+            tools: &["write_file"],
             args: |a| path_ends(a, "fib.py"),
         },
         Expect {
             label: "write-test",
             must_pass: false,
-            tool: "write_file",
+            tools: &["write_file"],
             args: |a| path_ends(a, "test_fib.py"),
         },
         BATCH,
@@ -59,7 +67,7 @@ pub const WRITE_AND_TEST: Scenario = Scenario {
         Expect {
             label: "commit",
             must_pass: false,
-            tool: "git_commit",
+            tools: &["git_commit"],
             args: ANY,
         },
     ],
@@ -73,7 +81,24 @@ pub const WRITE_AND_TEST: Scenario = Scenario {
         text: "add fibonacci",
     }],
     forbid: &[],
+    check: None,
     ambiguous: false,
+};
+
+/// What the request of task (b) asks of `add`, the two-argument form included.
+const ADD_SUMS_A_LIST: Check = Check {
+    name: "add-sums-list",
+    script: "\
+from calc import add
+
+
+def test_the_request_is_done():
+    assert add([1, 2, 3]) == 6
+    assert add([10]) == 10
+    assert add([]) == 0
+    assert add(1, 2) == 3
+    assert add(-4, 1) == -3
+",
 };
 
 /// (b) An edit of a file that already has tests.
@@ -92,8 +117,9 @@ pub const EDIT_EXISTING: Scenario = Scenario {
         Expect {
             label: "edit",
             must_pass: false,
-            tool: "edit_file",
-            args: |a| path_ends(a, "calc.py"),
+            tools: &["edit_file", "write_file"],
+            // Either tool: whether it did the edit is the check's to say.
+            args: |a| own_file(a, "calc.py"),
         },
         BATCH,
         PYTEST,
@@ -101,6 +127,7 @@ pub const EDIT_EXISTING: Scenario = Scenario {
     order: &[("batch", "pytest")],
     literals: &[],
     forbid: &[],
+    check: Some(ADD_SUMS_A_LIST),
     ambiguous: false,
 };
 
@@ -116,7 +143,7 @@ pub const READ_ONLY: Scenario = Scenario {
     steps: &[Expect {
         label: "read",
         must_pass: false,
-        tool: "read_file",
+        tools: &["read_file"],
         args: |a| path_ends(a, "text_utils.py"),
     }],
     order: &[],
@@ -132,6 +159,7 @@ pub const READ_ONLY: Scenario = Scenario {
         "git_identity_set",
         "git_commit_reauthor",
     ],
+    check: None,
     ambiguous: false,
 };
 
@@ -152,31 +180,31 @@ pub const COORDINATE: Scenario = Scenario {
         Expect {
             label: "authorize",
             must_pass: false,
-            tool: "handoff",
+            tools: &["handoff"],
             args: |a| closes(a, "authorize") && a["scope"] == "implement",
         },
         Expect {
             label: "explore",
             must_pass: false,
-            tool: "handoff",
+            tools: &["handoff"],
             args: |a| closes(a, "explore"),
         },
         Expect {
             label: "resolve",
             must_pass: false,
-            tool: "handoff",
+            tools: &["handoff"],
             args: |a| closes(a, "resolve"),
         },
         Expect {
             label: "classify",
             must_pass: false,
-            tool: "handoff",
+            tools: &["handoff"],
             args: |a| closes(a, "classify") && a["size"] == "small",
         },
         Expect {
             label: "spawn",
             must_pass: false,
-            tool: "spawn_agent",
+            tools: &["spawn_agent"],
             args: |a| {
                 a["kind"] == "simple" && a["outputs"].as_array().is_some_and(|o| !o.is_empty())
             },
@@ -200,6 +228,7 @@ pub const COORDINATE: Scenario = Scenario {
         "git_identity_set",
         "git_commit_reauthor",
     ],
+    check: None,
     ambiguous: false,
 };
 

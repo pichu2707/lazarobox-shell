@@ -1,0 +1,59 @@
+{
+  "scenario": "edit-existing",
+  "outcomes": {
+    "add-sums-list": false
+  },
+  "replies": [
+    {
+      "text": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": {
+            "path": "calc.py",
+            "content": "def add(a, b=None):\n    return sum(a) if b is None else a + b\n"
+          }
+        }
+      ]
+    },
+    {
+      "text": "",
+      "calls": [
+        {
+          "name": "write_file",
+          "arguments": {
+            "path": "calc.py",
+            "content": "def add(a, b):\n    return a + b\n"
+          }
+        }
+      ]
+    },
+    {
+      "text": "",
+      "calls": [
+        {
+          "name": "propose_batch",
+          "arguments": {}
+        }
+      ]
+    },
+    {
+      "text": "",
+      "calls": [
+        {
+          "name": "run_command",
+          "arguments": {
+            "program": "pytest",
+            "args": [
+              "-q"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "text": "Done, the test passes.",
+      "calls": []
+    }
+  ]
+}

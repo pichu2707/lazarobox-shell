@@ -1,0 +1,8 @@
+Note added 2026-12-23 (issue #441) about s1-baseline.txt, in this folder
+
+That baseline was very likely taken with a context of 4096 tokens: the harness
+sent no num_ctx then, so Ollama used its default, while the app asks for the
+model's window up to 16384. The context of those runs was not recorded. Do not
+compare it with a table taken at another context, such as the format 2 tables
+of the current harness at 16384. Later tables:
+openspec/specs/local-model-eval/scores/2026-12-23-context.txt

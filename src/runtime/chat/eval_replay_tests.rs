@@ -8,14 +8,14 @@ use std::ffi::OsStr;
 use std::path::Path;
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{
     eval_harness::{
-        EXIT_NONZERO, Fixture, Folder, Mode, Rig, helper_age_warning, helper_path, leaks, proxy,
-        pytest_probe, resolve_on_path, sandbox_probe, throwaway_root,
+        EXIT_NONZERO, Fixture, Folder, Mode, Rig, app_servers, check_outcomes, helper_age_warning,
+        helper_path, leaks, proxy, pytest_probe, resolve_on_path, sandbox_probe, throwaway_root,
     },
-    ollama_tests::fake,
+    ollama_tests::{fake, lines, status},
 };
 use crate::{
     core::ai::{
@@ -61,6 +61,9 @@ async fn replay(raw: &str, fail: Option<&'static str>) -> Replayed {
     let judge = rig.judge.clone();
     let answer = rig.drive(fake.port, &Timeouts::SERVER).await;
     let last = fake.bodies().last().cloned().expect("a request");
+    for (name, met) in fixture.outcomes() {
+        judge.state(name, met);
+    }
     Replayed {
         requests: fake.bodies().len(),
         run: judge.run(&last, &answer, Duration::ZERO),
@@ -267,6 +270,114 @@ fn the_scan_names_the_kind_of_leak_and_never_the_value() {
         "word ".repeat(4000)
     );
     assert_eq!(leaks(&big, "/home/someone", "someone"), ["size"]);
+}
+
+/// What `POST /api/show` answers for a model with a window of `length`.
+fn show(length: usize) -> super::ollama_tests::Step {
+    lines(&[json!({"model_info": {
+        "general.architecture": "llama", "llama.context_length": length}})])
+}
+
+// A live run must ask for the context the app asks for: without `num_ctx`
+// Ollama loads the model with its own default, and the scores are not the app's.
+#[tokio::test]
+async fn a_live_style_run_asks_for_the_context_the_app_asks_for() {
+    for (window, asked) in [(131_072, 16_384), (8_192, 8_192)] {
+        let fixture = Fixture::parse(GOOD).unwrap();
+        let scenario = fixture.scenario();
+        let mut steps = vec![show(window)];
+        steps.extend(fixture.steps());
+        let server = fake(steps).await;
+        let app = app_servers(server.port, "m:7b").await.unwrap();
+        let folder = Folder::new(&throwaway_root(), scenario);
+        let mut rig = Rig::new(scenario, &folder, None, Mode::Replay);
+        assert_eq!(rig.use_model(&app, "m:7b"), Some(asked));
+        rig.drive(server.port, &Timeouts::SERVER).await;
+        assert_eq!(server.paths()[0], "/api/show");
+        let chats = &server.bodies()[1..];
+        assert!(!chats.is_empty());
+        for body in chats {
+            assert_eq!(body["options"]["num_ctx"], asked);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_model_ollama_cannot_show_stops_the_live_run() {
+    let server = fake(vec![status(404, "{}")]).await;
+    let why = app_servers(server.port, "gone:7b").await.err().unwrap();
+    assert!(why.contains("gone:7b"), "{why}");
+}
+
+const EDIT_GOOD: &str = include_str!("../../../tests/fixtures/ollama/eval/edit-good.json");
+const EDIT_REVERTED: &str = include_str!("../../../tests/fixtures/ollama/eval/edit-reverted.json");
+
+// A replay runs no python: the transcript states what the check found.
+#[tokio::test]
+async fn a_replayed_edit_is_judged_by_the_outcome_it_states() {
+    let good = replay(EDIT_GOOD, None).await;
+    assert!(good.run.passed(), "{:?}", good.run.result);
+    let calc = std::fs::read_to_string(good.folder.repo.join("calc.py")).unwrap();
+    assert!(calc.contains("sum(a)"), "{calc}");
+    let reverted = replay(EDIT_REVERTED, None).await;
+    let result = &reverted.run.result;
+    assert!(result.missing.is_empty(), "{result:?}");
+    assert_eq!(result.unmet, ["add-sums-list"]);
+    assert!(!reverted.run.passed());
+}
+
+#[tokio::test]
+async fn an_absolute_path_inside_the_project_is_the_projects_file() {
+    let scenario = &scenarios::EDIT_EXISTING;
+    let folder = Folder::new(&throwaway_root(), scenario);
+    let rig = Rig::new(scenario, &folder, None, Mode::Replay);
+    let missing = |path: std::path::PathBuf| {
+        let body = json!({"messages": [
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"function": {"name": "edit_file", "arguments": {"path": path}}}]},
+            {"role": "tool", "content": "staged", "tool_name": "edit_file"}]});
+        let run = rig.judge.run(&body, "Done.", Duration::ZERO);
+        run.result.missing.contains(&"edit")
+    };
+    assert!(!missing(folder.repo.join("calc.py")));
+    assert!(missing(folder.repo.join("sub/calc.py")));
+    assert!(missing(folder.home.join("calc.py")));
+}
+
+/// A helper that stands for pytest in the check: it passes when `calc.py`
+/// holds `DONE`, and fails when the check folder holds a file that could
+/// change the verdict.
+const STAND_IN_CHECK: &str = "#!/bin/sh
+while [ \"$1\" != \"--\" ]; do shift; done
+shift
+case \"$*\" in *--version*) exit 0;; esac
+[ -e conftest.py ] && exit 1
+[ -e pytest.ini ] && exit 1
+grep -q add test_eval_check.py || exit 1
+if grep -q DONE calc.py; then echo '1 passed in 0.01s'; else echo '1 failed'; exit 1; fi
+";
+
+#[tokio::test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "run_command through the stand-in helper needs the Linux sandbox, like the live harness"
+)]
+async fn the_check_runs_on_the_finished_calc_alone_and_reports_one_fact() {
+    let scenario = &scenarios::EDIT_EXISTING;
+    for (calc, met) in [("# DONE\n", true), ("x = 1\n", false)] {
+        let folder = Folder::new(&throwaway_root(), scenario);
+        std::fs::write(folder.repo.join("calc.py"), calc).unwrap();
+        std::fs::write(folder.repo.join("conftest.py"), "").unwrap();
+        std::fs::write(folder.repo.join("pytest.ini"), "").unwrap();
+        let mode = Mode::StandIn(script(&folder, STAND_IN_CHECK));
+        let found = check_outcomes(scenario, &folder, &mode).await;
+        assert_eq!(found, Ok(vec![("add-sums-list", met)]));
+    }
+    let folder = Folder::new(&throwaway_root(), scenario);
+    let broken = Mode::StandIn(script(&folder, "#!/bin/sh\nexit 1\n"));
+    assert!(check_outcomes(scenario, &folder, &broken).await.is_err());
+    let none = check_outcomes(&scenarios::READ_ONLY, &folder, &broken).await;
+    assert_eq!(none, Ok(Vec::new()), "no check, nothing runs");
 }
 
 #[test]

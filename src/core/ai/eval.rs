@@ -48,7 +48,8 @@ pub struct Expect {
     /// A command step that completes only when the command exited 0 (a test
     /// run); otherwise any result that is not a refusal completes it.
     pub must_pass: bool,
-    pub tool: &'static str,
+    /// The tools that can do the step; any one of them does.
+    pub tools: &'static [&'static str],
     pub args: fn(&Value) -> bool,
 }
 
@@ -58,6 +59,16 @@ pub struct Literal {
     /// The label of the step whose arguments must hold it.
     pub step: &'static str,
     pub text: &'static str,
+}
+
+/// Something the finished project must do. The harness runs `script` against
+/// it after the turn and tells the scorer only whether it held.
+#[derive(Clone, Copy, Debug)]
+pub struct Check {
+    /// The name the score table prints when it does not hold.
+    pub name: &'static str,
+    /// A pytest file that states what the request asked for.
+    pub script: &'static str,
 }
 
 /// A task as plain data.
@@ -73,6 +84,8 @@ pub struct Scenario {
     /// Pairs of step labels: the first must precede the second.
     pub order: &'static [(&'static str, &'static str)],
     pub literals: &'static [Literal],
+    /// What must hold of the project after the turn.
+    pub check: Option<Check>,
     /// Tools no run of this task may call.
     pub forbid: &'static [&'static str],
     /// A clarifying question is a correct answer.
@@ -92,10 +105,20 @@ pub struct RunResult {
     pub asked_back: bool,
     /// The forbidden tools the run called.
     pub forbidden: Vec<String>,
+    /// The checks of the finished project that were not stated as held.
+    pub unmet: Vec<&'static str>,
     ambiguous: bool,
 }
 
 impl RunResult {
+    /// States what the harness found in the finished project: a check stated
+    /// as held is no longer unmet. One nothing states stays unmet.
+    pub fn with_outcomes(mut self, outcomes: &[(&str, bool)]) -> Self {
+        self.unmet
+            .retain(|name| !outcomes.iter().any(|(n, met)| n == name && *met));
+        self
+    }
+
     /// Whether the run did the task. An ambiguous task is also done by asking.
     pub fn passed(&self) -> bool {
         if self.ambiguous && self.asked_back {
@@ -107,6 +130,7 @@ impl RunResult {
             && self.out_of_order.is_empty()
             && self.ignored.is_empty()
             && self.forbidden.is_empty()
+            && self.unmet.is_empty()
     }
 }
 
@@ -114,10 +138,17 @@ impl RunResult {
 /// `RunOutcome::facts` (pinned by a test with real outcomes).
 pub const COMMAND_OK: &str = "exit code 0 ";
 
+impl Expect {
+    /// Whether `tool` is one of the tools that can do the step.
+    pub fn takes(&self, tool: &str) -> bool {
+        self.tools.contains(&tool)
+    }
+}
+
 /// Whether `exchange` is a call of `step`'s tool that was not refused. A
 /// command step (`run_command`) also needs the command to have exited 0.
 fn matches(step: &Expect, e: &ToolExchange, must_pass: bool) -> bool {
-    e.name == step.tool
+    step.takes(&e.name)
         && (step.args)(&e.arguments)
         && !refused(&e.result)
         && (!must_pass || !step.must_pass || e.result.starts_with(COMMAND_OK))
@@ -166,7 +197,7 @@ pub fn score(scenario: &Scenario, exchanges: &[ToolExchange], answer: &str) -> R
     let ignored = scenario.literals.iter().filter(|lit| {
         let step = scenario.steps.iter().find(|s| s.label == lit.step);
         let done =
-            |e: &&ToolExchange| step.is_some_and(|s| e.name == s.tool && !refused(&e.result));
+            |e: &&ToolExchange| step.is_some_and(|s| s.takes(&e.name) && !refused(&e.result));
         index(lit.step).is_some()
             && !exchanges
                 .iter()
@@ -187,6 +218,7 @@ pub fn score(scenario: &Scenario, exchanges: &[ToolExchange], answer: &str) -> R
             .filter(|e| scenario.forbid.contains(&e.name.as_str()))
             .map(|e| e.name.clone())
             .collect(),
+        unmet: scenario.check.iter().map(|c| c.name).collect(),
         ambiguous: scenario.ambiguous,
     }
 }

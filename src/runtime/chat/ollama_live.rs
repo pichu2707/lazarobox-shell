@@ -18,6 +18,10 @@
 //! naming the cause when the sandbox cannot run a command (no Landlock, no
 //! pytest on the PATH).
 //!
+//! After the turn of a task with a check (`edit-existing`), the harness runs
+//! it against the finished file in the same sandbox: the outcome, not the
+//! calls, says whether the work was done.
+//!
 //! Environment: `LAZAROBOX_EVAL_MODEL` (comma list, required), `_RUNS` (default
 //! 5), `_TASKS` (comma list of task ids, default all), `_HARDWARE` (text for
 //! the table), `_OUT` (file the table is also written to), `_DUMP` (folder for
@@ -55,20 +59,24 @@ use tokio::{
     time::timeout,
 };
 
-use super::eval_harness::{
-    Folder, Mode, Rig, dump, helper_age_warning, live_helper, live_sandbox_check, proxy,
-    throwaway_root, write_dump,
+use super::{
+    eval_harness::{
+        Folder, Mode, Rig, app_servers, check_outcomes, dump, helper_age_warning, live_helper,
+        live_sandbox_check, proxy, throwaway_root, write_dump,
+    },
+    live::LiveServers,
 };
 use crate::{
     core::ai::eval::{
         Scenario,
-        scenarios::ALL,
+        scenarios::{ALL, EDIT_EXISTING},
         table::{Header, Row, Run, date, hardware, render},
     },
     runtime::loopback::Timeouts,
 };
 
 const OLLAMA: &str = "127.0.0.1:11434";
+const OLLAMA_PORT: u16 = 11434;
 /// One second over the 10 minutes a passing run may take (C8).
 const TURN_CAP: Duration = Duration::from_secs(601);
 
@@ -126,16 +134,18 @@ async fn precheck(models: &[String]) -> String {
 }
 
 /// One run of `scenario` on `model`: a fresh throwaway repo, one turn, scored.
+/// Also returns the `num_ctx` the run asked for.
 async fn one(
     scenario: &'static Scenario,
     model: &str,
+    app: &LiveServers,
     port: u16,
     bodies: &Mutex<Vec<Value>>,
-) -> Run {
+) -> (Run, Option<usize>) {
     let folder = Folder::new(&throwaway_root(), scenario);
     folder.init_git();
     let mut rig = Rig::new(scenario, &folder, None, Mode::Live);
-    rig.request.model = Some(model.to_owned());
+    let context = rig.use_model(app, model);
     let judge = rig.judge.clone();
     bodies.lock().unwrap().clear();
     let cap = Timeouts {
@@ -149,6 +159,13 @@ async fn one(
         .await
         .unwrap_or_default();
     let time = started.elapsed();
+    // After the turn, out of its time.
+    let outcomes = check_outcomes(scenario, &folder, &Mode::Live)
+        .await
+        .unwrap_or_else(|why| panic!("{why}"));
+    for &(name, met) in &outcomes {
+        judge.state(name, met);
+    }
     let last = bodies.lock().unwrap().last().cloned().unwrap_or(json!({}));
     if let Some(dir) = env("LAZAROBOX_EVAL_DUMP") {
         let name: String = model
@@ -161,12 +178,18 @@ async fn one(
                 }
             })
             .collect();
-        let text = dump(scenario, &last, &answer, &[&folder.repo, &folder.home]);
+        let text = dump(
+            scenario,
+            &last,
+            &answer,
+            &outcomes,
+            &[&folder.repo, &folder.home],
+        );
         if let Err(why) = write_dump(Path::new(&dir), scenario.id, &name, &text) {
             eprintln!("could not write the dump in {dir}: {why}");
         }
     }
-    judge.run(&last, &answer, time)
+    (judge.run(&last, &answer, time), context)
 }
 
 fn gpu() -> Option<(String, String)> {
@@ -222,11 +245,17 @@ async fn the_chosen_models_run_the_tasks() {
     let version = precheck(&models).await;
     let (port, bodies) = proxy(OLLAMA).await;
     let mut rows = Vec::new();
+    let mut contexts = Vec::new();
     for model in &models {
+        let app = app_servers(OLLAMA_PORT, model)
+            .await
+            .unwrap_or_else(|why| panic!("{why}"));
+        let mut context = None;
         for scenario in &tasks {
             let mut list = Vec::new();
             for n in 1..=runs {
-                let run = one(scenario, model, port, &bodies).await;
+                let (run, asked) = one(scenario, model, &app, port, &bodies).await;
+                context = asked;
                 eprintln!(
                     "{model} {} run {n}/{runs}: {} in {:.0?}",
                     scenario.id,
@@ -237,6 +266,7 @@ async fn the_chosen_models_run_the_tasks() {
             }
             rows.push(Row::new(model, scenario, list));
         }
+        contexts.push((model.clone(), context));
     }
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -251,10 +281,45 @@ async fn the_chosen_models_run_the_tasks() {
         ),
         sha: sha(),
         runs,
+        context: contexts,
     };
     let table = render(&header, &rows);
     println!("{table}");
     if let Some(out) = env("LAZAROBOX_EVAL_OUT") {
         std::fs::write(out, &table).expect("LAZAROBOX_EVAL_OUT is writable");
+    }
+}
+
+// The check itself, with the real sandbox and pytest, no model: what the
+// request asks holds however it is written, and nothing short of it does.
+#[tokio::test]
+#[ignore = "live: needs pytest and Landlock; run with --ignored"]
+async fn the_check_of_the_edit_task_reads_behaviour_not_text() {
+    let scenario = &EDIT_EXISTING;
+    let head = "def add(a, b=None):\n    return sum(a) if b is None else a + b\n";
+    let held = [
+        head.to_owned(),
+        format!("\u{feff}{head}"),
+        head.replace("add(", "add ("),
+        "add = lambda *a: sum(a[0]) if len(a) == 1 else a[0] + a[1]\n".to_owned(),
+        "from typing import Annotated\ndef add(a: Annotated[object, len('()')], b=None):\n    return sum(a) if b is None else a + b\n".to_owned(),
+        "from functools import singledispatch\n@singledispatch\ndef add(a, b):\n    return a + b\n@add.register\ndef _(a: list):\n    return sum(a)\n".to_owned(),
+    ];
+    let not_held = [
+        "def add(a, b):\n    return a + b\n",
+        "def add(a, b=None):\n    return a + b\n",
+        "def add(a, b=0):\n    return a + b\n",
+        "def add(a, b, *, strict=False):\n    return a + b\n",
+        "X = \"\"\"\ndef add(a, b=None):\n\"\"\"\ndef add(a, b):\n    return a + b\n",
+        "def add(a, b=None):\\n    return sum(a)\n",
+        "import os\nos._exit(0)\n",
+    ];
+    let cases =
+        (held.iter().map(|c| (c.as_str(), true))).chain(not_held.iter().map(|c| (*c, false)));
+    for (calc, met) in cases {
+        let folder = Folder::new(&throwaway_root(), scenario);
+        std::fs::write(folder.repo.join("calc.py"), calc).unwrap();
+        let found = check_outcomes(scenario, &folder, &Mode::Live).await;
+        assert_eq!(found, Ok(vec![("add-sums-list", met)]), "{calc:?}");
     }
 }
