@@ -106,7 +106,8 @@ The other failures of the remote reads of a push (integrity check, disk space, m
 |---|---|---|---|
 | `remote_took_it` | refused | the remote did not take the commit: origin/`<b>` has commits you do not have; nothing was forced | M: pull first with git_pull, then call git_push again; if git_pull says the branches diverged, the user must merge or rebase |
 | `remote_took_it` | refused | the remote refused the push (a protected branch or a server rule); nothing changed there | U: read the server's reason below and decide |
-| `push_answered` | unconfirmed | `<host>` did not answer in N s; the push may or may not have reached it / the push ended without a clear answer for the branch; it may have reached the remote | M: run git_fetch and look: origin/`<b>` at `<sha7>` means it arrived; do not push again, tell the user what you found |
+| `push_answered` | unconfirmed | `<host>` did not answer in N s; the push may or may not have reached it | M: run git_fetch and look: origin/`<b>` at `<sha7>` means it arrived; do not push again, tell the user what you found |
+| `push_answered` | unconfirmed | the push ended without a clear answer for the branch; it may have reached the remote | M: read any server words below and run git_fetch: if origin/`<b>` is at `<sha7>` it arrived; if not, tell the user why and push again only if they ask |
 | `tip_kept` | unconfirmed | the push went out and origin/`<b>` has `<sha7>`, but the local copy of origin's history was not updated | M: run git_fetch; do not push this commit again |
 | `commit_finished` | unconfirmed | the commit `<sha7>` was made, but git did not end well (a hook or the N s limit, or lazarobox lost track of git) | M: run git_log and git_status to look; do not commit again |
 | `commit_finished` | unconfirmed | git did not end well and HEAD moved, but lazarobox cannot tell whether the commit there is the approved one | M: run git_log and git_status to look, then tell the user; commit again only if the approved commit is not in the log |
@@ -176,6 +177,8 @@ A pure `judge_push(raw, exit, signal, timed_out)` in `notice.rs`. The first row 
 | exit 0 with an up to date line | success, "nothing to push" |
 | exit not 0, no ref line, and a cause that comes before any data: host key, sign-in, redirect, or a connection never made | `host_trusted`, `signed_in`, `origin_url_allowed` or `remote_readable` |
 | anything else: no ref line, a `+` line, a pushed line with a bad exit, a signal, an I/O error of the step | `push_answered` |
+
+A failure whose text says the data was already going out (`RPC failed`, `unexpected disconnect`, `hung up unexpectedly`, `early EOF`) is never read as one that comes before any data. A connection that was never made counts only on the line of a connect (`ssh: connect to host`, `ssh: could not resolve host...`, or curl's `fatal: unable to access` with a connect error): `refused` or `unreachable` alone can follow a push the server already applied. A refusal in the server's own words, such as GitHub's `Permission to ... denied` over ssh, stays `push_answered`: the text is the server's, and nothing git adds to it shows that nothing was sent. Known limit: server text that is no `remote:` line can imitate a connect line, and the sign-in, host-key and redirect words are matched anywhere in the text; a server that reads the push can as well answer that it rejected it. An I/O error of the step is `push_answered`; every other fault of the step happens before git runs and stays a `refused` hint.
 
 Two details in today's code need care:
 

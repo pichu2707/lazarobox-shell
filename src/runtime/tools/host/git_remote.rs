@@ -36,7 +36,7 @@ use crate::{
                     PushBranch, RemoteOp, check_push_branch, check_sha, count_dirty, dirty_argv,
                     head_commit_argv, is_ancestor_argv, merge_argv,
                     notice::{
-                        NO_SSH_CONFIG, PushResult, host_key_alias_note, parse_push_porcelain,
+                        NO_SSH_CONFIG, PushEnd, host_key_alias_note, judge_push, push_unclear,
                         shown, tidy_remote,
                     },
                     object_format_argv, origin_urls_argv, outgoing_count_argv, outgoing_list_argv,
@@ -93,6 +93,9 @@ pub(super) struct Net {
     /// The home of the password database; `None` asks the system.
     pub(super) passwd_home: Option<PathBuf>,
     pub(super) timeout: Duration,
+    /// Another limit for the push step alone.
+    #[cfg(test)]
+    pub(super) push_timeout: Option<Duration>,
     /// The origin URL the user approved last, per repo (its common git dir):
     /// kept only to flag a URL that changed since, never to skip a question.
     pub(super) approved: Mutex<HashMap<String, String>>,
@@ -109,6 +112,8 @@ impl Net {
             store_parent: None,
             passwd_home: None,
             timeout: NET_TIMEOUT,
+            #[cfg(test)]
+            push_timeout: None,
             approved: Mutex::default(),
             outgoing_limit: OUTGOING_LIMIT,
         }
@@ -283,6 +288,11 @@ pub(super) fn diverged(branch: &str, sha: &str) -> Hint {
     )
 }
 
+/// The remote took `sha` and the store could not record it.
+pub(super) fn tip_not_kept(branch: &str, sha: &str) -> Hint {
+    remote_net::tip_hint(&shown(branch), short(sha))
+}
+
 fn text(ran: &crate::runtime::tools::git::Ran) -> String {
     remote_net::raw(&ran.done)
 }
@@ -389,7 +399,13 @@ async fn net_ctx(host: &ToolHost, opened: &Opened) -> Result<(NetCtx, Option<&'s
     };
     let probe = NetCtx::new(setup.clone()).map_err(|_| unset())?;
     setup.known_hosts_command = remote_net::ssh_known_hosts_command(&probe, read).await;
-    Ok((NetCtx::new(setup).map_err(|_| unset())?, note))
+    #[allow(unused_mut)]
+    let mut ctx = NetCtx::new(setup).map_err(|_| unset())?;
+    #[cfg(test)]
+    {
+        ctx.push_timeout = seam.push_timeout;
+    }
+    Ok((ctx, note))
 }
 
 /// The one raw `remote.origin.url` of the repo, read in the jail from its own
@@ -733,9 +749,8 @@ pub(super) async fn fetch(
     go(host, step, &nonce).await
 }
 
-/// A fault of a network step as the reply. A fetch, a pull and a push that
-/// went out keep the unmarked notice; a fault of a step before the send is a
-/// hint.
+/// A fault of a network step of a fetch or a pull as the reply: the unmarked
+/// notice, or the hint of a step that runs before anything is sent.
 fn fault_of(step: &Step, f: &NetFault) -> Reply {
     let (url, branch, limit) = (&step.url, &step.branch, step.ctx.timeout);
     match f {
@@ -1071,7 +1086,6 @@ async fn send(host: &ToolHost, step: &Step, nonce: &str) -> Result<Reply, Reply>
     let read = &*step.opened.read;
     let (ctx, store, vetted) = (&step.ctx, &step.store, &step.vetted);
     let branch = step.branch.as_str();
-    let fault = |f: NetFault| fault_of(step, &f);
     // Until the push itself runs nothing has been sent: a timeout says so.
     let early = |f: NetFault| early_fault_of(step, &f);
     let listed = (remote_net::ls_remote(ctx, read, store, vetted, branch).await).map_err(early)?;
@@ -1141,44 +1155,32 @@ async fn send(host: &ToolHost, step: &Step, nonce: &str) -> Result<Reply, Reply>
     if unshown > 0 {
         return Err(fail(unshown_commits(branch, unshown, remote.is_some())));
     }
-    let done = (remote_net::push(ctx, read, store, vetted, sha, allowed).await).map_err(fault)?;
+    let done = remote_net::push(ctx, read, store, vetted, sha, allowed)
+        .await
+        .map_err(|f| match f {
+            NetFault::TipNotKept => fail(tip_not_kept(branch, sha)),
+            // The step itself failed: git may have run and sent it.
+            NetFault::Io(_) => fail(push_unclear(&shown(branch), sha)),
+            f => early(f),
+        })?;
     let raw = remote_net::raw(&done);
-    let data = tidy_remote(nonce, &raw);
-    let sent = done.ended.exit == Some(0) && !done.ended.timed_out;
-    let rejected = match parse_push_porcelain(&raw) {
-        Some(PushResult::Rejected(failure)) => Some(failure),
-        _ => None,
-    };
-    if let Some(failure) = rejected.filter(|_| !sent || done.ended.exit != Some(0)) {
-        let notice = failure.notice(&step.url, step.op, branch, ctx.timeout);
-        return Err(ended(
-            ToolStatus::Error,
-            format!("{notice}\n{data}"),
-            &notice,
-        ));
+    let how = &done.ended;
+    let end = judge_push(&raw, how.exit, how.signal, how.timed_out);
+    if let Some(hint) = end.hint(&step.url, branch, sha, ctx.push_limit()) {
+        return Err(net_failure(hint.to_string(), &done, nonce));
     }
-    if !sent {
-        return Err(net_failed(step, &done, nonce));
-    }
-    let line = match parse_push_porcelain(&raw) {
-        Some(PushResult::Pushed) => format!("pushed {} to origin/{}", short(sha), shown(branch)),
-        Some(PushResult::UpToDate) => {
-            format!(
-                "origin/{} already has {}: nothing to push",
-                shown(branch),
-                short(sha)
-            )
-        }
-        _ => {
-            return Err(fail(
-                "the push ended well but said nothing about the branch; run git_fetch to check",
-            ));
-        }
+    let line = match end {
+        PushEnd::UpToDate => format!(
+            "origin/{} already has {}: nothing to push",
+            shown(branch),
+            short(sha)
+        ),
+        _ => format!("pushed {} to origin/{}", short(sha), shown(branch)),
     };
     let text = if raw.trim().is_empty() {
         line.clone()
     } else {
-        format!("{line}\n{data}")
+        format!("{line}\n{}", tidy_remote(nonce, &raw))
     };
     Ok(ended(ToolStatus::Ok, text, &line))
 }
