@@ -45,6 +45,7 @@ pub(super) fn reply(pane: PaneId, reply: TasksReply) -> AppEvent {
 pub(super) fn answer(seq: u64, pane: PaneId, reply: TasksReply) -> AppEvent {
     AppEvent::LocalMemory(LocalReply::Tasks {
         plain: false,
+        other: None,
         pane,
         seq,
         repo: Some(REPO.into()),
@@ -1346,6 +1347,7 @@ pub(super) fn reread(a: &mut App, effects: Vec<Effect>) -> Vec<Effect> {
     let repo = Some(board.own_repo());
     a.update(AppEvent::LocalMemory(LocalReply::Tasks {
         plain: false,
+        other: None,
         pane: PaneId::FIRST,
         seq,
         repo,

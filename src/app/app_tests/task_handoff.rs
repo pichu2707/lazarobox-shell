@@ -70,6 +70,7 @@ fn handoff_store() -> Store {
 fn load(a: &mut App, pane: PaneId, store: Store) {
     a.update(AppEvent::LocalMemory(LocalReply::Tasks {
         plain: false,
+        other: None,
         pane,
         seq: 1,
         repo: Some(REPO.into()),

@@ -3,7 +3,15 @@
 //! or a branch a hand edit left in the file is never used here.
 
 use super::*;
-use crate::core::ai::sanitize;
+use crate::core::{
+    ai::{memory::local::STORE_DIR, sanitize},
+    tasks::store::TASKS_FILE,
+    width,
+};
+
+/// The columns a notice keeps for its other words, and the fewest of a path.
+const NOTICE_WORDS: usize = 53;
+const PATH_MIN: usize = 27;
 
 const NO_COPY: &str = "tasks: nothing to set up: agents work in this folder itself; a launches one";
 const NOTHING_TO_CLEAN: &str = "tasks: nothing to clean up: agents work in this folder itself";
@@ -65,6 +73,32 @@ impl App {
         let refused = why.is_some();
         self.notice = why.or(self.notice.take());
         refused
+    }
+
+    /// `path` with the home folder as `~`, clean and whole.
+    pub(super) fn whole_path(&self, path: &Path) -> String {
+        sanitize::clean(&self.home_label(path))
+    }
+
+    /// `path` as a notice shows it: cut at its start when it does not fit.
+    fn shown_path(&self, path: &Path) -> String {
+        let room = usize::from(self.screen.body.width).saturating_sub(NOTICE_WORDS);
+        width::last(&self.whole_path(path), room.max(PATH_MIN))
+    }
+
+    /// What a board says once, on open, when its tasks are of a folder above the
+    /// opened one, or when a repository hides those `other` kept.
+    pub(super) fn opened_line(&self, root: &Path, plain: bool, other: &Path) -> String {
+        match plain {
+            true => format!(
+                "tasks: this is the board of {}, above this folder",
+                self.shown_path(root)
+            ),
+            false => format!(
+                "tasks: older tasks are in {}/{STORE_DIR}/{TASKS_FILE}",
+                self.shown_path(other)
+            ),
+        }
     }
 
     /// What an unbound key says: the keys, but those that do nothing here.

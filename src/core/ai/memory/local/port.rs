@@ -292,6 +292,10 @@ pub enum LocalReply {
         repo: Option<PathBuf>,
         /// The tasks are of a folder with no repository.
         plain: bool,
+        /// A folder the user must hear of: the one a `plain` board was opened
+        /// in when its tasks are those of a folder above, or in a repository
+        /// the folder on the way to its root that kept tasks of its own.
+        other: Option<PathBuf>,
         reply: TasksReply,
     },
     Failed {
@@ -354,6 +358,7 @@ impl LocalCmd {
                 seq: *seq,
                 repo: None,
                 plain: false,
+                other: None,
                 reply: TasksReply::Failed(failure),
             },
             Self::TasksSave { pane, seq, .. } => LocalReply::Tasks {
@@ -361,6 +366,7 @@ impl LocalCmd {
                 seq: *seq,
                 repo: None,
                 plain: false,
+                other: None,
                 reply: TasksReply::Failed(failure),
             },
             _ => LocalReply::Failed {
@@ -1075,6 +1081,7 @@ mod tests {
                 seq: 4,
                 repo: None,
                 plain: false,
+                other: None,
                 reply: TasksReply::Failed(failure.clone()),
             }
         );
@@ -1092,6 +1099,7 @@ mod tests {
                 seq: 6,
                 repo: None,
                 plain: false,
+                other: None,
                 reply: TasksReply::Failed(failure),
             }
         );

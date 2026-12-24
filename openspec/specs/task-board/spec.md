@@ -103,7 +103,7 @@ The board MUST open covering the tab like `/cost`, from two entries: the chat co
 - AND `Ctrl+Space B` with no folder to open on opens nothing and says `tasks: there is no folder to open the board in`
 
 ### Requirement: A folder with no repository
-The board MUST work in a folder that is in no git repository, or only in one at HOME. No git command MUST run for it, no `.git` MUST be made, and no text on the board MUST speak of git, a repository, a worktree or a branch. The tasks MUST live in `.lzr/tasks.json` of the nearest folder, from the opened one up, that has that file and that the chat's jail takes as a project folder; else of the opened folder. The header MUST show the name of that folder after `Supervise`. Nothing is added to an ignore file there; a repository made in the folder later does not ignore `.lzr/` by itself, and the READMEs MUST say so.
+The board MUST work in a folder that is in no git repository, or only in one at HOME. No git command MUST run for it, no `.git` MUST be made, and no text on the board MUST speak of git, a repository, a worktree or a branch. The tasks MUST live in `.lzr/tasks.json` of the nearest folder, from the opened one up, that has that file and that the chat's jail takes as a project folder; else of the opened folder. The header MUST show the name of that folder after `Supervise`. When that folder is not the opened one, the first read of the board MUST say so once with its path, the home folder as `~` and a long path cut at its start: `tasks: this is the board of ~/Documents, above this folder`. Nothing is added to an ignore file there; a repository made in the folder later does not ignore `.lzr/` by itself, and the READMEs MUST say so.
 
 A folder the jail does not take as a project folder (HOME, `/`, `/tmp`, a folder above HOME, outside HOME, a whole drive, a protected folder) MUST keep no tasks, also when a `tasks.json` is in it: the column and the notice read `<folder> is too broad for tasks; open the board from a project folder` (or why else it is refused), every task key repeats it, and the footer offers only the keys that work. A refusal for a board that had shown tasks MUST close it with that line. A launch whose save meets it, or a file that can only be read, MUST say `tasks: the agent opened but #<id> was not marked doing` first, then why.
 
@@ -121,7 +121,13 @@ Keys that cannot apply MUST say why and do nothing: `s` `tasks: nothing to set u
 #### Scenario: A subfolder [auto]
 - GIVEN tasks kept in `my-project` and a board opened in `my-project/src`
 - WHEN it is read
-- THEN the tasks of `my-project` show and the header names `my-project`
+- THEN the tasks of `my-project` show, the header names `my-project` and a notice says once that the board is of `~/my-project`
+- AND nothing is added when the board is opened in `my-project` itself
+
+#### Scenario: A repository was made above a folder with tasks [auto]
+- GIVEN tasks kept in `site/notes` from when `site` was no repository
+- WHEN a board is opened in `site/notes` or below it
+- THEN the tasks of the repository show, and a notice says once `tasks: older tasks are in ~/site/notes/.lzr/tasks.json`
 
 #### Scenario: A folder that is too broad [auto, TestBackend + insta]
 - GIVEN a board open in HOME, in no repo or in a repo at HOME

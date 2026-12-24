@@ -1039,7 +1039,7 @@ impl App {
     pub(super) fn on_tasks_reply(
         &mut self,
         seq: u64,
-        (repo, plain): (Option<&Path>, bool),
+        (repo, plain, other): (Option<&Path>, bool, Option<&Path>),
         reply: &TasksReply,
     ) -> Vec<Effect> {
         self.dirty = true;
@@ -1051,6 +1051,9 @@ impl App {
         // An answer belongs to the board that asked: what an older board
         // saved or read ends no wait of this one and shows no tasks on it.
         let mine = own || self.tasks.as_ref().is_some_and(|b| b.seq == seq);
+        let first = mine && self.tasks.as_ref().is_some_and(|b| b.repo.is_none());
+        let opened = (first.then_some(repo).flatten().zip(other))
+            .map(|(root, other)| self.opened_line(root, plain, other));
         if let (true, Some(board), Some(repo)) = (mine, self.tasks.as_mut(), repo) {
             (board.repo, board.plain) = (Some(repo.to_path_buf()), plain);
         }
@@ -1284,7 +1287,7 @@ impl App {
         } else {
             line
         };
-        let line = join_lines(line, dropped);
+        let line = join_lines(opened, join_lines(line, dropped));
         if line.is_some() {
             self.notice = line;
         }
