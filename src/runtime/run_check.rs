@@ -98,6 +98,23 @@ impl Checker {
             let _ = tx.send((pane, event)).await;
         });
     }
+
+    /// Whether `found` and `shown` are one folder, links followed, read on
+    /// the blocking pool: a stalled mount holds a thread, never the loop. The
+    /// app stops waiting on its own, so there is no bound here.
+    pub fn compare_folders(&self, pane: PaneId, call: CallId, found: PathBuf, shown: PathBuf) {
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let (one, other) = (found.clone(), shown);
+            let work = move || match (one.canonicalize(), other.canonicalize()) {
+                (Ok(one), Ok(other)) => one == other,
+                _ => false,
+            };
+            let same = tokio::task::spawn_blocking(work).await.unwrap_or(false);
+            let event = RunEvent::Folders { call, found, same };
+            let _ = tx.send((pane, event)).await;
+        });
+    }
 }
 
 /// Parses `command` again (the same bytes the app routed, for the engine of
@@ -691,7 +708,8 @@ mod tests {
             RunEvent::Checked { .. }
             | RunEvent::NotRun { .. }
             | RunEvent::Probe { .. }
-            | RunEvent::Resume { .. } => None,
+            | RunEvent::Resume { .. }
+            | RunEvent::Folders { .. } => None,
         }
     }
 

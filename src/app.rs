@@ -438,6 +438,15 @@ pub enum Effect {
     /// Read which of the candidate shells has the terminal, and its folder.
     /// The runtime answers with `AppEvent::ShellsProbed` (#1131).
     ProbeShells(Box<ShellSearch>),
+    /// Read off the loop whether `found`, where the new shell of pane
+    /// `target` is, and `shown`, the folder the question of `call` named, are
+    /// one folder. The runtime answers with `RunEvent::Folders` (#1131).
+    CompareFolders {
+        target: PaneId,
+        call: CallId,
+        found: PathBuf,
+        shown: PathBuf,
+    },
     WritePty(PaneId, Vec<u8>),
     ResizePty(PaneId, PaneSize),
     /// Start a child for a new pane.
@@ -993,6 +1002,10 @@ struct PtyPane {
     /// The user wrote to this pane since its last Enter or Ctrl+C: its line
     /// may hold text a run would join (design D21).
     user_dirty: bool,
+    /// The program turned bracketed paste on at least once.
+    pasted: bool,
+    /// A command waited for this new shell in vain (#1131).
+    unready: bool,
     /// A program had the terminal at the last reading. Read only while a run
     /// settles or a command waits for this pane behind the task board.
     busy: bool,
@@ -1092,6 +1105,8 @@ impl PaneState {
                 line_pending: None,
                 run: None,
                 user_dirty: false,
+                pasted: false,
+                unready: false,
                 busy: false,
                 typed: None,
                 after_menu: false,
@@ -4475,7 +4490,9 @@ impl App {
                                 if let Some(slot) = pty.run.as_mut() {
                                     slot.output(now);
                                 }
-                                pty.emu.feed(&bytes)
+                                let reply = pty.emu.feed(&bytes);
+                                pty.pasted |= pty.emu.modes().bracketed_paste;
+                                reply
                             })
                             .unwrap_or_default();
                         cwd_changed = state.effective_cwd() != before.as_deref();

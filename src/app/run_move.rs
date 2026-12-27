@@ -35,6 +35,15 @@ pub(super) const NO_PROMPT: &str =
 /// Why a call ends when the new shell is not where the question said.
 pub(super) const MOVED_FOLDER: &str = "the new shell is in another folder than the one shown";
 pub(super) const UNREADABLE_FOLDER: &str = "the folder of the new shell cannot be read";
+/// Why a call ends when the disk does not say whether two folders are one.
+pub(super) const UNCHECKED_FOLDER: &str =
+    "the folder of the new shell could not be checked in time";
+/// How long that answer may take.
+pub(super) const FOLDER_WAIT: Duration = Duration::from_secs(5);
+/// Why a call ends when the new shell is quiet at something and never turned
+/// bracketed paste on: true of `sh` and of an rc file asking with `read`.
+pub(super) const NO_PASTE_SEEN: &str = "the new shell showed no bracketed paste, so lazarobox \
+     cannot tell it is at its prompt; its pane stays open for you";
 /// Why a call ends when the user wrote in the new shell first.
 pub(super) const SHELL_USED: &str = "the new shell was used before the command could run";
 const NO_ROOM: &str = "there is no room for a new shell pane";
@@ -155,11 +164,21 @@ impl App {
     /// free, offering a new shell. With the board open the offer waits: no
     /// shell is opened behind it.
     fn ask_moved(&mut self, search: ShellSearch, pane: Option<PaneId>) -> Vec<Effect> {
-        let offer = pane.is_none();
+        // One such shell already waits: another would most likely end the
+        // same way, and the panes would pile up.
+        let unready =
+            (self.panes.keys().copied()).find(|&shell| pane.is_none() && self.is_unready(shell));
+        let offer = pane.is_none() && unready.is_none();
         let taken = self.pane_number(search.taken);
         let mut why = format!("pane {taken} runs a full-screen app");
         if offer {
             why.push_str(" and no shell is free");
+        }
+        if let Some(shell) = unready {
+            let number = self.pane_number(shell);
+            why = format!(
+                "{why}; pane {number} showed no bracketed paste, so no other shell is offered"
+            );
         }
         if !search.restored.is_empty() {
             why = format!("{why}; {RESTORED_LINE}: {}", search.restored.join(", "));
@@ -168,7 +187,8 @@ impl App {
             command: search.command,
         };
         let key = (search.turn, search.call);
-        let effects = self.open_prompt(search.chat, key, pane, ask, Some(why));
+        let target = pane.or((!offer).then_some(search.taken));
+        let effects = self.open_prompt(search.chat, key, target, ask, Some(why));
         let chat = self
             .panes
             .get_mut(&search.chat)
@@ -199,6 +219,13 @@ impl App {
             let number = self.pane_number(target);
             format!("Pane {number} is no longer at its prompt; nothing was written")
         })
+    }
+
+    /// Whether a command waited in vain for `pane`, a new shell that has
+    /// never turned bracketed paste on.
+    pub(super) fn is_unready(&self, pane: PaneId) -> bool {
+        (self.panes.get(&pane).and_then(PaneState::pty))
+            .is_some_and(|pty| pty.unready && !pty.pasted && pty.ended.is_none())
     }
 
     /// Whether the pending question of chat `id` offers a new shell.

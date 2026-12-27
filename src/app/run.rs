@@ -716,9 +716,13 @@ impl App {
     /// `default_run_target` for any tab: a chat that is not on screen types
     /// into the shells of its own tab.
     pub(super) fn default_run_target_in(&self, tab: &Tab) -> Option<PaneId> {
+        // A new shell that never showed a prompt is not where a command goes by
+        // itself (it may hold a question), unless it is the only one.
         let shells = self.command_panes_in(tab);
+        let ready = |pane: &PaneId| shells.contains(pane) && !self.is_unready(*pane);
         tab.last_shell
-            .filter(|pane| shells.contains(pane))
+            .filter(|pane| ready(pane))
+            .or_else(|| shells.iter().copied().find(|pane| ready(pane)))
             .or_else(|| shells.first().copied())
     }
 

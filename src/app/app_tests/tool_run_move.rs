@@ -6,7 +6,7 @@ use super::tasks::close_board;
 use super::tool_approval::{announce, decision, live, pending, run, shell_output};
 use super::tool_run::{chat_of, run_live};
 use super::*;
-use crate::app::run_move::{MOVED_FOLDER, NO_PROMPT, SHELL_USED};
+use crate::app::run_move::{MOVED_FOLDER, NO_PASTE_SEEN, NO_PROMPT, SHELL_USED, UNCHECKED_FOLDER};
 use crate::app::{RunEvent, ShellReading};
 use crate::core::ai::{
     chat::{
@@ -345,12 +345,44 @@ fn any_input_in_the_new_shell_before_the_command_denies_the_call() {
     }
 }
 
+/// The command that waits for the new shell `pane`, asked to compare the
+/// folder it is in with the one the question showed.
+fn compared(effects: &[Effect], pane: PaneId) -> (CallId, PathBuf, PathBuf) {
+    let [
+        Effect::CompareFolders {
+            target,
+            call,
+            found,
+            shown,
+        },
+    ] = effects
+    else {
+        panic!("{effects:?}");
+    };
+    assert_eq!(*target, pane);
+    (*call, found.clone(), shown.clone())
+}
+
+fn answer(a: &mut App, pane: PaneId, call: CallId, found: &str, same: bool) -> Vec<Effect> {
+    a.update(AppEvent::Run(
+        pane,
+        RunEvent::Folders {
+            call,
+            found: found.into(),
+            same,
+        },
+    ))
+}
+
 #[test]
 fn a_new_shell_that_went_to_another_folder_runs_nothing() {
     let (mut a, turn, new) = waiting_shell("ls");
     prompt_of(&mut a, new);
+    let effects = probe_at(&mut a, new, 1_000, "/elsewhere");
+    let (call, found, shown) = compared(&effects, new);
+    assert_eq!((found, shown), ("/elsewhere".into(), PathBuf::from(LAUNCH)));
     assert_eq!(
-        probe_at(&mut a, new, 1_000, "/elsewhere"),
+        answer(&mut a, new, call, "/elsewhere", false),
         vec![decision(turn, 1, Decision::Denied(MOVED_FOLDER))]
     );
     assert_eq!(
@@ -360,26 +392,116 @@ fn a_new_shell_that_went_to_another_folder_runs_nothing() {
 }
 
 // The chat's folder may be written through a link; the shell reports the real
-// one.
-#[cfg(unix)]
+// one. Only the runtime reads the disk to tell.
 #[test]
-fn the_folders_are_compared_by_their_real_paths() {
-    let tmp = tempfile::tempdir().unwrap();
-    let real = tmp.path().canonicalize().unwrap().join("real");
-    std::fs::create_dir(&real).unwrap();
-    let link = real.with_file_name("link");
-    std::os::unix::fs::symlink(&real, &link).unwrap();
-    let (mut a, turn) = one_busy_shell(200, 40);
-    let chat = a.panes.get_mut(&id2()).and_then(PaneState::chat_mut);
-    chat.unwrap().adopt_resolved(link);
-    announce(&mut a, turn, 1, run("ls"));
-    let (new, _) = spawned(&a.update(key('y')));
+fn folders_that_read_differently_run_once_they_are_found_to_be_one() {
+    let (mut a, _, new) = waiting_shell("ls");
     prompt_of(&mut a, new);
-    let effects = probe_at(&mut a, new, 1_000, real.to_str().unwrap());
+    let (call, ..) = compared(&probe_at(&mut a, new, 1_000, "/real"), new);
+    assert_eq!(probe_at(&mut a, new, 100, "/real"), vec![], "asked once");
+    assert_eq!(answer(&mut a, new, call, "/real", true), vec![]);
+    let effects = probe_at(&mut a, new, 100, "/real");
     assert!(
         matches!(effects[..], [Effect::AutoRun { .. }]),
         "{effects:?}"
     );
+}
+
+// A stalled mount: the answer never comes.
+#[test]
+fn folders_that_cannot_be_compared_in_time_run_nothing() {
+    let (mut a, turn, new) = waiting_shell("ls");
+    prompt_of(&mut a, new);
+    let (call, ..) = compared(&probe_at(&mut a, new, 1_000, "/real"), new);
+    assert_eq!(
+        probe_at(&mut a, new, 6_000, "/real"),
+        vec![decision(turn, 1, Decision::Denied(UNCHECKED_FOLDER))]
+    );
+    assert_eq!(
+        a.notice,
+        Some(format!("Nothing was run: {UNCHECKED_FOLDER}"))
+    );
+    assert_eq!(answer(&mut a, new, call, "/real", true), vec![], "late");
+}
+
+/// A command whose new shell printed, went quiet and never turned bracketed
+/// paste on: `sh`, or an rc file asking with `read`.
+fn unready_shell() -> (App, u64, PaneId) {
+    let (mut a, turn, new) = waiting_shell("ls");
+    output(&mut a, new, b"$ ");
+    assert_eq!(
+        probe(&mut a, new, 16_000),
+        vec![decision(turn, 1, Decision::Denied(NO_PASTE_SEEN))]
+    );
+    assert_eq!(a.notice, Some(format!("Nothing was run: {NO_PASTE_SEEN}")));
+    (a, turn, new)
+}
+
+// Its `read` may still be waiting: a command must not go there by itself.
+#[test]
+fn the_unready_shell_is_not_where_the_next_command_goes() {
+    let (mut a, turn, new) = unready_shell();
+    announce(&mut a, turn, 2, run("ls"));
+    assert_eq!(chat_of(&a).run_target(), Some(PaneId::FIRST));
+    a.update(key('p'));
+    assert_eq!(chat_of(&a).run_target(), Some(new), "`p` still picks it");
+}
+
+#[test]
+fn no_second_shell_is_offered_while_one_showed_no_bracketed_paste() {
+    let (mut a, turn, new) = unready_shell();
+    assert_eq!(announce(&mut a, turn, 2, run("ls")), vec![]);
+    let prompt = a.approval_prompt(id2()).unwrap();
+    assert!(!prompt.target.contains("new shell"), "{prompt:?}");
+    let number = a.pane_number(new);
+    assert!(
+        why(&a).contains(&format!(
+            "pane {number} showed no bracketed paste, so no other shell is offered"
+        )),
+        "{}",
+        why(&a)
+    );
+    a.update(key('y'));
+    assert_eq!(a.panes.len(), 3, "nothing more was opened");
+}
+
+#[test]
+fn a_shell_that_turns_bracketed_paste_on_later_is_used() {
+    let (mut a, turn, new) = unready_shell();
+    // The question of its rc file was answered and the prompt came.
+    prompt_of(&mut a, new);
+    a.set_focus(PaneId::FIRST);
+    a.set_focus(id2());
+    let effects = announce(&mut a, turn, 2, run("ls"));
+    probed(&mut a, &effects, true);
+    assert_eq!(chat_of(&a).run_target(), Some(new));
+}
+
+#[test]
+fn closing_the_unready_shell_brings_the_offer_back() {
+    let (mut a, turn, new) = unready_shell();
+    a.update(AppEvent::Pty(new, PtyEvent::Exited));
+    announce(&mut a, turn, 2, run("ls"));
+    let prompt = a.approval_prompt(id2()).unwrap();
+    assert!(prompt.target.contains("new shell"), "{prompt:?}");
+}
+
+// A shell that had it on is busy, not one without it.
+#[test]
+fn a_busy_new_shell_is_not_taken_for_one_without_bracketed_paste() {
+    let (mut a, turn, new) = waiting_shell("ls");
+    output(&mut a, new, PASTE_ON);
+    output(&mut a, new, PASTE_OFF);
+    assert_eq!(
+        probe(&mut a, new, 16_000),
+        vec![decision(turn, 1, Decision::Denied(NO_PROMPT))]
+    );
+    // The user went back to the editor.
+    a.set_focus(PaneId::FIRST);
+    a.set_focus(id2());
+    announce(&mut a, turn, 2, run("ls"));
+    let prompt = a.approval_prompt(id2()).unwrap();
+    assert!(prompt.target.contains("new shell"), "{prompt:?}");
 }
 
 // What would make `y` type a command in a shell that is there makes it type it

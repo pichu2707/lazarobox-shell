@@ -2399,6 +2399,17 @@ impl Panes {
                         )),
                     }
                 }
+                // With no checker there is no answer, and the app stops waiting.
+                Effect::CompareFolders {
+                    target,
+                    call,
+                    found,
+                    shown,
+                } => {
+                    if let Some(checks) = self.run_checks.as_ref() {
+                        checks.compare_folders(target, call, found, shown);
+                    }
+                }
                 Effect::ProbeFolder {
                     pane,
                     path,
@@ -6395,6 +6406,45 @@ mod tests {
                 }
             ))
         );
+    }
+
+    // #1131: whether two folders are one is read from the disk off the loop,
+    // links followed, and answered on the run channel.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn folders_are_compared_off_the_loop_by_their_real_paths() {
+        use crate::app::RunEvent;
+        use crate::core::ai::chat::engine::CallId;
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().canonicalize().unwrap().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = real.with_file_name("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let (tx, mut rx) = mpsc::channel(4);
+        let (panes, _rx, _rec) = fake_panes(None);
+        let env = run_check::process_env();
+        let mut panes = panes.with_run_checks(run_check::Checker::new(env, tx));
+        let other = real.with_file_name("other");
+        for (shown, same) in [(link, true), (other, false)] {
+            let (_, feedback) = panes.apply(vec![Effect::CompareFolders {
+                target: id(1),
+                call: CallId(7),
+                found: real.clone(),
+                shown,
+            }]);
+            assert_eq!(feedback, Vec::new(), "the answer is not synchronous");
+            assert_eq!(
+                rx.recv().await,
+                Some((
+                    id(1),
+                    RunEvent::Folders {
+                        call: CallId(7),
+                        found: real.clone(),
+                        same,
+                    }
+                ))
+            );
+        }
     }
 
     // L22: the chat's root travels with the effect: the same `ls` that runs
