@@ -73,7 +73,12 @@ very commit it releases, on `main`:
 
 A missing, failed, cancelled, skipped or unfinished job stops the release with
 the command to run. The "Real codex" jobs are optional. Runs of other commits
-or branches never count.
+or branches never count. Any green run of the commit counts, even if a later
+forced run fails.
+
+On the one-click path the gated commit is the parent of the published version
+commit, which differs from it only in `Cargo.toml`, `Cargo.lock` and
+`CHANGELOG.md`.
 
 `macos.yml` runs every day at 03:37 UTC (04:37 in Madrid in winter, 05:37 in
 summer; GitHub may start it late) on the head of `main`, and can be started by
@@ -117,6 +122,9 @@ the version commit has no CI run, so `prepare` refuses.
   commit and push it to run the tag path
   (`git tag -f vX.Y.Z origin/main && git push origin vX.Y.Z`). `Cargo.toml`
   already says `X.Y.Z`, so the tag check passes.
+- A tag pushed again on the `chore(release)` commit (it has no CI run), or on
+  an older commit without a green macOS run, can never pass the gate. Tag the
+  new head of `main` instead, once it is green.
 - The version is already on crates.io: it can never be replaced. Merge the
   fix with an `[Unreleased]` entry and release it as the next patch.
 
