@@ -1577,7 +1577,8 @@ async fn bun_shows_the_scripts_it_will_run_and_needs_the_package_json() {
 // bun parses `package.json` its own way (comments, trailing commas, the first
 // of two `scripts`), so anything but strict JSON with unique keys is refused
 // before the question: the prompt never shows another script, or none.
-const NOT_STRICT: &str = "package.json is not strict JSON (comments, trailing commas, a byte order mark and invalid UTF-8 are not accepted), so what bun would run cannot be shown: nothing ran";
+const NOT_STRICT: &str =
+    "package.json is not strict JSON (comment, trailing comma, BOM or bad UTF-8): nothing ran";
 const REPEATED: &str = "package.json repeats a key at the top level or in scripts, so what bun would run cannot be shown: nothing ran";
 const NOT_PLAIN: &str = "package.json is a link or not a regular file, so what bun would run cannot be shown: nothing ran";
 const TOO_BIG: &str =

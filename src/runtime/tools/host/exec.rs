@@ -79,7 +79,8 @@ const PACKAGE_CHANGED: &str = "package.json changed after the question; ask agai
 /// The most bytes of `package.json` read to find its scripts.
 const PACKAGE_MAX: u64 = 256 * 1024;
 // Why a `package.json` cannot be shown as bun would read it.
-const NOT_STRICT: &str = "package.json is not strict JSON (comments, trailing commas, a byte order mark and invalid UTF-8 are not accepted), so what bun would run cannot be shown: nothing ran";
+const NOT_STRICT: &str =
+    "package.json is not strict JSON (comment, trailing comma, BOM or bad UTF-8): nothing ran";
 const REPEATED: &str = "package.json repeats a key at the top level or in scripts, so what bun would run cannot be shown: nothing ran";
 const NOT_PLAIN: &str = "package.json is a link or not a regular file, so what bun would run cannot be shown: nothing ran";
 const TOO_BIG: &str =
