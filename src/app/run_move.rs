@@ -173,13 +173,32 @@ impl App {
             .panes
             .get_mut(&search.chat)
             .and_then(PaneState::chat_mut);
-        if let Some(chat) = chat.filter(|_| offer) {
+        if let Some(chat) = chat {
             let shown = chat.approvals().pending().filter(|p| p.call() == Some(key));
             if let Some(id) = shown.map(Approval::id) {
-                chat.set_run_offer(Some(id));
+                if let Some(pane) = pane {
+                    chat.set_run_moved(Some((id, pane)));
+                }
+                if offer {
+                    chat.set_run_offer(Some(id));
+                }
             }
         }
         effects
+    }
+
+    /// The notice for a `y` that must write nothing: the shell the move chose
+    /// for the pending command of chat `id` is its `target` still, and it
+    /// stopped reading since (a `read`, a loop, a program).
+    pub(super) fn moved_shell_left(&self, id: PaneId, target: PaneId) -> Option<String> {
+        let chat = self.panes.get(&id)?.chat_state()?;
+        let moved = (chat.approvals().pending()?.id(), target);
+        let reading = (self.panes.get(&target).and_then(PaneState::pty))
+            .is_some_and(|pty| pty.emu.modes().bracketed_paste);
+        (chat.run_moved() == Some(moved) && !reading).then(|| {
+            let number = self.pane_number(target);
+            format!("Pane {number} is no longer at its prompt; nothing was written")
+        })
     }
 
     /// Whether the pending question of chat `id` offers a new shell.
