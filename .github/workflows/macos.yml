@@ -1,0 +1,215 @@
+name: macOS
+
+# The macOS half of CI: clippy, the full tests and the Seatbelt jail on arm64
+# and Intel, plus the optional "Real codex" jobs. It runs once a day on the head
+# of main, at a quiet hour, instead of on every pull request and push.
+#
+# Start it by hand before releasing, or on the branch of a change to macOS code
+# (otherwise a macOS-only break is found the next morning):
+#
+#   gh workflow run macos.yml --ref <branch>
+#
+# The release gate (.github/scripts/release-gate.sh) accepts a green run of this
+# workflow on main for the very commit being released.
+#
+# A failed scheduled run is reported by GitHub's own Actions notifications; see
+# RELEASING.md.
+on:
+  schedule:
+    # 03:37 UTC: 04:37 in Madrid in winter, 05:37 in summer. Not on the hour,
+    # where scheduled runs are delayed the most.
+    - cron: "37 3 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Run even if this commit already has a green run.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# On main a queued run waits for the one going (and then finds it green); on a
+# branch a newer run replaces the older one.
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  # Skip, visibly, a commit that already has a green run on this ref. If GitHub
+  # cannot be asked, the tests run.
+  plan:
+    name: Already green?
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # To look up the earlier runs for this commit.
+      actions: read
+    outputs:
+      skip: ${{ steps.plan.outputs.skip }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Look for a green run of this commit
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          if [ "$FORCE" != "true" ] &&
+            GATE_QUIET=1 .github/scripts/release-gate.sh "$GITHUB_SHA" "$GITHUB_REF_NAME" macos; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            msg="Skipped: $GITHUB_SHA already has a green macOS run."
+            echo "::notice title=macOS skipped::$msg"
+            echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  check:
+    name: ${{ matrix.name }}
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.skip != 'true' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS (arm64)
+            os: macos-15
+          # macos-13 (the former Intel image) was retired by GitHub; this is
+          # the Intel x86_64 image that replaces it.
+          - name: macOS (Intel x86_64)
+            os: macos-15-intel
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Same pinned toolchain as ci.yml; bump them together.
+      - uses: dtolnay/rust-toolchain@d86e0fa8f147d6539442c26a61ebba8becc19489 # 1.96.0
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --locked
+
+      # These two steps prove, on the real runners, that
+      # `/usr/bin/sandbox-exec` exists and that the argv shape the jail uses
+      # (`-p`, `-D KEY=VALUE`, `--`) really confines.
+      # A failure prints the exit code, stderr and `sw_vers`.
+      - name: Seatbelt smoke (raw sandbox-exec)
+        shell: bash
+        run: |
+          sandbox_exec=/usr/bin/sandbox-exec
+          # Seatbelt matches real paths: /var/folders is /private/var/folders.
+          dir="$(cd "$(mktemp -d -t lazarobox)" && pwd -P)"
+          mkdir "$dir/rw" "$dir/denied"
+          profile='(version 1)(deny default)(allow file-read*)(allow file-map-executable)(allow sysctl-read)(allow process-exec (literal (param "EXE")))(allow file-write* (subpath (param "RW")))'
+
+          diagnose() {
+            echo "::error::Seatbelt smoke failed: $1 (exit code $2)"
+            echo "--- stderr ---"; cat "$dir/err"
+            echo "--- stdout ---"; cat "$dir/out"
+            echo "--- sw_vers ---"; sw_vers
+            ls -l "$sandbox_exec" || true
+            exit 1
+          }
+
+          # run <label> <program> <arg>: leaves the exit code in $rc.
+          run() {
+            label=$1; shift
+            rc=0
+            "$sandbox_exec" -p "$profile" -D EXE=/usr/bin/touch -D "RW=$dir/rw" -- "$@" \
+              >"$dir/out" 2>"$dir/err" || rc=$?
+          }
+
+          [ -x "$sandbox_exec" ] || { echo "::error::$sandbox_exec is missing"; sw_vers; exit 1; }
+
+          run "positive control: write inside the granted folder" /usr/bin/touch "$dir/rw/ok"
+          { [ "$rc" -eq 0 ] && [ -e "$dir/rw/ok" ]; } || diagnose "$label" "$rc"
+
+          run "negative control: write outside the granted folder" /usr/bin/touch "$dir/denied/no"
+          { [ "$rc" -ne 0 ] && [ ! -e "$dir/denied/no" ]; } || diagnose "$label" "$rc"
+
+          run "negative control: exec of a program that is not granted" /bin/echo leaked
+          { [ "$rc" -ne 0 ] && [ ! -s "$dir/out" ]; } || diagnose "$label" "$rc"
+
+          echo "sandbox-exec works with -p, -D and --: ok"
+          sw_vers
+
+      - name: Seatbelt probe (macOS)
+        env:
+          LAZAROBOX_REQUIRE_JAIL: "1"
+        run: cargo test --locked --test jail_macos -- --nocapture
+
+      # Which operation the sandbox denied, for when the probe above fails.
+      - name: Seatbelt denials (macOS)
+        if: failure()
+        shell: bash
+        run: |
+          log show --last 5m --style compact --predicate 'sender == "Sandbox"' | tail -300 || true
+
+  # A real codex, jailed the way a chat turn jails it, must reach OpenAI and
+  # get the server's 401 back (no real key is used). It depends on npm and
+  # api.openai.com from a datacenter IP, so it is a separate job that never
+  # blocks a release: a geo block, rate limit or Cloudflare challenge is an
+  # annotated skip in the test, and `continue-on-error` covers the rest. The
+  # version is the one the #180 tester runs. The `check` job does not install
+  # codex, so its plain `cargo test` skips this test there.
+  real-cli-macos:
+    name: Real codex (${{ matrix.name }})
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.skip != 'true' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS (arm64)
+            os: macos-15
+          - name: macOS (Intel x86_64)
+            os: macos-15-intel
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@d86e0fa8f147d6539442c26a61ebba8becc19489 # 1.96.0
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Install codex
+        run: npm install --global @openai/codex@0.153.4 --ignore-scripts
+
+      - name: Real codex through the jail
+        env:
+          LAZAROBOX_REQUIRE_JAIL: "1"
+        run: cargo test --locked --test jail_macos_codex -- --nocapture
+
+      - name: Seatbelt denials
+        if: failure()
+        shell: bash
+        run: |
+          log show --last 5m --style compact --predicate 'sender == "Sandbox"' | tail -300 || true
+
+      - name: Flag the failure
+        if: failure()
+        shell: bash
+        run: |
+          echo "::error title=Real codex through the jail::This job is non-blocking (continue-on-error), so the check can look green while this step failed. Read the job log: the jail may be breaking codex."
