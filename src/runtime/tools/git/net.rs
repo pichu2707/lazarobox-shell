@@ -684,7 +684,40 @@ async fn exec_within(
         env,
         timeout: limit,
     };
-    Ok(spawn_net(run, ctx.fsize, Some(ctx.data_limit)).await?)
+    #[cfg(test)]
+    let argv = run.argv.clone();
+    let done = spawn_net(run, ctx.fsize, Some(ctx.data_limit)).await?;
+    #[cfg(test)]
+    record_step(argv, &done);
+    Ok(done)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How each step of this test thread ended, so that a failed test can say
+    /// which one failed and with what (#1094).
+    static STEPS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Notes a step in [`STEPS`]: its arguments without the `-c` settings, how it
+/// ended and, unless it exited 0, what it printed.
+#[cfg(test)]
+fn record_step(argv: Vec<OsString>, done: &Done) {
+    let mut args = argv.into_iter();
+    let mut shown = Vec::new();
+    while let Some(arg) = args.next() {
+        if arg == "-c" {
+            args.next();
+        } else {
+            shown.push(arg);
+        }
+    }
+    let said = if succeeded(done) {
+        String::new()
+    } else {
+        raw(done)
+    };
+    STEPS.with_borrow_mut(|steps| steps.push(format!("{shown:?} -> {:?}\n{said}", done.ended)));
 }
 
 /// The names that hold a file, a folder or a socket: none may lead into a
