@@ -884,6 +884,43 @@ async fn a_repack_on_a_full_disk_is_still_no_space() {
     }
 }
 
+// With the default SIGXFSZ the child that writes dies by the signal and git's
+// parent only says that it failed: the step must still name the limit.
+#[tokio::test]
+async fn a_real_fetch_over_the_file_size_limit_says_so_on_both_unpack_paths() {
+    let fx = fx();
+    let big = fx.sb.repo("big", &["c0"]);
+    let mut bytes = vec![0u8; 200_000];
+    std::io::Read::read_exact(
+        &mut std::fs::File::open("/dev/urandom").unwrap(),
+        &mut bytes,
+    )
+    .unwrap();
+    std::fs::write(big.join("blob"), bytes).unwrap();
+    fx.sb.git(&big, &["add", "blob"]);
+    fx.sb.commit(&big, "c1");
+    let url = format!("ssh://git@scratch.invalid{}", big.display());
+    // 1 keeps the pack (`index-pack`), 1000 unpacks it (`unpack-objects`).
+    for limit in ["1", "1000"] {
+        let (mut net, s) = (fx.ctx(), fx.store());
+        net.setup.fsize = 64 * 1024;
+        let mut argv = net_base(s.safe());
+        for key in ["fetch.unpackLimit", "transfer.unpackLimit"] {
+            argv.extend(["-c".to_owned(), format!("{key}={limit}")]);
+        }
+        argv.extend(["fetch", "-q", url.as_str(), "HEAD"].map(String::from));
+        let done = net_run(&net, &fx.read(), &s, argv).await.unwrap();
+        assert!(!succeeded(&done), "{limit}: {}", text(&done));
+        assert_eq!(
+            failure_of(&done),
+            NetFailure::FileTooBig,
+            "{limit}: {:?} {}",
+            done.ended,
+            text(&done)
+        );
+    }
+}
+
 // --- round 7: every cause has its own text ---
 
 #[test]

@@ -172,12 +172,17 @@ const WRITE_LIBC_ALLOWED: &[&str] = &[
 ];
 
 /// The only `libc::` names `runner.rs` may use: the network step starts its
-/// own session and caps the size of the files it writes (`spawn_net`).
+/// own session, caps the size of the files it writes and ignores SIGXFSZ, so
+/// that a write past the cap fails with EFBIG (`spawn_net`).
 const SPAWN_LIBC_ALLOWED: &[&str] = &[
     "pid_t",
     "ETXTBSY",
     "setsid",
     "setrlimit",
+    "signal",
+    "SIGXFSZ",
+    "SIG_IGN",
+    "SIG_ERR",
     "rlimit",
     "RLIMIT_FSIZE",
     "RLIMIT_DATA",
@@ -1124,7 +1129,8 @@ mod tests {
     fn the_runner_may_start_a_session_and_cap_the_file_size() {
         let good = "fn f() { libc::setsid(); let l = libc::rlimit { rlim_cur: 1, rlim_max: 1 }; \
                     libc::setrlimit(libc::RLIMIT_FSIZE, &l); \
-                    libc::setrlimit(libc::RLIMIT_DATA, &l); }";
+                    libc::setrlimit(libc::RLIMIT_DATA, &l); \
+                    libc::signal(libc::SIGXFSZ, libc::SIG_IGN) == libc::SIG_ERR; }";
         assert_eq!(planted(&[("runner.rs", good)]), Vec::<String>::new());
         // `RLIMIT_AS` would count the packs git maps, and break a normal fetch.
         assert!(!file_problems("runner.rs", "fn f() { libc::RLIMIT_AS }").is_empty());
