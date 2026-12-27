@@ -388,7 +388,7 @@ fn verb(program: Program, args: &[String], scripts: &[String]) -> Result<(), Ref
     let first = args.first().map(String::as_str);
     let ok = match program {
         Program::Cargo => match first {
-            Some("fmt") => args.iter().any(|arg| arg == "--check"),
+            Some("fmt") => fmt_only_checks(args),
             Some(verb) => CARGO_VERBS.contains(&verb),
             None => false,
         },
@@ -421,6 +421,20 @@ fn verb(program: Program, args: &[String], scripts: &[String]) -> Result<(), Ref
         },
     };
     if ok { Ok(()) } else { Err(Refusal::Verb) }
+}
+
+/// Whether this `cargo fmt` surely only checks. rustfmt gets what follows
+/// `--`, where `--check` is a flag only as the first word: after a file, its
+/// own `--` or an option that takes a value it is not, and the files are
+/// rewritten. `--print-config` writes a file even with `--check`.
+fn fmt_only_checks(args: &[String]) -> bool {
+    let end = args.iter().position(|arg| arg == "--");
+    let after = end.map_or(&[][..], |end| &args[end + 1..]);
+    let own = &args[..end.unwrap_or(args.len())];
+    let check = |arg: &String| arg == "--check";
+    (own.iter().any(check) || after.first().is_some_and(check))
+        && !after.iter().any(|arg| arg == "--")
+        && !args.iter().any(|arg| arg.starts_with("--print-config"))
 }
 
 fn flags(program: Program, args: &[String]) -> Result<(), Refusal> {
@@ -1271,6 +1285,39 @@ mod tests {
             "flag not allowed: `--cwd`"
         );
         assert_eq!(flag_refusal("npm", &argv(&["test"])), None);
+    }
+
+    // rustfmt reads a `--check` after its own `--` as a file, or as the value
+    // of an option, and rewrites the files.
+    #[test]
+    fn cargo_fmt_checks_and_never_writes() {
+        for args in [
+            &["fmt", "--check"][..],
+            &["fmt", "--all", "--check"],
+            &["fmt", "--", "--check"],
+            &["fmt", "--all", "--", "--check"],
+            &["fmt", "--check", "--", "--color", "never"],
+        ] {
+            pass("cargo", args);
+        }
+        for args in [
+            &["fmt", "--", "--", "--check"][..],
+            &["fmt", "--all", "--", "--", "--check"],
+            &["fmt", "--", "src/main.rs", "--", "--check"],
+            &["fmt", "--", "src/main.rs", "--check"],
+            &["fmt", "--", "--color", "--check"],
+            &[
+                "fmt",
+                "--check",
+                "--",
+                "--print-config",
+                "default",
+                "x.toml",
+            ],
+            &["fmt", "--check", "--", "--print-config=default", "x.rs"],
+        ] {
+            assert_eq!(refused("cargo", args), Refusal::Verb, "{args:?}");
+        }
     }
 
     #[test]

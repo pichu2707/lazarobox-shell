@@ -1682,6 +1682,32 @@ fn a_note_in_the_script_block_is_not_a_script_line() {
     assert!(!command.contains(NOTE_MARK));
 }
 
+// `y` answers a command only with all of its scripts on screen, and says what
+// to do when they are not.
+#[test]
+fn y_waits_for_a_pane_that_holds_every_script() {
+    let scripted = |cols, rows| {
+        let (mut a, turn) = live();
+        let mut ask = exec("npm", &["run", "build"], ".");
+        if let ApprovalAsk::Exec { script, .. } = &mut ask {
+            *script = Some(format!("build: {}", "x".repeat(2000)));
+        }
+        announce(&mut a, turn, 1, ask);
+        for state in a.panes.values_mut() {
+            state.size = PaneSize { cols, rows };
+        }
+        (a, turn)
+    };
+    let (mut a, _) = scripted(80, 24);
+    assert_eq!(a.update(key('y')), Vec::new());
+    assert_eq!(
+        a.notice(),
+        Some("Pane too small to show it all: enlarge it or press n")
+    );
+    let (mut a, turn) = scripted(120, 50);
+    assert_eq!(a.update(key('y')), vec![decision(turn, 1, Decision::Sent)]);
+}
+
 // Spec (command-runner, Approval on every command): a command asks for `y` in
 // every mode, shows what will run and where, and nothing is typed.
 #[test]

@@ -29,10 +29,10 @@ use crate::core::ai::chat::approval::NOTE_MARK;
 use crate::core::width::cut;
 use crate::{
     core::ai::{
-        chat::approval::{ApprovalAsk, script_line},
+        chat::approval::{ApprovalAsk, SCRIPT_SHOWN, script_line},
         jail::JailSupport,
         orchestra::commands::{Ran, RanEnd},
-        sanitize::clean,
+        sanitize::{clean, visible},
         toolchain::{Layout, Refusal, SYSTEM_RX, Vars, env::scrub, toolchain_spec},
         tools::{
             Call, ToolError,
@@ -67,6 +67,8 @@ pub(super) const IN_REVIEW: &str = "a batch is waiting for the user's review";
 const NOT_APPLIED: &str = "your changes are not applied: stage them and propose them first with propose_batch; a command runs only after the user applied your batch";
 /// Text the prompt could not show exactly as it will run.
 const UNSHOWABLE: &str = "command cannot be shown safely";
+/// More script text than [`SCRIPT_SHOWN`].
+const TOO_LONG: &str = "the scripts this would run are too long to show whole (over 2000 characters), so they cannot be approved: move the commands into a file the script calls, or ask the user to run it in a terminal";
 const FOLDER_CHANGED: &str =
     "the folder of the command changed after the question: nothing ran; call run_command again";
 const COULD_NOT: &str = "could not run";
@@ -91,7 +93,8 @@ const TOO_BIG: &str = "package.json is over 256 KiB, so its scripts cannot be sh
 const UNREADABLE: &str = "package.json cannot be read, so its scripts cannot be shown: nothing ran";
 const WORKSPACE: &str = "bun install and add in a workspace run scripts of its packages without showing them: add --ignore-scripts";
 // What the script block of an ask says when more runs than it can show.
-const INSTALL_NOTE: &str = "workspace: any scripts of its root and other packages run too and are not shown; --ignore-scripts right after the verb skips them";
+const INSTALL_NOTE: &str =
+    "workspace: any scripts of its root and other packages run too and are not shown";
 const PNPM_NOTE: &str =
     "workspace: pnpm may install first, running scripts of the other packages, which are not shown";
 const SELECTED_NOTE: &str =
@@ -457,11 +460,7 @@ fn inspect(
                 RunError::Refused(refusal) => refusal.text().into(),
             }
         })?;
-    if request
-        .args
-        .iter()
-        .any(|arg| clean(arg) != *arg || arg.chars().any(char::is_control))
-    {
+    if request.args.iter().any(|arg| visible(arg) != *arg) {
         return Err(UNSHOWABLE.into());
     }
     // The ask names the resolved folder, so it must show as it is.
@@ -470,6 +469,18 @@ fn inspect(
     }
     bun_workspace(&request, &package, &root, &cwd)?;
     let pin = pin(&request, &package, &root, &cwd);
+    // The user approves what is on screen, so nothing is cut: past the limit
+    // nothing is asked.
+    let long = pin.as_ref().and_then(|pin| pin.shown.as_deref());
+    let long = long.map_or(0, |shown| {
+        let scripts = shown
+            .split('\n')
+            .filter(|line| !line.starts_with(NOTE_MARK));
+        scripts.map(|line| line.chars().count()).sum()
+    });
+    if long > SCRIPT_SHOWN {
+        return Err(TOO_LONG.into());
+    }
     Ok((request, root, cwd, pin))
 }
 

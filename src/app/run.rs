@@ -9,7 +9,7 @@ use super::{
 use crate::core::ai::{
     chat::{
         approval::{
-            Approval, ApprovalAsk, ApprovalPrompt, BUSY, CONSENT_KEYS, EXTERNAL_KEYS,
+            Approval, ApprovalAsk, ApprovalPrompt, BUSY, CONSENT_KEYS, EXEC_TARGET, EXTERNAL_KEYS,
             FOLDER_CHECKING_KEYS, FOLDER_KEYS, FULL_SCREEN, HALF_TYPED, HELD_ALONE_KEYS, HELD_KEYS,
             ISSUE_DRAFT_KEYS, JUDGE_KEYS, LIMIT_KEYS, LimitFile, MULTI_LINE, NO_CWD, NON_UTF8,
             NOTE_MARK, OUTSIDE_KEYS, Origin, PANES_KEYS, Press, READ_KEYS, RUN_CANCELLED, RUN_KEYS,
@@ -963,7 +963,7 @@ impl App {
                     // A worker's names the worker first (D19); a chat's is as it was.
                     target: worker_target(
                         worker.as_ref().map(|(_, label)| label.as_str()),
-                        "run a command in the sandbox",
+                        EXEC_TARGET,
                     ),
                     command,
                     keys: EXTERNAL_KEYS,

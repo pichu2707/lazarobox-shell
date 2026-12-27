@@ -699,7 +699,10 @@ pub fn exec_notice(
             let verb = args.first().map_or("install", String::as_str);
             lines.push(match program {
                 "bun" => "`--ignore-scripts` skips them".to_owned(),
-                _ => format!("`--ignore-scripts` right after `{verb}` skips them"),
+                _ => format!(
+                    "`--ignore-scripts` right after `{verb}` skips them, where this manager \
+                     version accepts it"
+                ),
             });
         }
     }
@@ -709,26 +712,22 @@ pub fn exec_notice(
     lines.join("\n")
 }
 
-/// The most characters of one script body an ask shows.
-pub const SCRIPT_SHOWN: usize = 200;
+/// What a command of `run_command` asks. Its prompt is not held to
+/// [`super::approval_rows::MAX_COMMAND_ROWS`]: its scripts are shown whole.
+pub const EXEC_TARGET: &str = "run a command in the sandbox";
+
+/// The most characters of the script lines of one ask, all of them together.
+/// The host refuses a run that would show more: none is ever cut.
+pub const SCRIPT_SHOWN: usize = 2000;
 
 /// Leads a line of an ask's script block that lazarobox wrote itself. No
 /// script name or body can carry it: their control characters are written out.
 pub const NOTE_MARK: char = '\u{1}';
 
 /// `name: body` of a `package.json` script, as one line that holds all of
-/// both, spaces included, with what would not show written out. A longer one
-/// is cut and says how much is hidden.
+/// both, with what would not show written out.
 pub fn script_line(name: &str, body: &str) -> String {
-    let part = |text: &str, cap: usize| {
-        let line = visible(text);
-        let Some((end, _)) = line.char_indices().nth(cap) else {
-            return line;
-        };
-        let hidden = line[end..].chars().count();
-        format!("{}\u{2026} (+{hidden} chars hidden)", &line[..end])
-    };
-    format!("{}: {}", part(name, SHOWN_NAME), part(body, SCRIPT_SHOWN))
+    format!("{}: {}", visible(name), visible(body))
 }
 
 /// A name from a server, as one sanitized line, cut with an ellipsis.
@@ -3470,7 +3469,10 @@ mod tests {
                 ),
                 "{notice}"
             );
-            let skip = format!("`--ignore-scripts` right after `{verb}` skips them");
+            let skip = format!(
+                "`--ignore-scripts` right after `{verb}` skips them, where this manager \
+                 version accepts it"
+            );
             assert!(notice.contains(&skip), "{notice}");
         }
         let test = exec_notice("npm", &words(&["test"]), 120, false, None);
@@ -3577,10 +3579,9 @@ mod tests {
             script_line("a\u{1b}]b", "x"),
             "a\u{27e8}U+001B\u{27e9}]b: x"
         );
-        assert_eq!(
-            script_line("b", &"x".repeat(SCRIPT_SHOWN + 25)),
-            format!("b: {}\u{2026} (+25 chars hidden)", "x".repeat(SCRIPT_SHOWN))
-        );
+        // Never cut: a `y` is asked for all of it or not at all.
+        let long = "x".repeat(SCRIPT_SHOWN + 25);
+        assert_eq!(script_line("b", &long), format!("b: {long}"));
         // The other texts a `y` approves lose nothing either.
         let args = shown_args(&serde_json::json!({"a": "x\u{202e}y\u{9d}z"}));
         let kept = "x\u{27e8}U+202E\u{27e9}y\u{27e8}U+009D\u{27e9}z";

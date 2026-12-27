@@ -1749,9 +1749,7 @@ fn note(text: &str) -> String {
 }
 
 fn install_note() -> String {
-    note(
-        "workspace: any scripts of its root and other packages run too and are not shown; --ignore-scripts right after the verb skips them",
-    )
+    note("workspace: any scripts of its root and other packages run too and are not shown")
 }
 
 // npm and pnpm drop a byte order mark and run what follows.
@@ -2867,4 +2865,60 @@ async fn a_refused_flag_is_named() {
             false
         )
     );
+}
+
+// Scripts are shown whole or the run is refused: no `y` on a cut one.
+#[tokio::test]
+async fn scripts_too_long_to_show_are_refused() {
+    const TOO_LONG: &str = "the scripts this would run are too long to show whole (over 2000 characters), so they cannot be approved: move the commands into a file the script calls, or ask the user to run it in a terminal";
+    let w = world();
+    for program in ["npm", "pnpm", "yarn", "bun"] {
+        let body = "x".repeat(2100);
+        package(&w, &format!(r#"{{"build": "{body}"}}"#));
+        let call = command(program, &["run", "build"], None);
+        assert_eq!(
+            refused(&w, call).await,
+            (TOO_LONG.into(), false),
+            "{program}"
+        );
+        // The sum of several counts.
+        let half = "x".repeat(1100);
+        package(
+            &w,
+            &format!(r#"{{"prebuild": "{half}", "build": "{half}"}}"#),
+        );
+        let call = command(program, &["run", "build"], None);
+        assert_eq!(
+            refused(&w, call).await,
+            (TOO_LONG.into(), false),
+            "{program}"
+        );
+    }
+    let body = "x".repeat(1900);
+    package(&w, &format!(r#"{{"build": "{body}"}}"#));
+    assert_eq!(
+        script_of(&w, "npm", &["run", "build"]).await,
+        Some(format!("build: {body}"))
+    );
+}
+
+// An argument that looks blank cannot be told from a space or nothing.
+#[tokio::test]
+async fn an_argument_that_looks_blank_is_refused() {
+    let w = world();
+    package(&w, r#"{"test": "a"}"#);
+    for blank in ['\u{3164}', '\u{2800}', '\u{a0}', '\u{3000}'] {
+        let arg = format!("a{blank}b");
+        let call = command("npm", &["test", "--", &arg], None);
+        assert_eq!(
+            refused(&w, call).await,
+            ("command cannot be shown safely".into(), false),
+            "{blank:?}"
+        );
+    }
+    let asks = Asks::new(Decision::Denied("the user declined"));
+    let (d, _rx) = w.turn(&w.proj, asks.clone(), exec_set());
+    d.call(command("npm", &["test", "--", "café 日本語 Ω"], None))
+        .await;
+    assert_eq!(asks.asked().len(), 1);
 }
