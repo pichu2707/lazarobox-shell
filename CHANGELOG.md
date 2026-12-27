@@ -12,7 +12,7 @@ baseline.
 
 ### Added
 
-- **`run_command` accepts `bun` (#1131).** `test`, `run <script declared in package.json>`, `install` and `add <package...>`. `bun add` takes registry names only (optional scope and version or tag), always asks for `y` and warns about install scripts like an install. `test`, `install` and `add` accept a short list of flags, so none can change the folder, config or registry, load code, install globally or trust scripts. In the sandbox bun gets nothing under `~/.bun/install`: its package cache lives in the run's private temporary folder and is removed with it, so no run shares packages with another and each install downloads again.
+- **`run_command` accepts `bun` (#1131).** `test`, `run <script declared in package.json>`, `install` and `add <package...>`. `bun add` takes registry names only (optional scope and version or tag), always asks for `y` and warns about install scripts like an install. `test`, `install` and `add` accept a short list of flags, so none can change the folder, config or registry, load code, install globally or trust scripts. In the sandbox bun gets nothing under `~/.bun/install`: its package cache lives in the run's private temporary folder and is removed with it, so what a run downloads is shared with no other run and each install downloads again. A run can still edit the project's existing `node_modules`, including files your own `bun install` hardlinked to your cache. The prompt shows what bun will run or nothing is asked: a `package.json` that is not strict JSON or repeats a key is refused, only a script with a command counts as declared, and `bun install` and `add` in a workspace need `--ignore-scripts`.
 
 ### Changed
 

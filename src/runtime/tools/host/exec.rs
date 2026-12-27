@@ -37,6 +37,7 @@ use crate::{
             Call, ToolError,
             allow::{self, Program, RunError, RunRequest, parse_run},
             label,
+            manifest::{self, Fault},
             mcp::refusal_text,
             paths::{REFUSED, SecretRoots, plain_below, plain_relative},
             registry::Family,
@@ -77,6 +78,15 @@ const NO_PACKAGE: &str = "run it from the folder that has package.json";
 const PACKAGE_CHANGED: &str = "package.json changed after the question; ask again";
 /// The most bytes of `package.json` read to find its scripts.
 const PACKAGE_MAX: u64 = 256 * 1024;
+// Why a `package.json` cannot be shown as bun would read it.
+const NOT_STRICT: &str = "package.json is not strict JSON (comments, trailing commas, a byte order mark and invalid UTF-8 are not accepted), so what bun would run cannot be shown: nothing ran";
+const REPEATED: &str = "package.json repeats a key at the top level or in scripts, so what bun would run cannot be shown: nothing ran";
+const NOT_PLAIN: &str = "package.json is a link or not a regular file, so what bun would run cannot be shown: nothing ran";
+const TOO_BIG: &str =
+    "package.json is over 256 KiB, so what bun would run cannot be shown: nothing ran";
+const UNREADABLE: &str =
+    "package.json cannot be read, so what bun would run cannot be shown: nothing ran";
+const WORKSPACE: &str = "bun install and add in a workspace run scripts of its packages without showing them: add --ignore-scripts";
 
 /// The parent's environment, by name.
 pub(super) type Reader = Arc<dyn Fn(&str) -> Option<OsString> + Send + Sync>;
@@ -404,7 +414,12 @@ fn inspect(
         .ok()
         .filter(|cwd| cwd.starts_with(&root) && cwd.is_dir() && roots.judge_real(cwd))
         .ok_or_else(|| not_a_folder(env, &roots, &root.join(&rel), &rel, pending, staged_paths))?;
-    let package = Package::read(&cwd);
+    let bun = args["program"].as_str().and_then(Program::parse) == Some(Program::Bun);
+    let package = if bun {
+        Package::read_bun(&cwd)?
+    } else {
+        Package::read(&cwd)
+    };
     // A manager walks up to a parent `package.json` that nothing here would
     // show or pin, so a script runs only from the folder that has its own.
     if package.missing && runs_scripts(args) {
@@ -427,6 +442,7 @@ fn inspect(
     if shown_folder(&root, &cwd).is_none() {
         return Err(UNSHOWABLE.into());
     }
+    workspace(&request, &package, &root, &cwd)?;
     let pin = pin(&request, &package);
     Ok((request, root, cwd, pin))
 }
@@ -482,11 +498,16 @@ pub(super) fn staged(
 }
 
 /// The `scripts` of the `package.json` in a folder: none when it is missing,
-/// not a plain file, too big or not JSON.
+/// not a plain file, too big or not JSON. For bun each of those but the first
+/// is a refusal (see [`Package::read_bun`]).
 struct Package {
     scripts: serde_json::Map<String, Value>,
     /// There is no plain `package.json` in the folder.
     missing: bool,
+    /// bun only: the folder declares workspaces.
+    workspaces: bool,
+    /// bun only: there is a `binding.gyp` next to it.
+    gyp: bool,
 }
 
 /// Whether `args` is a `npm`, `yarn`, `pnpm` or `bun` call. Any of them walks up to a
@@ -506,10 +527,7 @@ fn runs_scripts(args: &Value) -> bool {
 impl Package {
     fn read(dir: &Path) -> Self {
         let path = dir.join("package.json");
-        let none = || Self {
-            scripts: Default::default(),
-            missing: true,
-        };
+        let none = || Self::none();
         let Ok(meta) = fs::symlink_metadata(&path) else {
             return none();
         };
@@ -523,7 +541,46 @@ impl Package {
         Self {
             scripts: scripts.unwrap_or_default(),
             missing: false,
+            ..Self::none()
         }
+    }
+
+    fn none() -> Self {
+        Self {
+            scripts: Default::default(),
+            missing: true,
+            workspaces: false,
+            gyp: false,
+        }
+    }
+
+    /// [`Self::read`] for bun, which parses the file its own way: what is not
+    /// strict JSON with unique keys is refused, never read as no scripts.
+    fn read_bun(dir: &Path) -> Result<Self, &'static str> {
+        let path = dir.join("package.json");
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::none()),
+            Err(_) => return Err(UNREADABLE),
+        };
+        if !meta.is_file() {
+            return Err(NOT_PLAIN);
+        }
+        if meta.len() > PACKAGE_MAX {
+            return Err(TOO_BIG);
+        }
+        let text = fs::read(&path).map_err(|_| UNREADABLE)?;
+        let manifest = manifest::strict(&text).map_err(|fault| match fault {
+            Fault::NotStrict => NOT_STRICT,
+            Fault::Repeated => REPEATED,
+        })?;
+        Ok(Self {
+            scripts: manifest.scripts,
+            missing: false,
+            // bun makes workspaces out of pnpm's file when it installs.
+            workspaces: manifest.workspaces || exists(&dir.join("pnpm-workspace.yaml")),
+            gyp: exists(&dir.join("binding.gyp")),
+        })
     }
 
     fn names(&self) -> Vec<String> {
@@ -533,6 +590,40 @@ impl Package {
     fn body(&self, name: &str) -> Option<&str> {
         self.scripts.get(name).and_then(Value::as_str)
     }
+}
+
+/// Whether something is at `path`, or cannot be ruled out.
+fn exists(path: &Path) -> bool {
+    !matches!(fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// Why `bun install` or `add` in `cwd` cannot run its scripts: in a workspace
+/// bun also runs those of its packages, without a word. A parent folder up to
+/// `root`, which the jail lets bun read, can make `cwd` part of one.
+fn workspace(
+    request: &RunRequest,
+    package: &Package,
+    root: &Path,
+    cwd: &Path,
+) -> Result<(), &'static str> {
+    if request.program != Program::Bun
+        || !matches!(
+            request.args.first().map(String::as_str),
+            Some("install" | "add")
+        )
+        || allow::skips_scripts(&request.args)
+    {
+        return Ok(());
+    }
+    if package.workspaces {
+        return Err(WORKSPACE);
+    }
+    for parent in cwd.ancestors().skip(1).take_while(|p| p.starts_with(root)) {
+        if Package::read_bun(parent)?.workspaces {
+            return Err(WORKSPACE);
+        }
+    }
+    Ok(())
 }
 
 /// What the user must see, and what must still hold after the `y`, for a
@@ -579,9 +670,18 @@ fn pin(request: &RunRequest, package: &Package) -> Option<Pin> {
         }
         _ => Vec::new(),
     };
+    // bun builds a `binding.gyp` when no script of the project does.
+    let gyp = package.gyp
+        && keys.iter().any(|key| key == "install")
+        && package.body("preinstall").is_none()
+        && package.body("install").is_none();
     let lines: Vec<String> = keys
         .into_iter()
-        .filter_map(|key| package.body(&key).map(|body| script_line(&key, body)))
+        .filter_map(|key| match package.body(&key) {
+            Some(body) => Some(script_line(&key, body)),
+            None => (gyp && key == "install")
+                .then(|| script_line(&key, "node-gyp rebuild (binding.gyp)")),
+        })
         .collect();
     Some(Pin {
         shown: (!lines.is_empty()).then(|| lines.join("\n")),
@@ -656,7 +756,18 @@ async fn attempt(host: &ToolHost, scope: &TurnScope, call: &Call, asked: Option<
     }
     // So may the scripts. A manager with no `package.json` of its own walks
     // up to a parent's, which nobody was shown.
-    let package = Package::read(&plan.folder.cwd);
+    let package = if plan.request.program == Program::Bun {
+        let Ok(package) = Package::read_bun(&plan.folder.cwd) else {
+            return fail(PACKAGE_CHANGED);
+        };
+        let (root, cwd) = (&plan.folder.root, &plan.folder.cwd);
+        if workspace(&plan.request, &package, root, cwd).is_err() {
+            return fail(PACKAGE_CHANGED);
+        }
+        package
+    } else {
+        Package::read(&plan.folder.cwd)
+    };
     let now = pin(&plan.request, &package);
     if (now.is_some() && package.missing) || now != asked.pin {
         return fail(PACKAGE_CHANGED);

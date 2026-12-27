@@ -1574,6 +1574,169 @@ async fn bun_shows_the_scripts_it_will_run_and_needs_the_package_json() {
     }
 }
 
+// bun parses `package.json` its own way (comments, trailing commas, the first
+// of two `scripts`), so anything but strict JSON with unique keys is refused
+// before the question: the prompt never shows another script, or none.
+const NOT_STRICT: &str = "package.json is not strict JSON (comments, trailing commas, a byte order mark and invalid UTF-8 are not accepted), so what bun would run cannot be shown: nothing ran";
+const REPEATED: &str = "package.json repeats a key at the top level or in scripts, so what bun would run cannot be shown: nothing ran";
+const NOT_PLAIN: &str = "package.json is a link or not a regular file, so what bun would run cannot be shown: nothing ran";
+const TOO_BIG: &str =
+    "package.json is over 256 KiB, so what bun would run cannot be shown: nothing ran";
+const UNREADABLE: &str =
+    "package.json cannot be read, so what bun would run cannot be shown: nothing ran";
+const WORKSPACE: &str = "bun install and add in a workspace run scripts of its packages without showing them: add --ignore-scripts";
+
+const BUN_CALLS: [&[&str]; 4] = [&["test"], &["run", "a"], &["install"], &["add", "zod"]];
+
+async fn assert_bun_refuses(w: &World, why: &str, case: &str) {
+    for args in BUN_CALLS {
+        assert_eq!(
+            refused(w, command("bun", args, None)).await,
+            (why.into(), false),
+            "{case} {args:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn bun_refuses_a_package_json_it_may_read_differently() {
+    let w = world();
+    let manifest = w.proj.join("package.json");
+    let big = format!(r#"{{"scripts": {{"a": "{}"}}}}"#, "x".repeat(256 * 1024));
+    let cases: [(&[u8], &str); 10] = [
+        (b"// c\n{\"scripts\": {\"a\": \"x\"}}", NOT_STRICT),
+        (br#"{"scripts": {"a": "x"},}"#, NOT_STRICT),
+        (b"\xef\xbb\xbf{\"scripts\": {\"a\": \"x\"}}", NOT_STRICT),
+        (
+            b"{\"n\": \"\xff\", \"scripts\": {\"a\": \"x\"}}",
+            NOT_STRICT,
+        ),
+        (br#"{"scripts": {"a": "x"}} {}"#, NOT_STRICT),
+        (
+            br#"{"scripts": {"a": "x"}, "scripts": {"a": "y"}}"#,
+            REPEATED,
+        ),
+        (
+            br#"{"\u0073cripts": {"a": "x"}, "scripts": {"a": "y"}}"#,
+            REPEATED,
+        ),
+        (br#"{"scripts": {"a": "x", "a": "y"}}"#, REPEATED),
+        (br#"{"scripts": {"a": "x", "\u0061": "y"}}"#, REPEATED),
+        (big.as_bytes(), TOO_BIG),
+    ];
+    for (text, why) in cases {
+        std::fs::write(&manifest, text).unwrap();
+        let case = String::from_utf8_lossy(&text[..text.len().min(60)]).into_owned();
+        assert_bun_refuses(&w, why, &case).await;
+    }
+    std::fs::remove_file(&manifest).unwrap();
+    std::fs::write(w.proj.join("real.json"), r#"{"scripts": {"a": "x"}}"#).unwrap();
+    std::os::unix::fs::symlink("real.json", &manifest).unwrap();
+    assert_bun_refuses(&w, NOT_PLAIN, "link").await;
+    std::fs::remove_file(&manifest).unwrap();
+    std::fs::create_dir(&manifest).unwrap();
+    assert_bun_refuses(&w, NOT_PLAIN, "folder").await;
+    std::fs::remove_dir(&manifest).unwrap();
+    std::fs::write(&manifest, r#"{"scripts": {"a": "x"}}"#).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&manifest, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Root reads it whatever its mode says.
+    if std::fs::read(&manifest).is_err() {
+        assert_bun_refuses(&w, UNREADABLE, "mode 000").await;
+    }
+}
+
+// `bun run x` runs `node_modules/.bin/x`, or a file, when the key holds no
+// command: such a key declares nothing.
+#[tokio::test]
+async fn bun_run_needs_a_script_with_a_command() {
+    let w = world();
+    for value in [
+        r#""""#, r#""  ""#, r#""\n""#, "1", "null", "{}", "[]", "true",
+    ] {
+        package(&w, &format!(r#"{{"x": {value}}}"#));
+        assert_eq!(
+            refused(&w, command("bun", &["run", "x"], None)).await,
+            ("subcommand not allowed".into(), false),
+            "{value}"
+        );
+    }
+}
+
+// bun runs the lifecycle scripts of the packages of a workspace without a word,
+// from the root or from any of them, and builds one out of
+// `pnpm-workspace.yaml`.
+#[tokio::test]
+async fn bun_install_and_add_in_a_workspace_need_ignore_scripts() {
+    let w = world();
+    std::fs::create_dir_all(w.proj.join("m")).unwrap();
+    std::fs::write(w.proj.join("m/package.json"), r#"{"scripts": {"a": "x"}}"#).unwrap();
+    let root = w.proj.join("package.json");
+    let cases: [(&str, Option<&str>, &str); 4] = [
+        (r#"{"workspaces": ["m"]}"#, None, WORKSPACE),
+        (r#"{"workspaces": ["m"]}"#, Some("m"), WORKSPACE),
+        (
+            r#"{"workspaces": {"packages": ["m"]}}"#,
+            Some("m"),
+            WORKSPACE,
+        ),
+        ("{,}", Some("m"), NOT_STRICT),
+    ];
+    for (text, cwd, why) in cases {
+        std::fs::write(&root, text).unwrap();
+        for args in [&["install"][..], &["add", "zod"]] {
+            assert_eq!(
+                refused(&w, command("bun", args, cwd)).await,
+                (why.into(), false),
+                "{text} {cwd:?} {args:?}"
+            );
+        }
+    }
+    std::fs::write(&root, r#"{"workspaces": ["m"], "scripts": {"a": "x"}}"#).unwrap();
+    for (args, cwd) in [
+        (&["install", "--ignore-scripts"][..], None),
+        (&["add", "zod", "--ignore-scripts"], Some("m")),
+        (&["run", "a"], None),
+        (&["run", "a"], Some("m")),
+        (&["test"], Some("m")),
+    ] {
+        assert!(
+            refused(&w, command("bun", args, cwd)).await.1,
+            "{args:?} {cwd:?} is asked"
+        );
+    }
+    std::fs::write(&root, "{}").unwrap();
+    std::fs::write(w.proj.join("pnpm-workspace.yaml"), "packages:\n  - m\n").unwrap();
+    assert_eq!(
+        refused(&w, command("bun", &["install"], None)).await,
+        (WORKSPACE.into(), false)
+    );
+}
+
+// With a `binding.gyp` and no `install` script of its own, bun builds it.
+#[tokio::test]
+async fn bun_shows_the_build_it_runs_for_a_binding_gyp() {
+    let w = world();
+    std::fs::write(w.proj.join("binding.gyp"), "{}").unwrap();
+    package(&w, r#"{"postinstall": "b"}"#);
+    for args in [&["install"][..], &["add", "zod"]] {
+        assert_eq!(
+            script_of(&w, "bun", args).await.as_deref(),
+            Some("install: node-gyp rebuild (binding.gyp)\npostinstall: b"),
+            "{args:?}"
+        );
+    }
+    assert_eq!(
+        script_of(&w, "bun", &["install", "--ignore-scripts"]).await,
+        None
+    );
+    package(&w, r#"{"preinstall": "a"}"#);
+    assert_eq!(
+        script_of(&w, "bun", &["install"]).await.as_deref(),
+        Some("preinstall: a")
+    );
+}
+
 // --- review fixes: the line about an earlier cancelled run ---
 
 #[test]
@@ -2250,10 +2413,15 @@ async fn an_untouched_folder_runs_after_one_question() {
 /// Runs `npm install` for a project whose `package.json` has no scripts, with
 /// every run slot taken; `change` is done while the approved call waits.
 async fn npm_install_after_a_wait(change: impl FnOnce(&Path)) -> String {
+    install_after_a_wait("npm", change).await
+}
+
+/// [`npm_install_after_a_wait`] for any package manager.
+async fn install_after_a_wait(program: &'static str, change: impl FnOnce(&Path)) -> String {
     let w = runnable(HELPER, RunGate::new(1, Duration::from_secs(30)));
     // A program of the system, which the sandbox rules grant as it is. Linux
     // and macOS both have it at this path.
-    symlink("/usr/bin/true", w.base().join("cargo/bin/npm")).unwrap();
+    symlink("/usr/bin/true", w.base().join("cargo/bin").join(program)).unwrap();
     let manifest = w.proj.join("package.json");
     std::fs::write(&manifest, r#"{"name":"a"}"#).unwrap();
     let held = w
@@ -2265,7 +2433,7 @@ async fn npm_install_after_a_wait(change: impl FnOnce(&Path)) -> String {
         .unwrap();
     let asks = Asks::new(Decision::Sent);
     let (d, _rx) = w.turn(&w.proj, asks.clone(), exec_set());
-    let running = tokio::spawn(async move { d.call(command("npm", &["install"], None)).await });
+    let running = tokio::spawn(async move { d.call(command(program, &["install"], None)).await });
     while !w.host.exec.gate.is_busy(key()) {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
@@ -2294,6 +2462,24 @@ async fn a_package_json_deleted_while_waiting_for_a_slot_is_not_run() {
     })
     .await;
     assert_eq!(text, PACKAGE_CHANGED);
+}
+
+// The wait is checked for bun as for the others, and for what else decides
+// what bun runs.
+#[tokio::test]
+async fn what_bun_would_run_may_not_change_while_it_waits() {
+    type Change = fn(&Path);
+    let changes: [Change; 4] = [
+        |manifest| std::fs::write(manifest, r#"{"scripts":{"preinstall":"true"}}"#).unwrap(),
+        |manifest| std::fs::write(manifest, "{\"name\":\"a\"} // c").unwrap(),
+        |manifest| std::fs::write(manifest.with_file_name("binding.gyp"), "{}").unwrap(),
+        |manifest| std::fs::write(manifest.with_file_name("pnpm-workspace.yaml"), "").unwrap(),
+    ];
+    for change in changes {
+        assert_eq!(install_after_a_wait("bun", change).await, PACKAGE_CHANGED);
+    }
+    let text = install_after_a_wait("bun", |_| ()).await;
+    assert!(text.starts_with("exit code 0 after "), "{text}");
 }
 
 #[tokio::test]
