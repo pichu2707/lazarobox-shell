@@ -111,4 +111,4 @@ Issue #282 (Hugging Face download) shipped, so it is no longer listed.
 - **`chat.db` gets a new nullable `folder` column (A2).** It must land before the storage
   freeze.
 - **macOS-only failures** that Linux cannot see, such as case-insensitive file systems or
-  `/tmp`. These have already happened twice, so watch the macOS CI on every PR.
+  `/tmp`. These have already happened twice, so run `macos.yml` on the branch of a change that may differ on macOS.
