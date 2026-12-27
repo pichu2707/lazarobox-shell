@@ -166,7 +166,10 @@ mod tests {
     fn broad_and_protected_folders_are_refused_in_plain_words() {
         let (dir, home, _) = rig();
         fs::create_dir(home.join(".ssh")).unwrap();
-        let outside = dir.path().canonicalize().unwrap().join("srv");
+        // Not `/tmp`: only where temp folders are under it is it above the home.
+        let above = dir.path().canonicalize().unwrap();
+        let too_broad = format!("{} is too broad for tasks", above.display());
+        let outside = above.join("srv");
         fs::create_dir(&outside).unwrap();
         // A board there changes nothing.
         board_in(&home);
@@ -174,7 +177,7 @@ mod tests {
         let cases = [
             (home.clone(), "~ is too broad for tasks"),
             (PathBuf::from("/"), "/ is too broad for tasks"),
-            (PathBuf::from("/tmp"), "/tmp is too broad for tasks"),
+            (above, too_broad.as_str()),
             (outside, "srv is outside your home folder"),
             (home.join(".ssh"), ".ssh is a protected folder"),
             (home.join("gone"), "gone is not a folder any more"),
