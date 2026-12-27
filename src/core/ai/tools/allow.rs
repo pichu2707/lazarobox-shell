@@ -270,10 +270,21 @@ fn registry_package(spec: &str) -> bool {
 /// there and nothing turns it off again (`--ignore-scripts=false`,
 /// `--no-ignore-scripts`).
 pub fn skips_scripts(args: &[String]) -> bool {
-    args.iter().any(|arg| arg == "--ignore-scripts")
-        && !args
-            .iter()
-            .any(|arg| arg.starts_with("--ignore-scripts=") || arg.starts_with("--no-ignore"))
+    args.iter().any(|arg| arg == "--ignore-scripts") && !args.iter().any(|arg| undoes_skip(arg))
+}
+
+/// Whether `arg` may turn `--ignore-scripts` off again. npm takes a flag with
+/// one dash or shortened (`--no-ig`, `--ignore-s=false`).
+fn undoes_skip(arg: &str) -> bool {
+    let Some(flag) = arg.starts_with('-').then(|| arg.trim_start_matches('-')) else {
+        return false;
+    };
+    let (name, value) = match flag.split_once('=') {
+        Some((name, value)) => (name.replace('_', "-"), Some(value)),
+        None => (flag.replace('_', "-"), None),
+    };
+    (name.starts_with("no-ig") && "no-ignore-scripts".starts_with(&name))
+        || (value.is_some() && name.starts_with("ig") && "ignore-scripts".starts_with(&name))
 }
 
 /// The project files (tier B, design D12) a run of `program` executes, as the
@@ -281,7 +292,8 @@ pub fn skips_scripts(args: &[String]) -> bool {
 pub fn runs_files(program: &str) -> Option<&'static str> {
     Some(match Program::parse(program)? {
         Program::Cargo => "build.rs, tests, Cargo.toml and .cargo/config",
-        Program::Npm | Program::Pnpm => "the scripts of package.json and its tests, and .npmrc",
+        Program::Npm => "the scripts of package.json and its tests, and .npmrc",
+        Program::Pnpm => "the scripts of package.json and its tests, .npmrc and .pnpmfile.cjs",
         Program::Yarn => "the scripts of package.json and its tests, and .yarnrc.yml",
         Program::Bun => "the scripts of package.json and its tests, bunfig.toml and .npmrc",
         Program::Pytest | Program::Python3 => "conftest.py, tests and pyproject.toml",
@@ -767,6 +779,34 @@ mod tests {
                 "{name:?}"
             );
         }
+    }
+
+    // npm takes a shortened or single-dashed flag, so any spelling of the
+    // opposite cancels `--ignore-scripts`.
+    #[test]
+    fn a_shortened_opposite_of_ignore_scripts_cancels_it() {
+        for other in [
+            "--ignore-script=false",
+            "--ignore-s=false",
+            "-ignore-scripts=false",
+            "--ignore_scripts=false",
+            "--no-ignore-script",
+            "--no-ig",
+        ] {
+            let args = argv(&["install", "--ignore-scripts", other]);
+            assert!(!skips_scripts(&args), "{other}");
+        }
+        for other in ["--ignore-scripts", "--ignore-optional", "--no-audit"] {
+            let args = argv(&["install", "--ignore-scripts", other]);
+            assert!(skips_scripts(&args), "{other}");
+        }
+    }
+
+    // `.pnpmfile.cjs` is a script of the project that pnpm runs on install.
+    #[test]
+    fn pnpm_says_it_runs_its_hook_file() {
+        assert!(runs_files("pnpm").unwrap().contains(".pnpmfile.cjs"));
+        assert!(!runs_files("npm").unwrap().contains(".pnpmfile.cjs"));
     }
 
     // `bun test` reads its own flags wherever they are, also after `--`, so
