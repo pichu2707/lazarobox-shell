@@ -454,12 +454,12 @@ fn no_second_shell_is_offered_while_one_showed_no_bracketed_paste() {
     let prompt = a.approval_prompt(id2()).unwrap();
     assert!(!prompt.target.contains("new shell"), "{prompt:?}");
     let number = a.pane_number(new);
-    assert!(
-        why(&a).contains(&format!(
-            "pane {number} showed no bracketed paste, so no other shell is offered"
-        )),
-        "{}",
-        why(&a)
+    // First, so that a narrow card does not cut it off.
+    assert_eq!(
+        why(&a),
+        format!(
+            "pane {number} showed no bracketed paste: no new shell; pane 1 runs a full-screen app"
+        )
     );
     a.update(key('y'));
     assert_eq!(a.panes.len(), 3, "nothing more was opened");

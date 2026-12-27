@@ -176,9 +176,7 @@ impl App {
         }
         if let Some(shell) = unready {
             let number = self.pane_number(shell);
-            why = format!(
-                "{why}; pane {number} showed no bracketed paste, so no other shell is offered"
-            );
+            why = format!("pane {number} showed no bracketed paste: no new shell; {why}");
         }
         if !search.restored.is_empty() {
             why = format!("{why}; {RESTORED_LINE}: {}", search.restored.join(", "));
