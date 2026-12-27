@@ -1708,6 +1708,39 @@ fn y_waits_for_a_pane_that_holds_every_script() {
     assert_eq!(a.update(key('y')), vec![decision(turn, 1, Decision::Sent)]);
 }
 
+// The target of a prompt with a request queued behind it ends in the count, so
+// it must not be what says that the scripts may take the whole pane.
+#[test]
+fn a_queued_command_does_not_cap_the_scripts_of_the_one_shown() {
+    let scripted = |cols, rows| {
+        let (mut a, turn) = live();
+        let mut ask = exec("npm", &["run", "build"], ".");
+        if let ApprovalAsk::Exec { script, .. } = &mut ask {
+            *script = Some(format!("build: {}", "x".repeat(2000)));
+        }
+        announce(&mut a, turn, 1, ask);
+        let mut queued = exec("npm", &["test"], ".");
+        if let ApprovalAsk::Exec { worker, .. } = &mut queued {
+            let key = crate::core::ai::orchestra::WorkerKey::for_test(1, 1);
+            *worker = Some((key, "worker".into()));
+        }
+        super::tool_run::chat_mut(&mut a)
+            .approvals_mut()
+            .request_call(queued, turn, CallId(2), None)
+            .unwrap();
+        for state in a.panes.values_mut() {
+            state.size = PaneSize { cols, rows };
+        }
+        let target = a.approval_prompt(id2()).unwrap().target;
+        assert!(target.ends_with("(1 waiting)"), "{target}");
+        (a, turn)
+    };
+    let (mut a, _) = scripted(80, 24);
+    assert_eq!(a.update(key('y')), Vec::new());
+    let (mut a, turn) = scripted(120, 50);
+    assert_eq!(a.update(key('y')), vec![decision(turn, 1, Decision::Sent)]);
+}
+
 // Spec (command-runner, Approval on every command): a command asks for `y` in
 // every mode, shows what will run and where, and nothing is typed.
 #[test]

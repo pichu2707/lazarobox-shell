@@ -1274,6 +1274,10 @@ pub struct ApprovalPrompt {
     /// The exact action, as it will be done: the command to type,
     /// `read <path>`, or `<server> <tool> <arguments>`.
     pub command: String,
+    /// Whether the command may take as many rows as the pane holds, instead
+    /// of [`MAX_COMMAND_ROWS`](super::approval_rows::MAX_COMMAND_ROWS): the
+    /// scripts of a `run_command` are approved whole.
+    pub whole_command: bool,
     /// The keys line.
     pub keys: &'static str,
     /// Whether the keys answer yet. A prompt the model opened ignores them for
@@ -1360,6 +1364,7 @@ pub fn tool_grant_prompt(toggle: ToolToggle, folder: &Path, armed: bool) -> Appr
         other => (other.key(), WRITE_GRANT_NOTE),
     };
     ApprovalPrompt {
+        whole_command: false,
         target: format!("Turn {name} on for this chat?"),
         command: visible(&folder.to_string_lossy()),
         keys: TOOL_GRANT_KEYS,
@@ -1382,6 +1387,7 @@ pub const DRIVE_GRANT_DENIED: &str =
 pub fn drive_grant_prompt(folder: &Path, armed: bool) -> ApprovalPrompt {
     let shown = visible(&folder.to_string_lossy());
     ApprovalPrompt {
+        whole_command: false,
         target: format!("Allow writes, commands and git in {shown}? (y/n)"),
         command: shown,
         keys: DRIVE_GRANT_KEYS,
@@ -1408,6 +1414,7 @@ pub fn drive_declined_line(folder: &Path) -> String {
 /// The prompt of the `/github` dialog for the sanitized `repo`.
 pub fn grant_prompt(repo: &str, armed: bool) -> ApprovalPrompt {
     ApprovalPrompt {
+        whole_command: false,
         target: "Let this chat read GitHub?".to_owned(),
         command: clean(repo),
         keys: GITHUB_GRANT_KEYS,

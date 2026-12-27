@@ -51,6 +51,7 @@ fn exchange(answer: &str) -> ChatState {
 
 fn prompt(command: &str) -> ApprovalPrompt {
     ApprovalPrompt {
+        whole_command: false,
         target: "run in pane 2 (~/dev)".into(),
         command: command.into(),
         keys: TYPE_KEYS,
@@ -64,6 +65,7 @@ fn prompt(command: &str) -> ApprovalPrompt {
 // has its own keys (there is no pane to pick).
 fn read_prompt(path: &str) -> ApprovalPrompt {
     ApprovalPrompt {
+        whole_command: false,
         target: "send a file's text to the engine".into(),
         command: format!("read {path}"),
         keys: READ_KEYS,

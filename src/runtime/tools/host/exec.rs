@@ -67,8 +67,23 @@ pub(super) const IN_REVIEW: &str = "a batch is waiting for the user's review";
 const NOT_APPLIED: &str = "your changes are not applied: stage them and propose them first with propose_batch; a command runs only after the user applied your batch";
 /// Text the prompt could not show exactly as it will run.
 const UNSHOWABLE: &str = "command cannot be shown safely";
+/// `arg` without the invisible marks of an emoji: a variation selector
+/// (U+FE0F) after an emoji, and a zero-width joiner between two. Anywhere else
+/// they stay, and count as characters the user would not see.
+fn without_emoji_marks(arg: &str) -> String {
+    let emoji = |c: char| matches!(c, '\u{2600}'..='\u{27bf}' | '\u{1f300}'..='\u{1faff}');
+    let chars: Vec<char> = arg.chars().collect();
+    let at = |i: usize| chars.get(i).copied();
+    let marked = |i: usize| at(i).is_some_and(emoji);
+    let selector = |i: usize| at(i) == Some('\u{fe0f}') && i > 0 && marked(i - 1);
+    let joiner = |i: usize| {
+        at(i) == Some('\u{200d}') && i > 0 && (marked(i - 1) || selector(i - 1)) && marked(i + 1)
+    };
+    let kept = (0..chars.len()).filter(|&i| !selector(i) && !joiner(i));
+    kept.map(|i| chars[i]).collect()
+}
 /// More script text than [`SCRIPT_SHOWN`].
-const TOO_LONG: &str = "the scripts this would run are too long to show whole (over 2000 characters), so they cannot be approved: move the commands into a file the script calls, or ask the user to run it in a terminal";
+const TOO_LONG: &str = "the scripts this would run are too long to show whole (over 2000 characters), so they cannot be approved: ask the user to run it in a terminal";
 const FOLDER_CHANGED: &str =
     "the folder of the command changed after the question: nothing ran; call run_command again";
 const COULD_NOT: &str = "could not run";
@@ -460,7 +475,10 @@ fn inspect(
                 RunError::Refused(refusal) => refusal.text().into(),
             }
         })?;
-    if request.args.iter().any(|arg| visible(arg) != *arg) {
+    if request.args.iter().any(|arg| {
+        let plain = without_emoji_marks(arg);
+        visible(&plain) != plain
+    }) {
         return Err(UNSHOWABLE.into());
     }
     // The ask names the resolved folder, so it must show as it is.

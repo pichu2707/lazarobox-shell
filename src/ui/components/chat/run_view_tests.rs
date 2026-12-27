@@ -69,6 +69,7 @@ fn draw(chat: &ChatState, approval: Option<&ApprovalPrompt>, w: u16, h: u16) -> 
 
 fn prompt() -> ApprovalPrompt {
     ApprovalPrompt {
+        whole_command: false,
         target: "send a file's text to the engine".into(),
         command: "read ~/notes.txt".into(),
         keys: READ_KEYS,

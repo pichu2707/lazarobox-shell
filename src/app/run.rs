@@ -734,6 +734,7 @@ impl App {
                 };
                 let target = live_target.and_then(|pane| self.pane_label(pane, verb));
                 Some(ApprovalPrompt {
+                    whole_command: false,
                     target: target.unwrap_or_else(|| "target pane is gone".to_owned()),
                     command: command.clone(),
                     keys,
@@ -744,6 +745,7 @@ impl App {
             }
             // The path was resolved and made safe to show before it was asked.
             ApprovalAsk::Read { path, .. } => Some(ApprovalPrompt {
+                whole_command: false,
                 target: "send a file's text to the engine".to_owned(),
                 command: format!("read {path}"),
                 keys: READ_KEYS,
@@ -754,6 +756,7 @@ impl App {
             // A worker's read outside its scope: the label names the worker,
             // its kind and `engine>model`, already sanitized.
             ApprovalAsk::WorkerRead { path, label, .. } => Some(ApprovalPrompt {
+                whole_command: false,
                 target: worker_target(Some(label), "send a file's text to the engine"),
                 command: format!("read {path}"),
                 keys: READ_KEYS,
@@ -763,6 +766,7 @@ impl App {
             }),
             // The pattern and the folder were made one clean line when asked.
             ApprovalAsk::Search { pattern, dir, .. } => Some(ApprovalPrompt {
+                whole_command: false,
                 target: "send matching lines of your files to the engine".to_owned(),
                 command: format!("search {pattern} in {dir}"),
                 keys: SEARCH_KEYS,
@@ -772,6 +776,7 @@ impl App {
             }),
             // The path was made one clean line when asked.
             ApprovalAsk::GitDiff { staged, path } => Some(ApprovalPrompt {
+                whole_command: false,
                 target: "send a diff of your repository to the engine".to_owned(),
                 command: format!("git diff{} {path}", if *staged { " --staged" } else { "" }),
                 keys: READ_KEYS,
@@ -781,6 +786,7 @@ impl App {
             }),
             // The text is exactly what is sent, already redacted by the host.
             ApprovalAsk::Panes { text } => Some(ApprovalPrompt {
+                whole_command: false,
                 target: "send what your panes run to the engine".to_owned(),
                 command: text.clone(),
                 keys: PANES_KEYS,
@@ -796,6 +802,7 @@ impl App {
             } => {
                 debug_assert!(!repo.is_empty(), "the host names the repository");
                 Some(ApprovalPrompt {
+                    whole_command: false,
                     target: format!(
                         "send GitHub text of {repo} to {}",
                         if *ollama_cloud {
@@ -813,6 +820,7 @@ impl App {
             }
             // The form holds the draft whole; the title is what is named here.
             ApprovalAsk::IssueDraft(draft) => Some(ApprovalPrompt {
+                whole_command: false,
                 target: format!("draft issue: {}", draft.kind.label()),
                 command: draft.title.clone(),
                 keys: ISSUE_DRAFT_KEYS,
@@ -833,6 +841,7 @@ impl App {
                 worker,
                 ..
             } => Some(ApprovalPrompt {
+                whole_command: false,
                 target: worker_target(
                     worker.as_ref().map(|(_, label)| label.as_str()),
                     "stage files in your repository's index",
@@ -852,6 +861,7 @@ impl App {
             // Name and email are one clean line each (checked before the ask), shown
             // as labelled values: two `git config --local` writes run, no shell.
             ApprovalAsk::GitIdentity { name, email } => Some(ApprovalPrompt {
+                whole_command: false,
                 target: "set the commit author in your repository's .git/config".to_owned(),
                 command: format!("user.name: {name} | user.email: {email}"),
                 keys: EXTERNAL_KEYS,
@@ -866,6 +876,7 @@ impl App {
                 from,
                 to,
             } => Some(ApprovalPrompt {
+                whole_command: false,
                 target:
                     "rewrite the author of your last commit (HEAD; no remote branch here holds it)"
                         .to_owned(),
@@ -902,6 +913,7 @@ impl App {
                     ),
                 };
                 Some(ApprovalPrompt {
+                    whole_command: false,
                     target: worker_target(label, target),
                     command: format!("{branch} ({})", commit.get(..7).unwrap_or(commit)),
                     keys: EXTERNAL_KEYS,
@@ -914,6 +926,7 @@ impl App {
             // refused any text that would not show whole. A worker's label
             // names the worker first, as for a command.
             ApprovalAsk::GitRemote(remote) => Some(ApprovalPrompt {
+                whole_command: false,
                 target: worker_target(
                     remote.worker.as_ref().map(|(_, label)| label.as_str()),
                     &remote.target(),
@@ -960,6 +973,7 @@ impl App {
                     }
                 }
                 Some(ApprovalPrompt {
+                    whole_command: true,
                     // A worker's names the worker first (D19); a chat's is as it was.
                     target: worker_target(
                         worker.as_ref().map(|(_, label)| label.as_str()),
@@ -984,6 +998,7 @@ impl App {
             ApprovalAsk::MemoryNote(_) => None,
             // The label and the change were made one clean line when asked.
             ApprovalAsk::Consent { label, change, .. } => Some(ApprovalPrompt {
+                whole_command: false,
                 target: worker_target(Some(label), "review this high-risk change first?"),
                 command: change.clone(),
                 keys: CONSENT_KEYS,
@@ -993,6 +1008,7 @@ impl App {
             }),
             // The text was made one clean line when asked.
             ApprovalAsk::JudgeConsent { text, .. } => Some(ApprovalPrompt {
+                whole_command: false,
                 target: worker_target(None, "judge this run's changes?"),
                 command: text.clone(),
                 keys: JUDGE_KEYS,
@@ -1007,6 +1023,7 @@ impl App {
                 outside,
                 ..
             } if over.is_empty() => Some(ApprovalPrompt {
+                whole_command: false,
                 target: worker_target(Some(label), "write files outside the brief?"),
                 command: limit_text(over, outside),
                 keys: OUTSIDE_KEYS,
@@ -1020,6 +1037,7 @@ impl App {
                 outside,
                 ..
             } => Some(ApprovalPrompt {
+                whole_command: false,
                 target: worker_target(Some(label), "line limit?"),
                 command: limit_text(over, outside),
                 keys: LIMIT_KEYS,
@@ -1036,6 +1054,7 @@ impl App {
                 note,
                 checking,
             } => Some(ApprovalPrompt {
+                whole_command: false,
                 target: "Change folder?".to_owned(),
                 command: if *checking {
                     format!("checking {}…", sanitize::visible(&to.to_string_lossy()))
@@ -1056,6 +1075,7 @@ impl App {
             ApprovalAsk::External {
                 server, tool, args, ..
             } => Some(ApprovalPrompt {
+                whole_command: false,
                 target: format!("call a tool of the MCP server {server}"),
                 command: format!("{server} {tool} {args}"),
                 keys: EXTERNAL_KEYS,

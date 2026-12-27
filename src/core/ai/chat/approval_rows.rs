@@ -9,7 +9,7 @@
 
 use super::{
     BlockWhy, ChatState,
-    approval::{ApprovalPrompt, EXEC_TARGET, HELD_ALONE_KEYS, HELD_KEYS},
+    approval::{ApprovalPrompt, HELD_ALONE_KEYS, HELD_KEYS},
     wrap::wrap_ranges,
 };
 use crate::core::width::cut;
@@ -19,7 +19,7 @@ pub const MAX_COMMAND_ROWS: usize = 6;
 /// The most rows of command `prompt` may take. A command of `run_command`
 /// takes what its scripts need: the pane's height is its only limit.
 fn command_cap(prompt: &ApprovalPrompt) -> usize {
-    match prompt.target.ends_with(EXEC_TARGET) {
+    match prompt.whole_command {
         true => usize::from(u16::MAX),
         false => MAX_COMMAND_ROWS,
     }
@@ -177,10 +177,12 @@ mod tests {
     use unicode_width::UnicodeWidthStr;
 
     use super::*;
+    use crate::core::ai::chat::approval::EXEC_TARGET;
     use crate::core::ai::chat::approval::{HELD_KEYS, READ_KEYS, RUN_KEYS};
 
     fn run(command: &str) -> ApprovalPrompt {
         ApprovalPrompt {
+            whole_command: false,
             target: "run in pane 1".into(),
             command: command.into(),
             keys: RUN_KEYS,
@@ -192,6 +194,7 @@ mod tests {
 
     fn explained(command: &str) -> ApprovalPrompt {
         ApprovalPrompt {
+            whole_command: false,
             why: Some("shell metacharacter: `&&`".into()),
             ..run(command)
         }
@@ -199,6 +202,7 @@ mod tests {
 
     fn read(path: &str) -> ApprovalPrompt {
         ApprovalPrompt {
+            whole_command: false,
             target: "send a file's text to the engine".into(),
             command: format!("read {path}"),
             keys: READ_KEYS,
@@ -213,6 +217,7 @@ mod tests {
     #[test]
     fn a_held_command_keeps_its_reason_and_its_keys_in_a_short_pane() {
         let p = ApprovalPrompt {
+            whole_command: false,
             target: "cannot run in pane 3".into(),
             keys: HELD_KEYS,
             ..explained("git status")
@@ -226,6 +231,7 @@ mod tests {
 
     fn noticed(command: &str, notice: &str) -> ApprovalPrompt {
         ApprovalPrompt {
+            whole_command: false,
             notice: Some(notice.into()),
             ..run(command)
         }
@@ -275,6 +281,7 @@ mod tests {
             format!("worker 1/1 code a>b: {EXEC_TARGET}"),
         ] {
             let p = ApprovalPrompt {
+                whole_command: true,
                 target,
                 ..noticed(&script, "one\ntwo")
             };
@@ -529,6 +536,7 @@ mod tests {
     fn the_newer_rows_reason_survives_a_pane_with_no_spare_row_too() {
         for why in [BlockWhy::NewerRows.reason(), BlockWhy::NewerRows.read_ask()] {
             let blocked = ApprovalPrompt {
+                whole_command: false,
                 why: Some(why.into()),
                 ..read("src/main.rs")
             };
@@ -544,6 +552,7 @@ mod tests {
     fn the_block_reason_survives_a_pane_with_no_spare_row() {
         use super::super::approval::GITHUB_READ_ASK;
         let blocked = ApprovalPrompt {
+            whole_command: false,
             why: Some(GITHUB_READ_ASK.into()),
             ..read("src/main.rs")
         };
