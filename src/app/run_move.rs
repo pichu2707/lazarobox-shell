@@ -55,7 +55,7 @@ impl App {
         if !full || self.approval_pending(id) || validate(command).is_err() {
             return None;
         }
-        let shells = (self.tab_of(id)).map_or_else(Vec::new, |tab| self.shell_panes_in(tab));
+        let shells = (self.tab_of(id)).map_or_else(Vec::new, |tab| self.command_panes_in(tab));
         let search = ShellSearch {
             chat: id,
             turn,
@@ -71,10 +71,12 @@ impl App {
     }
 
     /// What the app itself knows says `pane` is free for `command`: a shell
-    /// that is running, takes it now, holds no line and has no run.
+    /// that is running, takes it now, holds no line and has no run, and whose
+    /// line editor is reading. Bracketed paste is the evidence of that: a
+    /// shell turns it off while a command, a `read` or a loop runs.
     fn idle_here(&self, pane: PaneId, command: &str) -> bool {
         let free = (self.panes.get(&pane).and_then(PaneState::pty)).is_some_and(|pty| {
-            pty.agent.is_none()
+            pty.emu.modes().bracketed_paste
                 && pty.run.is_none()
                 && pty.line_pending.is_none()
                 && !pty.user_dirty
@@ -92,7 +94,7 @@ impl App {
             return Self::deny(search.chat, search.turn, search.call, TURN_OVER);
         }
         let shells =
-            (self.tab_of(search.chat)).map_or_else(Vec::new, |tab| self.shell_panes_in(tab));
+            (self.tab_of(search.chat)).map_or_else(Vec::new, |tab| self.command_panes_in(tab));
         let free = readings.into_iter().find(|read| {
             read.foreground == Some(true)
                 && shells.contains(&read.pane)

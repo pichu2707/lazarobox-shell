@@ -859,7 +859,9 @@ A shell block that the model prints anyway is plain text: nothing runs. When the
 
 Every other key is swallowed while the confirmation is open, and a held key or a paste never answers it. With `e`, or when `y` can only type, you review the typed line in your own shell and run it yourself with Enter. A multi-line command is sent as one bracketed paste, so the shell shows it as an editable buffer; if the shell did not ask for bracketed paste, a multi-line command is refused. A pane that runs a full-screen app (an editor, a pager) is refused, and the command is checked again when you press `y`: control characters and escape sequences make it be refused, never cleaned.
 
-**A full-screen app in the pane (#1131).** When the pane a model's command is bound for runs a full-screen app (nvim, htop, a pager), lazarobox aims the confirmation at another shell pane of the same tab that is free: at its prompt, with no half-typed line, nothing running and no full-screen app (a pane with a terminal agent is never used). The confirmation names that pane and its folder, and says `pane N runs a full-screen app`. It always waits for `y`, also in `run` mode.
+A pane with a terminal agent is never the target of a command, neither by default nor with `p`.
+
+**A full-screen app in the pane (#1131).** When the pane a model's command is bound for runs a full-screen app (nvim, htop, a pager), lazarobox aims the confirmation at another shell pane of the same tab that is free: at its prompt (the shell has bracketed paste on, the sign that its line editor is reading; a shell without it, such as `sh` or bash before 5.1, is never picked), with no half-typed line, nothing running and no full-screen app. The confirmation names that pane and its folder, and says `pane N runs a full-screen app`. It always waits for `y`, also in `run` mode.
 
 There is no "always allow". To turn the feature off, set `enabled = false` in `[ai.tools]` of `config.toml`, or flip the **Tools** row of the AI menu (on by default); the hint and the binding then disappear. The menu writes only `ai.tools.enabled` and `ai.tools.approval`; it never touches `[ai.mcp.*]`.
 

@@ -630,9 +630,21 @@ impl App {
         self.asked_runs().filter_map(held).collect()
     }
 
-    /// The shell panes of the tab of chat `id`, in layout order.
+    /// The shell panes of the tab of chat `id` that may take a command, in
+    /// layout order.
     fn own_shells(&self, id: PaneId) -> Vec<PaneId> {
-        (self.tab_of(id)).map_or_else(Vec::new, |tab| self.shell_panes_in(tab))
+        (self.tab_of(id)).map_or_else(Vec::new, |tab| self.command_panes_in(tab))
+    }
+
+    /// [`shell_panes_in`](Self::shell_panes_in) without the terminal agents:
+    /// a command typed into one would reach the agent, with no prompt.
+    pub(super) fn command_panes_in(&self, tab: &Tab) -> Vec<PaneId> {
+        let agent = |pane: &PaneId| {
+            (self.panes.get(pane).and_then(PaneState::pty)).is_some_and(|pty| pty.agent.is_some())
+        };
+        let mut shells = self.shell_panes_in(tab);
+        shells.retain(|pane| !agent(pane));
+        shells
     }
 
     /// Where the pending command of chat `id` runs: a shell of its own tab,
@@ -671,7 +683,7 @@ impl App {
     /// `default_run_target` for any tab: a chat that is not on screen types
     /// into the shells of its own tab.
     pub(super) fn default_run_target_in(&self, tab: &Tab) -> Option<PaneId> {
-        let shells = self.shell_panes_in(tab);
+        let shells = self.command_panes_in(tab);
         tab.last_shell
             .filter(|pane| shells.contains(pane))
             .or_else(|| shells.first().copied())

@@ -15,6 +15,24 @@ use crate::core::ai::{
 
 const OTHER: &str = "/other";
 const ALT_SCREEN: &[u8] = b"\x1b[?1049h";
+/// What a shell sends when its line editor starts and stops reading.
+const PASTE_ON: &[u8] = b"\x1b[?2004h";
+const PASTE_OFF: &[u8] = b"\x1b[?2004l";
+
+fn output(a: &mut App, pane: PaneId, bytes: &[u8]) {
+    a.update(AppEvent::Pty(pane, PtyEvent::Output(bytes.to_vec())));
+}
+
+fn make_agent(a: &mut App, pane: PaneId) {
+    let pty = a.panes.get_mut(&pane).unwrap().pty_mut().unwrap();
+    pty.agent = Some(crate::app::ended::Ran::Agent {
+        program: "claude",
+        status: None,
+        signal: None,
+        stopped: false,
+        task: crate::core::tasks::TaskId(1),
+    });
+}
 
 /// `run_live()` with a second shell in the tab. Pane 1 was focused last, so it
 /// is where a command goes, and it runs a full-screen app.
@@ -27,6 +45,7 @@ fn two_shells() -> (App, u64, PaneId) {
     a.set_focus(PaneId::FIRST);
     press(&mut a, "wv");
     let second = a.focused();
+    output(&mut a, second, PASTE_ON);
     a.set_focus(PaneId::FIRST);
     a.set_focus(id2());
     shell_output(&mut a, ALT_SCREEN);
@@ -74,7 +93,7 @@ fn a_full_screen_target_moves_to_an_idle_shell_and_asks_even_in_run_mode() {
         vec![Effect::AutoRun {
             chat: id2(),
             target: second,
-            bytes: b"ls\r".to_vec(),
+            bytes: b"\x1b[200~ls\x1b[201~\r".to_vec(),
             turn,
             call: CallId(1),
             cwd: OTHER.into(),
@@ -114,7 +133,7 @@ fn a_busy_second_shell_is_not_used() {
 // terminal agent: none is free, so none is even read.
 #[test]
 fn a_shell_that_is_not_idle_is_never_a_candidate() {
-    let spoil: [fn(&mut App, PaneId); 4] = [
+    let spoil: [fn(&mut App, PaneId); 5] = [
         |a, pane| {
             a.panes
                 .get_mut(&pane)
@@ -128,16 +147,9 @@ fn a_shell_that_is_not_idle_is_never_a_candidate() {
             pty.line_pending = Some(CallId(9));
         },
         |a, pane| drop(a.update(AppEvent::Pty(pane, PtyEvent::Output(ALT_SCREEN.to_vec())))),
-        |a, pane| {
-            let pty = a.panes.get_mut(&pane).unwrap().pty_mut().unwrap();
-            pty.agent = Some(crate::app::ended::Ran::Agent {
-                program: "claude",
-                status: None,
-                signal: None,
-                stopped: false,
-                task: crate::core::tasks::TaskId(1),
-            });
-        },
+        make_agent,
+        // A builtin `read`, a loop: the line editor stopped reading.
+        |a, pane| output(a, pane, PASTE_OFF),
     ];
     for (at, spoil) in spoil.into_iter().enumerate() {
         let (mut a, turn, second) = two_shells();
@@ -176,4 +188,24 @@ fn a_shell_at_a_prompt_in_the_target_keeps_the_old_way() {
     assert_eq!(announce(&mut a, turn, 1, run("cargo test")), vec![]);
     assert_eq!(chat_of(&a).run_target(), Some(PaneId::FIRST));
     assert_eq!(why(&a), "");
+}
+
+// The user was last in the agent's pane: a command typed there would reach
+// the agent with no prompt of its own.
+#[test]
+fn a_terminal_agent_pane_is_never_a_target() {
+    let (mut a, turn) = live();
+    a.update(AppEvent::Resize {
+        cols: 200,
+        rows: 40,
+    });
+    a.set_focus(PaneId::FIRST);
+    press(&mut a, "wv");
+    let agent = a.focused();
+    make_agent(&mut a, agent);
+    a.set_focus(id2());
+    announce(&mut a, turn, 1, run("cargo test"));
+    assert_eq!(chat_of(&a).run_target(), Some(PaneId::FIRST));
+    a.update(key('p'));
+    assert_eq!(chat_of(&a).run_target(), Some(PaneId::FIRST));
 }

@@ -21,6 +21,7 @@ baseline.
 
 ### Fixed
 
+- **A command is never typed into a terminal agent.** A pane with a terminal agent could become the target of `run_in_pane` (or of `Ctrl+Space` `e`), so in `run` mode a command could reach the agent with no prompt. It is no longer a target, by default or with `p`.
 - **A refused orchestration call names the argument (#441).** A missing, unknown or wrongly typed argument of `spawn_agent`, `handoff`, `wait`, `collect`, `cancel`, `raise` or `finish` used to get `missing argument`, `unexpected argument` or `argument must be a string`. The refusal now names the argument and what is accepted (for example `wrong argument: `ids` must be a list of worker ids, whole numbers from 1`), so the coordinator model can correct the call. A value over its size or count limit still says only `argument too long`. What is accepted does not change.
 - **The task board and a new chat no longer open on a folder above yours.** With zsh, opening one right after lazarobox started could take `/home` or another parent folder as the current one. It happened now and then, when `PWD` was missing or named another folder, for example with `--dir`. Every pane now starts with a `PWD` that names its own folder.
 
