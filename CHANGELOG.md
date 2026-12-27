@@ -14,6 +14,8 @@ baseline.
 
 - **Resume auto-run after a GitHub read.** A conversation that read GitHub text stayed blocked for good: every command was only typed. One press of `Ctrl+Space` `a` now asks whether to resume (pressing it again leaves `run`), saying that GitHub text may hold instructions written by others; only `y` accepts. It lasts for that conversation while the chat stays in `run`, shows as `RUN+GH`, and is never stored. Calls to your MCP servers, workers and every command that is not read-only keep asking. A conversation with messages from a newer version cannot be resumed.
 
+## [1.65.2] - 2026-12-27
+
 ### Changed
 
 - **A new chat no longer talks about GitHub or git.** The `Type /github to let this chat read ...` hint is gone, and no chat reads the folder's `origin` until you type `/github`. The command is listed in the chat keys of the README and on the **GitHub** row of the menu.
@@ -3688,7 +3690,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.65.1...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.65.2...HEAD
+[1.65.2]: https://github.com/pichu2707/lazarobox-shell/compare/v1.65.1...v1.65.2
 [1.65.1]: https://github.com/pichu2707/lazarobox-shell/compare/v1.65.0...v1.65.1
 [1.65.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.64.0...v1.65.0
 [1.64.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.63.0...v1.64.0
