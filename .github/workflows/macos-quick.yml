@@ -1,6 +1,8 @@
 name: macOS quick
 
-# A fast, manual macOS run for work that cannot be tested on Linux.
+# A fast, manual macOS run for work that cannot be tested on Linux. It is a
+# debugging tool (one runner, filtered tests, SSH) and never counts for a
+# release: that is macos.yml, the full nightly run.
 #
 #   gh workflow run macos-quick.yml --ref <branch> \
 #     -f filter='tools::open' -f os=macos-15

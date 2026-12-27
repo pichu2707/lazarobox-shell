@@ -50,7 +50,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
-      # To look up ci.yml's run for the commit being released.
+      # To look up the CI and macOS runs for the commit being released.
       actions: read
     outputs:
       version: ${{ steps.prepare.outputs.version }}
@@ -64,42 +64,18 @@ jobs:
             exit 1
           fi
 
-      # Releasing is not allowed to skip CI: the macOS matrix only runs there,
-      # and the gate below repeats just the Linux half. A completed ci.yml run
-      # for this commit passes when every job succeeded, except the
-      # "Real codex" jobs: they are continue-on-error and never block a merge,
-      # and a macOS runner shortage cancels them often, which marks the whole
-      # run failed. Any other job that failed, was cancelled or skipped fails
-      # the gate.
-      - name: Main must have passed CI
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # Push runs only: they are the runs of main itself. A run passes when
-          # it has at least the 5 required jobs (two Linux, two macOS, MSRV)
-          # and all of them succeeded; the optional "Real codex (macOS ...)"
-          # jobs may still be queued, cancelled or failed.
-          ids="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --event push \
-            --commit "$GITHUB_SHA" --json databaseId --jq '.[].databaseId')"
-          ok=0
-          for id in $ids; do
-            pass="$(gh run view "$id" --repo "$GITHUB_REPOSITORY" --json jobs --jq \
-              '[.jobs[] | select(.name | test("^Real codex \\(macOS") | not)]
-               | (length >= 5 and all(.conclusion == "success"))')" || {
-              echo "::warning::Could not read the jobs of ci.yml run $id; trying the next run."
-              continue
-            }
-            if [ "$pass" = true ]; then ok=1; echo "ci.yml run $id passed the required jobs."; break; fi
-          done
-          if [ "$ok" -eq 0 ]; then
-            echo "::error::ci.yml has no push run for $GITHUB_SHA whose required jobs all succeeded (Real codex jobs are optional). Wait for CI on main to finish (or fix it), then run this again."
-            exit 1
-          fi
-
       # Credentials stay in the checkout: the push below needs them.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: true
+
+      # Releasing is not allowed to skip CI: the gate job below repeats only the
+      # Linux half. The commit being released needs a green ci.yml push run and
+      # a green macos.yml run (nightly or started by hand), both on main.
+      - name: CI and macOS must have passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/release-gate.sh "$GITHUB_SHA" main ci macos
 
       - name: Bump version and changelog
         id: prepare
@@ -167,6 +143,10 @@ jobs:
       && !(github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      # To look up the CI and macOS runs of a tagged commit.
+      actions: read
     outputs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.release.outputs.tag }}
@@ -190,7 +170,7 @@ jobs:
           fetch-depth: 0
 
       # Releases come from main only: a tag on an unmerged branch would
-      # publish code that never went through main's CI (including macOS).
+      # publish code that never went through main's CI.
       - name: Tagged commit must be on main
         env:
           SHA: ${{ steps.release.outputs.sha }}
@@ -200,6 +180,15 @@ jobs:
             echo "::error::Tagged commit $SHA is not on main. Merge it to main first, then tag the merge commit."
             exit 1
           fi
+
+      # A tag pushed by hand passes the same gate as `prepare`, which already
+      # checked the commit its version commit sits on.
+      - name: CI and macOS must have passed (tag push)
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.release.outputs.sha }}
+        run: .github/scripts/release-gate.sh "$SHA" main ci macos
 
       - name: Tag must match Cargo.toml
         id: version
@@ -224,8 +213,8 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: .github/scripts/changelog-section.sh "$VERSION" > /dev/null
 
-  # The same gate as ci.yml on Linux. The macOS matrix is not repeated: main's
-  # CI already ran it before the tag was created.
+  # The same checks as ci.yml on Linux. macOS is not repeated: the release gate
+  # above required a green macos.yml run.
   gate:
     name: Gate (Linux)
     needs: verify
