@@ -3814,6 +3814,11 @@ impl App {
 
     /// `split` for any kind of pane; only a shell is spawned.
     fn split_with(&mut self, axis: Axis, kind: NewPane) -> Vec<Effect> {
+        self.split_in(axis, kind, None)
+    }
+
+    /// `split_with` in folder `cwd`, or in the one the new pane inherits.
+    fn split_in(&mut self, axis: Axis, kind: NewPane, cwd: Option<PathBuf>) -> Vec<Effect> {
         self.tab_mut().zoom = false;
         let target = self.tab().focus;
         let new = self.ids.alloc();
@@ -3826,7 +3831,7 @@ impl App {
             }
             Err(SplitError::NotFound) => return self.relayout(),
         }
-        let cwd = self.inherited_cwd();
+        let cwd = cwd.or_else(|| self.inherited_cwd());
         let size = self.layout_sizes()[&new];
         let spec = self.spec_for(&kind, cwd, size);
         let state = self.new_state(kind, size);

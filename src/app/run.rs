@@ -33,6 +33,8 @@ const NO_COMMAND: &str = "No runnable command in the last answer";
 const NO_SHELL: &str = "No shell pane in this tab";
 const TARGET_GONE: &str = "That pane is gone: press p to pick another";
 const ONLY_SHELL: &str = "No other shell pane in this tab";
+/// Why the board holds a question that offers a new shell.
+const NEW_SHELL_HELD: &str = "open the chat to open a new shell";
 /// What a shell with no bracketed paste cannot take, and why.
 const NO_PASTE: [(char, &str); 2] = [
     ('\n', "the shell cannot take a multi-line command safely"),
@@ -318,6 +320,9 @@ impl App {
     /// why not; then, and for a command the user opened, it is typed into the
     /// target pane when that pane is in sight, and stays asked when it is not.
     fn approve_run(&mut self, id: PaneId) -> Vec<Effect> {
+        if self.offers_shell(id) {
+            return self.open_shell_for_run(id);
+        }
         let Some(target) = self.own_target(id) else {
             // The target is gone: the confirm stays so `p` can pick another.
             let gone = [TARGET_GONE, NO_SHELL][usize::from(self.own_shells(id).is_empty())];
@@ -624,7 +629,8 @@ impl App {
     pub(super) fn held_runs(&self) -> Vec<Held> {
         let held = |(id, ask)| {
             let blocker = |target| self.run_blocker(id, target);
-            let why = (self.own_target(id)).map_or(Some(TARGET_GONE), blocker)?;
+            let gone = [TARGET_GONE, NEW_SHELL_HELD][usize::from(self.offers_shell(id))];
+            let why = (self.own_target(id)).map_or(Some(gone), blocker)?;
             Some((id, ask, why))
         };
         self.asked_runs().filter_map(held).collect()
@@ -694,6 +700,9 @@ impl App {
         let approval = chat.approvals().pending()?;
         let mut why = approval.why().map(str::to_owned);
         match approval.ask() {
+            ApprovalAsk::Run { command } if self.offers_shell(id) => {
+                self.offer_prompt(id, command, why, armed)
+            }
             ApprovalAsk::Run { command } => {
                 // Only a model's command runs on `y`, and only when nothing
                 // would make `y` type it instead; the reason is on screen

@@ -12,7 +12,7 @@ baseline.
 
 ### Added
 
-- **The chat can run commands while nvim has the pane (#1131).** When the pane a model's `run_in_pane` command is bound for runs a full-screen app, the confirmation moves to a free shell pane of the same tab and names it. A moved command always waits for `y`, also in `run` mode.
+- **The chat can run commands while nvim has the pane (#1131).** When the pane a model's `run_in_pane` command is bound for runs a full-screen app, the confirmation moves to a free shell pane of the same tab and names it; if none is free, it offers to open a new shell pane beside the chat (below it on a narrow chat) and runs the command there once it is at its prompt. A moved command always waits for `y`, also in `run` mode.
 
 ### Changed
 

@@ -15,10 +15,12 @@
 //! the check's `canonicalize` and the shell's `chdir` is not seen (it needs a
 //! local attacker who can write a path component).
 
+use super::run_move::{NO_PROMPT, SHELL_USED, SHELL_WAIT};
 use super::{
     typed_run::{NOT_SENT, Typed, closed_line, interrupted_line},
     *,
 };
+use crate::core::ai::tools::settle::QUIET;
 use crate::core::ai::{
     chat::{
         approval::{ApprovalAsk, BUSY, NO_CWD, NOT_ALLOWED, Route},
@@ -69,6 +71,13 @@ pub(super) struct RunSlot {
 /// Where a run is: waiting for its check, or written and being settled.
 enum Stage {
     Checking,
+    /// Approved for a shell just opened beside the chat, which has not
+    /// reached its prompt (#1131).
+    Starting {
+        since: Instant,
+        /// Its last output; `None` while it has said nothing.
+        heard: Option<Instant>,
+    },
     Running(Running),
 }
 
@@ -111,7 +120,27 @@ impl RunSlot {
         }
     }
 
-    /// The pane's number when the run was written (0 while it is checked).
+    /// The `y` of a command for a new shell, waiting for its prompt.
+    pub(super) fn starting(
+        (chat, turn, call): (PaneId, u64, CallId),
+        command: &str,
+        why: Option<&str>,
+        since: Instant,
+    ) -> Self {
+        Self {
+            chat,
+            turn,
+            call,
+            command: command.to_owned(),
+            stage: Stage::Starting { since, heard: None },
+            by_user: true,
+            unseen: false,
+            why: why.map(str::to_owned),
+            resume: false,
+        }
+    }
+
+    /// The pane's number when the run was written (0 before).
     pub(super) fn number(&self) -> usize {
         let Stage::Running(run) = &self.stage else {
             return 0;
@@ -121,8 +150,10 @@ impl RunSlot {
 
     /// Pty output reached the pane: the quiet starts again.
     pub(super) fn output(&mut self, now: Instant) {
-        if let Stage::Running(run) = &mut self.stage {
-            run.settle.output(now);
+        match &mut self.stage {
+            Stage::Running(run) => run.settle.output(now),
+            Stage::Starting { heard, .. } => *heard = Some(now),
+            Stage::Checking => {}
         }
     }
 
@@ -476,7 +507,7 @@ impl App {
                 asked.contains(id)
                     || (state.pty()).is_some_and(|pty| {
                         (pty.run.as_ref())
-                            .is_some_and(|slot| matches!(slot.stage, Stage::Running(_)))
+                            .is_some_and(|slot| !matches!(slot.stage, Stage::Checking))
                     })
             })
             .map(|(id, _)| *id)
@@ -530,6 +561,9 @@ impl App {
             self.say_card_run(chat, target, None);
             return self.on_probe(target, foreground, cwd, echo_off);
         }
+        if let Stage::Starting { since, heard } = slot.stage {
+            return self.on_starting(target, (since, heard), foreground, cwd);
+        }
         let (chat, Stage::Running(run)) = (slot.chat, &mut slot.stage) else {
             return Vec::new();
         };
@@ -557,6 +591,42 @@ impl App {
             Some(end) => self.end_run(target, end, cwd),
             None => Vec::new(),
         }
+    }
+
+    /// One reading of a new shell that a command waits for: the command runs
+    /// once the shell has spoken, gone quiet and holds the terminal, and the
+    /// call is denied when that takes too long.
+    fn on_starting(
+        &mut self,
+        target: PaneId,
+        (since, heard): (Instant, Option<Instant>),
+        foreground: Option<bool>,
+        cwd: Option<PathBuf>,
+    ) -> Vec<Effect> {
+        let now = (self.clock)();
+        let ready = foreground == Some(true)
+            && heard.is_some_and(|at| now.saturating_duration_since(at) >= QUIET);
+        if !ready && now.saturating_duration_since(since) < SHELL_WAIT {
+            return Vec::new();
+        }
+        let Some(pty) = self.panes.get_mut(&target).and_then(PaneState::pty_mut) else {
+            return Vec::new();
+        };
+        let Some(slot) = pty.run.take() else {
+            return Vec::new();
+        };
+        let call = (slot.chat, slot.turn, slot.call);
+        if !ready {
+            return self.run_not_made(call, NO_PROMPT);
+        }
+        if pty.user_dirty || pty.line_pending.is_some() {
+            return self.run_not_made(call, SHELL_USED);
+        }
+        if cwd.is_some() {
+            pty.proc_cwd = cwd;
+        }
+        let key = (slot.turn, slot.call);
+        self.run_approved(slot.chat, key, target, (&slot.command, slot.why.as_deref()))
     }
 
     /// The run in `target` ended: its slot is freed (the `executing` mark with
@@ -679,7 +749,9 @@ impl App {
             (slots.into_iter())
                 .filter(|slot| !ids.contains(&slot.chat) && !slot.resume)
                 .flat_map(|slot| match slot.stage {
-                    Stage::Checking => Self::deny(slot.chat, slot.turn, slot.call, PANE_GONE),
+                    Stage::Checking | Stage::Starting { .. } => {
+                        Self::deny(slot.chat, slot.turn, slot.call, PANE_GONE)
+                    }
                     Stage::Running(run) => vec![Effect::RunDone {
                         chat: slot.chat,
                         turn: slot.turn,

@@ -1,16 +1,39 @@
 //! A model's `run_in_pane` whose pane runs a full-screen app (#1131): the
-//! prompt moves to an idle shell of the same tab and always asks for `y`.
+//! prompt moves to an idle shell of the same tab, else it offers a new one
+//! beside the chat. Either way the user's `y` is asked, in `run` mode too.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use super::{
+    auto_run::RunSlot,
     tool::{RESTORED_LINE, TURN_OVER},
     *,
 };
 use crate::core::ai::{
-    chat::{Phase, approval::ApprovalAsk, engine::CallId},
+    chat::{
+        Phase,
+        approval::{
+            Approval, ApprovalAsk, ApprovalPrompt, HELD_ALONE_KEYS, NEW_SHELL_KEYS,
+            NEW_SHELL_TYPE_KEYS, Reply, may_run_on_y,
+        },
+        engine::CallId,
+    },
+    sanitize,
     tools::command::validate,
 };
+
+/// The columns a tab needs for a shell beside its chat: below them the chat
+/// would be left under 49 and the question of a command would be cut.
+pub(in crate::app) const SHELL_MIN_COLS: u16 = 100;
+/// How long a new shell has to reach its prompt.
+pub(super) const SHELL_WAIT: Duration = Duration::from_secs(15);
+/// Why a call ends when the new shell never does.
+pub(super) const NO_PROMPT: &str = "the new shell did not reach a prompt";
+/// Why a call ends when the user wrote in the new shell first.
+pub(super) const SHELL_USED: &str = "the new shell was used before the command could run";
+const NO_ROOM: &str = "there is no room for a new shell pane";
+const OPEN_THE_CHAT: &str = "Open the chat to open a new shell";
 
 /// A command whose pane runs a full-screen app, while the runtime reads which
 /// of the other shells of the tab is at its prompt.
@@ -67,7 +90,11 @@ impl App {
                 .filter(|&pane| pane != target && self.idle_here(pane, command))
                 .collect(),
         };
-        (!search.candidates.is_empty()).then(|| vec![Effect::ProbeShells(Box::new(search))])
+        Some(if search.candidates.is_empty() {
+            self.ask_moved(search, None)
+        } else {
+            vec![Effect::ProbeShells(Box::new(search))]
+        })
     }
 
     /// What the app itself knows says `pane` is free for `command`: a shell
@@ -117,25 +144,140 @@ impl App {
             .is_some_and(|chat| chat.turn() == turn && chat.phase() != Phase::Idle)
     }
 
-    /// Opens the question of a moved command, aimed at `pane`. With none
-    /// free it stays on the pane it was bound for, where `y` is refused and
-    /// `p` picks another.
+    /// Opens the question of a moved command: aimed at `pane`, or, with none
+    /// free, offering a new shell. With the board open no shell is opened
+    /// behind it, and the question stays on the pane it was bound for.
     fn ask_moved(&mut self, search: ShellSearch, pane: Option<PaneId>) -> Vec<Effect> {
+        let offer = pane.is_none() && self.tasks.is_none();
         let taken = self.pane_number(search.taken);
         let mut why = format!("pane {taken} runs a full-screen app");
+        if offer {
+            why.push_str(" and no shell is free");
+        }
         if !search.restored.is_empty() {
             why = format!("{why}; {RESTORED_LINE}: {}", search.restored.join(", "));
         }
-        let target = Some(pane.unwrap_or(search.taken));
+        let target = pane.or((!offer).then_some(search.taken));
         let ask = ApprovalAsk::Run {
             command: search.command,
         };
-        self.open_prompt(
-            search.chat,
-            (search.turn, search.call),
-            target,
-            ask,
-            Some(why),
-        )
+        let key = (search.turn, search.call);
+        let effects = self.open_prompt(search.chat, key, target, ask, Some(why));
+        let chat = self
+            .panes
+            .get_mut(&search.chat)
+            .and_then(PaneState::chat_mut);
+        if let Some(chat) = chat.filter(|_| offer) {
+            let shown = chat.approvals().pending().filter(|p| p.call() == Some(key));
+            if let Some(id) = shown.map(Approval::id) {
+                chat.set_run_offer(Some(id));
+            }
+        }
+        effects
+    }
+
+    /// Whether the pending question of chat `id` offers a new shell.
+    pub(super) fn offers_shell(&self, id: PaneId) -> bool {
+        (self.panes.get(&id).and_then(PaneState::chat_state)).is_some_and(|chat| {
+            let pending = chat.approvals().pending().map(Approval::id);
+            pending.is_some() && chat.run_offer() == pending
+        })
+    }
+
+    /// The question that offers a new shell, for chat `id`.
+    pub(super) fn offer_prompt(
+        &self,
+        id: PaneId,
+        command: &str,
+        why: Option<String>,
+        armed: bool,
+    ) -> Option<ApprovalPrompt> {
+        let chat = self.panes.get(&id)?.chat_state()?;
+        let approval = chat.approvals().pending()?;
+        // What would make `y` type it in the new shell instead of running it.
+        let blocker = may_run_on_y(approval.ask(), chat.block_why(), self.run_policy).err();
+        let why = match (why, blocker) {
+            (Some(why), Some(blocker)) if !why.contains(blocker) => {
+                Some(format!("{blocker}; {why}"))
+            }
+            (why, _) => why,
+        };
+        let (verb, keys) = match (self.tasks.is_some(), blocker) {
+            (true, _) => ("cannot run", HELD_ALONE_KEYS),
+            (false, None) => ("run", NEW_SHELL_KEYS),
+            (false, Some(_)) => ("type", NEW_SHELL_TYPE_KEYS),
+        };
+        let folder = chat.origin_cwd().map_or_else(String::new, |cwd| {
+            format!(" ({})", sanitize::clean(&self.home_label(cwd)))
+        });
+        Some(ApprovalPrompt {
+            target: format!("{verb} in a new shell pane{folder}"),
+            command: command.to_owned(),
+            keys,
+            armed,
+            why,
+            notice: None,
+        })
+    }
+
+    /// `y` on the offer: a shell opens beside the chat (below it when the chat
+    /// is too narrow), in the chat's folder, the keys stay on the chat, and
+    /// the command waits for that shell's prompt.
+    pub(super) fn open_shell_for_run(&mut self, id: PaneId) -> Vec<Effect> {
+        if self.tasks.is_some() || self.tab().focus != id {
+            self.notice = Some(OPEN_THE_CHAT.to_owned());
+            return Vec::new();
+        }
+        let Some(approval) = self.close_approval(id, Reply::Approve) else {
+            return Vec::new();
+        };
+        let (ApprovalAsk::Run { command }, Some((turn, call))) = (approval.ask(), approval.call())
+        else {
+            return Vec::new();
+        };
+        let cwd = (self.panes.get(&id).and_then(PaneState::chat_state))
+            .and_then(ChatState::origin_cwd)
+            .map(Path::to_path_buf);
+        let wide = self.panes.get(&id).map_or(0, |s| s.size.cols) >= SHELL_MIN_COLS;
+        let axis = if wide { Axis::X } else { Axis::Y };
+        let (shell, mut effects) = self.shell_beside(axis, cwd);
+        let Some(shell) = shell else {
+            effects.extend(self.run_not_made((id, turn, call), NO_ROOM));
+            return effects;
+        };
+        let slot = RunSlot::starting((id, turn, call), command, approval.why(), (self.clock)());
+        if let Some(pty) = self.panes.get_mut(&shell).and_then(PaneState::pty_mut) {
+            pty.run = Some(slot);
+        }
+        effects
+    }
+
+    /// Opens a shell by splitting the focused pane along `axis`, in `cwd` or
+    /// the folder it inherits, and leaves the keys where they were. No pane
+    /// when the layout refused the split.
+    pub(super) fn shell_beside(
+        &mut self,
+        axis: Axis,
+        cwd: Option<PathBuf>,
+    ) -> (Option<PaneId>, Vec<Effect>) {
+        let keys = self.tab().focus;
+        let effects = self.split_in(axis, NewPane::Shell, cwd);
+        let shell = self.tab().focus;
+        self.set_focus(keys);
+        ((shell != keys).then_some(shell), effects)
+    }
+
+    /// The call of an approved command that nothing ran: the user and the
+    /// model are told why.
+    pub(super) fn run_not_made(
+        &mut self,
+        (chat, turn, call): (PaneId, u64, CallId),
+        reason: &'static str,
+    ) -> Vec<Effect> {
+        let line = format!("Nothing was run: {reason}");
+        self.say_in_chat(chat, line.clone());
+        self.notice = Some(line);
+        self.dirty = true;
+        Self::deny(chat, turn, call, reason)
     }
 }

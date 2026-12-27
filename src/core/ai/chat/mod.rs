@@ -575,6 +575,9 @@ pub struct ChatState {
     /// The shell pane a pending run-in-pane command will be typed into.
     /// Meaningful only while a `Run` approval is pending.
     run_target: Option<PaneId>,
+    /// The pending `Run` approval that offers a new shell pane instead of a
+    /// target (#1131).
+    run_offer: Option<u64>,
     /// Draw the `run in pane` hint under the last shell block (tools are on).
     run_hint: bool,
     /// The turn last sent offered tools, so the runtime may hold a tool
@@ -778,6 +781,7 @@ impl ChatState {
             reprepare_prompt: false,
             approvals: approval::Approvals::default(),
             run_target: None,
+            run_offer: None,
             run_hint: false,
             tool_session: false,
             armed_at: None,
@@ -1716,8 +1720,19 @@ impl ChatState {
         self.run_target
     }
 
+    /// Aims the pending command at `target`; a new target ends the offer of a
+    /// new shell.
     pub fn set_run_target(&mut self, target: Option<PaneId>) {
         self.run_target = target;
+        self.run_offer = None;
+    }
+
+    pub fn run_offer(&self) -> Option<u64> {
+        self.run_offer
+    }
+
+    pub fn set_run_offer(&mut self, approval: Option<u64>) {
+        self.run_offer = approval;
     }
 
     /// Whether the hint under the last shell block is drawn.
