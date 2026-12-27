@@ -1,17 +1,24 @@
 //! A model's command whose pane runs a full-screen app (#1131): it is offered
 //! an idle shell of the same tab, or a new one, and always waits for `y`.
 
+use super::chat_live::{ctrl, plain};
+use super::tasks::close_board;
 use super::tool_approval::{announce, decision, live, pending, run, shell_output};
 use super::tool_run::{chat_of, run_live};
 use super::*;
+use crate::app::run_move::{MOVED_FOLDER, NO_PROMPT, SHELL_USED};
 use crate::app::{RunEvent, ShellReading};
 use crate::core::ai::{
     chat::{
-        approval::{NEW_SHELL_KEYS, RUN_KEYS},
+        approval::{MULTI_LINE, NEW_SHELL_ALONE_KEYS, NEW_SHELL_KEYS, NO_CWD, NON_UTF8, RUN_KEYS},
         engine::{CallId, Decision},
     },
     config::ApprovalMode,
 };
+use ratatui::crossterm::event::{MouseEvent, MouseEventKind};
+
+type Input = fn(&mut App, PaneId);
+type Setup = fn(&mut App);
 
 const OTHER: &str = "/other";
 const ALT_SCREEN: &[u8] = b"\x1b[?1049h";
@@ -93,13 +100,30 @@ fn writes(effects: &[Effect]) -> bool {
     (effects.iter()).any(|e| matches!(e, Effect::AutoRun { .. } | Effect::WritePty(..)))
 }
 
+/// The new shell draws its prompt: its line editor starts reading.
+fn prompt_of(a: &mut App, pane: PaneId) {
+    output(a, pane, b"$ \x1b[?2004h");
+}
+
+/// A command approved for a new shell that is not at its prompt yet.
+fn waiting_shell(command: &str) -> (App, u64, PaneId) {
+    let (mut a, turn) = one_busy_shell(200, 40);
+    announce(&mut a, turn, 1, run(command));
+    let (new, _) = spawned(&a.update(key('y')));
+    (a, turn, new)
+}
+
 fn probe(a: &mut App, pane: PaneId, after_ms: u64) -> Vec<Effect> {
+    probe_at(a, pane, after_ms, LAUNCH)
+}
+
+fn probe_at(a: &mut App, pane: PaneId, after_ms: u64, folder: &str) -> Vec<Effect> {
     NOW_MS.with(|n| n.set(n.get() + after_ms));
     a.update(AppEvent::Run(
         pane,
         RunEvent::Probe {
             foreground: Some(true),
-            cwd: Some(LAUNCH.into()),
+            cwd: Some(folder.into()),
             echo_off: None,
         },
     ))
@@ -190,7 +214,11 @@ fn a_shell_that_is_not_idle_is_never_a_candidate() {
         assert_eq!(announce(&mut a, turn, 1, run("ls")), vec![], "case {at}");
         assert_eq!(
             a.approval_prompt(id2()).unwrap().keys,
-            NEW_SHELL_KEYS,
+            if at == 1 || at == 0 || at == 4 {
+                NEW_SHELL_KEYS
+            } else {
+                NEW_SHELL_ALONE_KEYS
+            },
             "case {at}"
         );
     }
@@ -231,11 +259,11 @@ fn y_opens_a_shell_beside_the_chat_and_runs_there_at_its_prompt() {
 
     // Silent so far: no prompt yet.
     assert!(!writes(&probe(&mut a, new, 1_000)));
-    a.update(AppEvent::Pty(new, PtyEvent::Output(b"$ ".to_vec())));
+    prompt_of(&mut a, new);
     let effects = probe(&mut a, new, 1_000);
     assert!(
         matches!(&effects[..], [Effect::AutoRun { target, bytes, .. }]
-            if *target == new && bytes == b"bun install\r"),
+            if *target == new && bytes == b"\x1b[200~bun install\x1b[201~\r"),
         "{effects:?}"
     );
 }
@@ -248,38 +276,141 @@ fn a_new_shell_that_never_gets_ready_denies_the_call_and_says_so() {
     let effects = probe(&mut a, new, 16_000);
     assert_eq!(
         effects,
-        vec![decision(
-            turn,
-            1,
-            Decision::Denied("the new shell did not reach a prompt")
-        )]
+        vec![decision(turn, 1, Decision::Denied(NO_PROMPT))]
     );
-    assert_eq!(
-        a.notice.as_deref(),
-        Some("Nothing was run: the new shell did not reach a prompt")
-    );
+    assert_eq!(a.notice, Some(format!("Nothing was run: {NO_PROMPT}")));
     assert_eq!(a.run_probes(), vec![]);
 }
 
+// A shell with no sign that its line editor reads may be asking a question
+// with a builtin `read`, or still working in its rc file.
 #[test]
-fn a_new_shell_the_user_typed_into_runs_nothing() {
+fn a_new_shell_that_only_printed_and_went_quiet_gets_nothing() {
+    for printed in [&b"Update oh-my-zsh? [Y/n] "[..], b"Password: ", b"$ "] {
+        let (mut a, _, new) = waiting_shell("ls");
+        output(&mut a, new, printed);
+        assert_eq!(probe(&mut a, new, 1_000), vec![], "{printed:?}");
+    }
+    let (mut a, _, new) = waiting_shell("ls");
+    output(&mut a, new, PASTE_ON);
+    output(&mut a, new, PASTE_OFF);
+    assert_eq!(probe(&mut a, new, 1_000), vec![], "a command took over");
+}
+
+// Whatever the user sends to the new shell ends the call, also a key that
+// leaves no half-typed line behind.
+#[test]
+fn any_input_in_the_new_shell_before_the_command_denies_the_call() {
+    let inputs: [(&str, Input); 6] = [
+        ("Enter", |a, _| drop(a.update(plain(KeyCode::Enter)))),
+        ("Ctrl+C", |a, _| drop(a.update(ctrl('c')))),
+        ("a line", |a, _| {
+            a.update(key('l'));
+            a.update(plain(KeyCode::Enter));
+        }),
+        ("paste", |a, _| {
+            drop(a.update(AppEvent::Paste("ls\n".to_owned())))
+        }),
+        ("prefix literal", |a, _| {
+            a.update(ctrl(' '));
+            a.update(ctrl(' '));
+        }),
+        ("wheel", |a, pane| {
+            output(a, pane, b"\x1b[?1000h\x1b[?1006h");
+            let rect = (a.tiling().panes.iter())
+                .find(|(id, _)| *id == pane)
+                .unwrap()
+                .1;
+            let effects = a.update(AppEvent::Mouse(MouseEvent {
+                kind: MouseEventKind::ScrollUp,
+                column: rect.x + 1,
+                row: rect.y + 1,
+                modifiers: KeyModifiers::NONE,
+            }));
+            assert!(writes(&effects), "the wheel reaches the program");
+        }),
+    ];
+    for (name, input) in inputs {
+        let (mut a, turn, new) = waiting_shell("ls");
+        a.config.mouse = true;
+        a.set_focus(new);
+        input(&mut a, new);
+        output(&mut a, new, PASTE_ON);
+        assert_eq!(
+            probe(&mut a, new, 1_000),
+            vec![decision(turn, 1, Decision::Denied(SHELL_USED))],
+            "{name}"
+        );
+        assert_eq!(a.run_probes(), vec![], "{name}: for good");
+    }
+}
+
+#[test]
+fn a_new_shell_that_went_to_another_folder_runs_nothing() {
+    let (mut a, turn, new) = waiting_shell("ls");
+    prompt_of(&mut a, new);
+    assert_eq!(
+        probe_at(&mut a, new, 1_000, "/elsewhere"),
+        vec![decision(turn, 1, Decision::Denied(MOVED_FOLDER))]
+    );
+    assert_eq!(
+        a.notice.as_deref(),
+        Some("Nothing was run: the new shell is in /elsewhere, not in the folder shown")
+    );
+}
+
+// The chat's folder may be written through a link; the shell reports the real
+// one.
+#[cfg(unix)]
+#[test]
+fn the_folders_are_compared_by_their_real_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let real = tmp.path().canonicalize().unwrap().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let link = real.with_file_name("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
     let (mut a, turn) = one_busy_shell(200, 40);
+    let chat = a.panes.get_mut(&id2()).and_then(PaneState::chat_mut);
+    chat.unwrap().adopt_resolved(link);
     announce(&mut a, turn, 1, run("ls"));
     let (new, _) = spawned(&a.update(key('y')));
-    a.update(AppEvent::Pty(new, PtyEvent::Output(b"$ ".to_vec())));
-    a.panes.get_mut(&new).unwrap().pty_mut().unwrap().user_dirty = true;
-    let effects = probe(&mut a, new, 1_000);
-    assert!(!writes(&effects), "{effects:?}");
+    prompt_of(&mut a, new);
+    let effects = probe_at(&mut a, new, 1_000, real.to_str().unwrap());
     assert!(
-        matches!(
-            effects[..],
-            [Effect::ToolDecision {
-                decision: Decision::Denied(_),
-                ..
-            }]
-        ),
+        matches!(effects[..], [Effect::AutoRun { .. }]),
         "{effects:?}"
     );
+}
+
+// What would make `y` type a command in a shell that is there makes it type it
+// in the new one, as the question says.
+#[test]
+fn the_new_shell_types_what_the_question_said_it_would_type() {
+    let cases: [(&str, Setup, &str); 3] = [
+        ("echo caf\u{e9}", |a| a.utf8_locale = false, NON_UTF8),
+        ("echo a\necho b", |_| {}, MULTI_LINE),
+        ("ls", |a| a.cwd_readable = false, NO_CWD),
+    ];
+    for (command, setup, why) in cases {
+        let (mut a, turn) = one_busy_shell(200, 40);
+        setup(&mut a);
+        announce(&mut a, turn, 1, run(command));
+        let prompt = a.approval_prompt(id2()).unwrap();
+        assert!(
+            prompt.target.starts_with("type in a new shell pane ("),
+            "{prompt:?}"
+        );
+        assert!(prompt.why.unwrap().contains(why), "{command:?}");
+        let (new, _) = spawned(&a.update(key('y')));
+        prompt_of(&mut a, new);
+        let effects = probe(&mut a, new, 1_000);
+        assert!(
+            matches!(&effects[..], [Effect::WritePty(pane, bytes), last]
+                if *pane == new && !bytes.ends_with(b"\r")
+                    && *last == decision(turn, 1, Decision::SentNotRun(why))),
+            "{command:?}: {effects:?}"
+        );
+    }
 }
 
 #[test]
@@ -333,12 +464,7 @@ fn no_room_for_a_new_shell_denies_the_call_and_says_so() {
 }
 
 #[test]
-fn n_opens_nothing_and_p_goes_back_to_the_panes_there_are() {
-    let (mut a, turn) = one_busy_shell(200, 40);
-    announce(&mut a, turn, 1, run("ls"));
-    a.update(key('p'));
-    assert_eq!(chat_of(&a).run_target(), Some(PaneId::FIRST));
-    assert_eq!(a.approval_prompt(id2()).unwrap().keys, RUN_KEYS);
+fn n_opens_nothing() {
     let (mut a, turn) = one_busy_shell(200, 40);
     announce(&mut a, turn, 1, run("ls"));
     let effects = a.update(key('n'));
@@ -347,6 +473,50 @@ fn n_opens_nothing_and_p_goes_back_to_the_panes_there_are() {
         vec![decision(turn, 1, Decision::Denied("the user declined"))]
     );
     assert_eq!(a.panes.len(), 2);
+}
+
+#[test]
+fn p_never_leaves_the_offer_for_a_pane_that_takes_no_command() {
+    let (mut a, turn) = one_busy_shell(200, 40);
+    announce(&mut a, turn, 1, run("ls"));
+    assert_eq!(a.approval_prompt(id2()).unwrap().keys, NEW_SHELL_ALONE_KEYS);
+    a.update(key('p'));
+    assert_eq!(chat_of(&a).run_target(), None);
+    assert!(a.notice.is_some(), "a key never does nothing in silence");
+    spawned(&a.update(key('y')));
+}
+
+#[test]
+fn p_goes_round_the_panes_that_take_the_command_and_back_to_the_offer() {
+    let (mut a, turn, second) = two_shells();
+    let effects = announce(&mut a, turn, 1, run("ls"));
+    probed(&mut a, &effects, false);
+    assert_eq!(a.approval_prompt(id2()).unwrap().keys, NEW_SHELL_KEYS);
+    // Never pane 1, which runs the full-screen app.
+    for stop in [Some(second), None, Some(second), None] {
+        NOW_MS.with(|n| n.set(n.get() + 1_000));
+        a.update(key('p'));
+        assert_eq!(chat_of(&a).run_target(), stop);
+    }
+    let prompt = a.approval_prompt(id2()).unwrap();
+    assert!(prompt.target.contains("a new shell pane"), "{prompt:?}");
+}
+
+#[test]
+fn an_ask_that_came_with_the_board_open_offers_the_shell_once_it_closes() {
+    let (mut a, turn) = one_busy_shell(200, 40);
+    a.open_board();
+    announce(&mut a, turn, 1, run("ls"));
+    assert_eq!(a.panes.len(), 2);
+    close_board(&mut a);
+    assert!(a.board().is_none());
+    let prompt = a.approval_prompt(id2()).unwrap();
+    assert!(
+        prompt.target.starts_with("run in a new shell pane ("),
+        "{prompt:?}"
+    );
+    a.set_focus(id2());
+    spawned(&a.update(key('y')));
 }
 
 #[test]

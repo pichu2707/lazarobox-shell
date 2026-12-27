@@ -657,6 +657,9 @@ impl App {
     pub(super) fn mark_dirty(&mut self, id: PaneId) {
         if let Some(pty) = self.panes.get_mut(&id).and_then(PaneState::pty_mut) {
             pty.user_dirty = true;
+            if let Some(slot) = pty.run.as_mut() {
+                slot.touched();
+            }
         }
     }
 

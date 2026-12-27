@@ -15,11 +15,12 @@
 //! the check's `canonicalize` and the shell's `chdir` is not seen (it needs a
 //! local attacker who can write a path component).
 
-use super::run_move::{NO_PROMPT, SHELL_USED, SHELL_WAIT};
+use super::run_move::{MOVED_FOLDER, NO_PROMPT, SHELL_USED, SHELL_WAIT, UNREADABLE_FOLDER};
 use super::{
     typed_run::{NOT_SENT, Typed, closed_line, interrupted_line},
     *,
 };
+use crate::core::ai::sanitize;
 use crate::core::ai::tools::settle::QUIET;
 use crate::core::ai::{
     chat::{
@@ -77,6 +78,10 @@ enum Stage {
         since: Instant,
         /// Its last output; `None` while it has said nothing.
         heard: Option<Instant>,
+        /// The user sent it something: the command will not run there.
+        used: bool,
+        /// The folder the question showed.
+        folder: Option<PathBuf>,
     },
     Running(Running),
 }
@@ -126,13 +131,19 @@ impl RunSlot {
         command: &str,
         why: Option<&str>,
         since: Instant,
+        folder: Option<PathBuf>,
     ) -> Self {
         Self {
             chat,
             turn,
             call,
             command: command.to_owned(),
-            stage: Stage::Starting { since, heard: None },
+            stage: Stage::Starting {
+                since,
+                heard: None,
+                used: false,
+                folder,
+            },
             by_user: true,
             unseen: false,
             why: why.map(str::to_owned),
@@ -157,8 +168,17 @@ impl RunSlot {
         }
     }
 
+    /// The user sent something to the pane: a command still waiting for this
+    /// new shell is not written into it any more.
+    pub(super) fn touched(&mut self) {
+        if let Stage::Starting { used, .. } = &mut self.stage {
+            *used = true;
+        }
+    }
+
     /// The user wrote to the pane: the run is no longer the only thing in it.
     pub(super) fn user_key(&mut self, key: Key) {
+        self.touched();
         if let Stage::Running(run) = &mut self.stage {
             if run.settle.rules() == Limits::Continue && key.interrupt {
                 // A Ctrl+C or Ctrl+D with the shell already in the foreground
@@ -561,8 +581,8 @@ impl App {
             self.say_card_run(chat, target, None);
             return self.on_probe(target, foreground, cwd, echo_off);
         }
-        if let Stage::Starting { since, heard } = slot.stage {
-            return self.on_starting(target, (since, heard), foreground, cwd);
+        if matches!(slot.stage, Stage::Starting { .. }) {
+            return self.on_starting(target, foreground, cwd);
         }
         let (chat, Stage::Running(run)) = (slot.chat, &mut slot.stage) else {
             return Vec::new();
@@ -593,40 +613,70 @@ impl App {
         }
     }
 
-    /// One reading of a new shell that a command waits for: the command runs
-    /// once the shell has spoken, gone quiet and holds the terminal, and the
-    /// call is denied when that takes too long.
+    /// One reading of a new shell that a command waits for. The command is
+    /// written only on evidence that the shell's line editor is reading: it
+    /// turned bracketed paste on, holds the terminal and is quiet. A shell
+    /// that only printed something may be asking a question of its own.
     fn on_starting(
         &mut self,
         target: PaneId,
-        (since, heard): (Instant, Option<Instant>),
         foreground: Option<bool>,
         cwd: Option<PathBuf>,
     ) -> Vec<Effect> {
         let now = (self.clock)();
-        let ready = foreground == Some(true)
-            && heard.is_some_and(|at| now.saturating_duration_since(at) >= QUIET);
-        if !ready && now.saturating_duration_since(since) < SHELL_WAIT {
-            return Vec::new();
-        }
         let Some(pty) = self.panes.get_mut(&target).and_then(PaneState::pty_mut) else {
             return Vec::new();
         };
+        let reading = pty.emu.modes().bracketed_paste;
         let Some(slot) = pty.run.take() else {
             return Vec::new();
         };
+        let Stage::Starting {
+            since,
+            heard,
+            used,
+            folder,
+        } = &slot.stage
+        else {
+            return Vec::new();
+        };
         let call = (slot.chat, slot.turn, slot.call);
-        if !ready {
-            return self.run_not_made(call, NO_PROMPT);
-        }
-        if pty.user_dirty || pty.line_pending.is_some() {
+        if *used {
             return self.run_not_made(call, SHELL_USED);
+        }
+        let ready = reading
+            && foreground == Some(true)
+            && heard.is_some_and(|at| now.saturating_duration_since(at) >= QUIET);
+        if !ready {
+            if now.saturating_duration_since(*since) >= SHELL_WAIT {
+                return self.run_not_made(call, NO_PROMPT);
+            }
+            pty.run = Some(slot);
+            return Vec::new();
+        }
+        // Where no folder can be read the question only offered to type.
+        if let Some(shown) = folder.as_deref().filter(|_| self.cwd_readable) {
+            let Some(found) = cwd.as_deref() else {
+                return self.run_not_made(call, UNREADABLE_FOLDER);
+            };
+            if real_path(found) != real_path(shown) {
+                let found = sanitize::clean(&self.home_label(found));
+                let line = format!("the new shell is in {found}, not in the folder shown");
+                return self.run_not_made_saying(call, MOVED_FOLDER, &line);
+            }
         }
         if cwd.is_some() {
             pty.proc_cwd = cwd;
         }
-        let key = (slot.turn, slot.call);
-        self.run_approved(slot.chat, key, target, (&slot.command, slot.why.as_deref()))
+        // The checks the question was worded with, on the shell that is there.
+        let ask = ApprovalAsk::Run {
+            command: slot.command.clone(),
+        };
+        let (key, command) = ((slot.turn, slot.call), slot.command.as_str());
+        match self.y_run_blocker(slot.chat, Some(target), &ask, command) {
+            Some(why) => self.type_run(slot.chat, Some(key), target, command, Some(why)),
+            None => self.run_approved(slot.chat, key, target, (command, slot.why.as_deref())),
+        }
     }
 
     /// The run in `target` ended: its slot is freed (the `executing` mark with
@@ -806,4 +856,9 @@ impl App {
         }
         dropped
     }
+}
+
+/// `path` with its links resolved, or as it is when that cannot be done.
+fn real_path(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }

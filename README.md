@@ -298,7 +298,7 @@ This section and the prefix table above are the **single reference** for keys; t
 | :--- | :--- |
 | `y` | Approves |
 | `n` / `Esc` | Rejects |
-| `p` | On a command, moves to the next shell pane as the target (wraps around at the last one) |
+| `p` | On a command, moves to the next shell pane that can take it (wraps around at the last one) |
 | `Ctrl+C` | Rejects and cancels the response in progress |
 
 **Reviewing a batch or a commit**
@@ -854,14 +854,14 @@ A shell block that the model prints anyway is plain text: nothing runs. When the
 | :-------- | :--------------------------------------------------------------------- |
 | `y`       | Runs a model's command in the target pane with one Enter, in every mode, unless a reason applies (see below); then it only types it and **does not press Enter**. The confirmation of a block of the response (`e`) only types. |
 | `n` / `Esc` | Declines. Nothing is written.                                        |
-| `p`       | Moves the target to the next shell pane of the tab (with wrap), or says that there is no other. |
+| `p`       | Moves the target to the next shell pane of the tab that can take the command (with wrap), or says that there is no other. |
 | `Ctrl+C`  | Cancels the answer in progress and declines.                           |
 
 Every other key is swallowed while the confirmation is open, and a held key or a paste never answers it. With `e`, or when `y` can only type, you review the typed line in your own shell and run it yourself with Enter. A multi-line command is sent as one bracketed paste, so the shell shows it as an editable buffer; if the shell did not ask for bracketed paste, a multi-line command is refused. A pane that runs a full-screen app (an editor, a pager) is refused, and the command is checked again when you press `y`: control characters and escape sequences make it be refused, never cleaned.
 
 A pane with a terminal agent is never the target of a command, neither by default nor with `p`.
 
-**A full-screen app in the pane (#1131).** When the pane a model's command is bound for runs a full-screen app (nvim, htop, a pager), lazarobox aims the confirmation at another shell pane of the same tab that is free: at its prompt (the shell has bracketed paste on, the sign that its line editor is reading; a shell without it, such as `sh` or bash before 5.1, is never picked), with no half-typed line, nothing running and no full-screen app. The confirmation names that pane and its folder, and says `pane N runs a full-screen app`. It always waits for `y`, also in `run` mode. If no shell is free, it offers `run in a new shell pane (<chat folder>)` with `y open it and run · n cancel · p next pane`: on `y` a shell opens beside the chat (below it when the chat is under 100 columns wide), in the chat's folder, the keys stay on the chat, and the command runs once that shell is at its prompt. If there is no room for the pane, or the shell does not reach a prompt within 15 s, nothing runs, the chat says `Nothing was run: <reason>` and the model is told. While the task board is open no new shell is offered.
+**A full-screen app in the pane (#1131).** When the pane a model's command is bound for runs a full-screen app (nvim, htop, a pager), lazarobox aims the confirmation at another shell pane of the same tab that is free: at its prompt (the shell has bracketed paste on, the sign that its line editor is reading; a shell without it, such as `sh` or bash before 5.1, is never picked), with no half-typed line, nothing running and no full-screen app. The confirmation names that pane and its folder, and says `pane N runs a full-screen app`. It always waits for `y`, also in `run` mode. If no shell is free, it offers `run in a new shell pane (<chat folder>)` with `y open it and run · n cancel · p next pane`: on `y` a shell opens beside the chat (below it when the chat is under 100 columns wide), in the chat's folder, and the keys stay on the chat. The command is written only once that shell shows that its line editor is reading (it turned bracketed paste on, has the terminal and is quiet), so it never answers a question of an rc file. Where `y` could only type it (a multi-line command, a locale that is not UTF-8), the offer says `type in a new shell pane` and it is typed with no Enter. Nothing is written, the chat says `Nothing was run: <reason>` and the model is told when: there is no room for the pane; no ready prompt shows within 15 s (the pane stays open for you, also with a shell that has no bracketed paste, such as `sh`); you press a key, paste or use the wheel in that pane first; or the shell starts in another folder than the one shown, for example after a `cd` in its rc file. `p` moves between the offer and the panes that can take the command. While the task board is open no shell is opened; the offer waits until you close it.
 
 There is no "always allow". To turn the feature off, set `enabled = false` in `[ai.tools]` of `config.toml`, or flip the **Tools** row of the AI menu (on by default); the hint and the binding then disappear. The menu writes only `ai.tools.enabled` and `ai.tools.approval`; it never touches `[ai.mcp.*]`.
 

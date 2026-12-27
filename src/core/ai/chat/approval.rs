@@ -1283,6 +1283,9 @@ pub const HELD_ALONE_KEYS: &str = "n cancel";
 pub const NEW_SHELL_KEYS: &str = "y open it and run · n cancel · p next pane";
 /// The same when the command can only be typed there.
 pub const NEW_SHELL_TYPE_KEYS: &str = "y open it and type (no Enter) · n cancel · p next pane";
+/// Both with no pane that could take the command.
+pub const NEW_SHELL_ALONE_KEYS: &str = "y open it and run · n cancel";
+pub const NEW_SHELL_TYPE_ALONE_KEYS: &str = "y open it and type (no Enter) · n cancel";
 /// The keys of a read prompt.
 pub const READ_KEYS: &str = "y read it · n deny";
 /// The keys of the prompt that sends what the panes run.

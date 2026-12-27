@@ -14,8 +14,9 @@ use crate::core::ai::{
     chat::{
         Phase,
         approval::{
-            Approval, ApprovalAsk, ApprovalPrompt, HELD_ALONE_KEYS, NEW_SHELL_KEYS,
-            NEW_SHELL_TYPE_KEYS, Reply, may_run_on_y,
+            Approval, ApprovalAsk, ApprovalPrompt, HELD_ALONE_KEYS, HELD_KEYS,
+            NEW_SHELL_ALONE_KEYS, NEW_SHELL_KEYS, NEW_SHELL_TYPE_ALONE_KEYS, NEW_SHELL_TYPE_KEYS,
+            Reply,
         },
         engine::CallId,
     },
@@ -28,8 +29,12 @@ use crate::core::ai::{
 pub(in crate::app) const SHELL_MIN_COLS: u16 = 100;
 /// How long a new shell has to reach its prompt.
 pub(super) const SHELL_WAIT: Duration = Duration::from_secs(15);
-/// Why a call ends when the new shell never does.
-pub(super) const NO_PROMPT: &str = "the new shell did not reach a prompt";
+/// Why a call ends when the new shell never shows one. The pane stays.
+pub(super) const NO_PROMPT: &str =
+    "the new shell showed no ready prompt; its pane stays open for you";
+/// Why a call ends when the new shell is not where the question said.
+pub(super) const MOVED_FOLDER: &str = "the new shell is in another folder than the one shown";
+pub(super) const UNREADABLE_FOLDER: &str = "the folder of the new shell cannot be read";
 /// Why a call ends when the user wrote in the new shell first.
 pub(super) const SHELL_USED: &str = "the new shell was used before the command could run";
 const NO_ROOM: &str = "there is no room for a new shell pane";
@@ -147,10 +152,10 @@ impl App {
     }
 
     /// Opens the question of a moved command: aimed at `pane`, or, with none
-    /// free, offering a new shell. With the board open no shell is opened
-    /// behind it, and the question stays on the pane it was bound for.
+    /// free, offering a new shell. With the board open the offer waits: no
+    /// shell is opened behind it.
     fn ask_moved(&mut self, search: ShellSearch, pane: Option<PaneId>) -> Vec<Effect> {
-        let offer = pane.is_none() && self.tasks.is_none();
+        let offer = pane.is_none();
         let taken = self.pane_number(search.taken);
         let mut why = format!("pane {taken} runs a full-screen app");
         if offer {
@@ -159,12 +164,11 @@ impl App {
         if !search.restored.is_empty() {
             why = format!("{why}; {RESTORED_LINE}: {}", search.restored.join(", "));
         }
-        let target = pane.or((!offer).then_some(search.taken));
         let ask = ApprovalAsk::Run {
             command: search.command,
         };
         let key = (search.turn, search.call);
-        let effects = self.open_prompt(search.chat, key, target, ask, Some(why));
+        let effects = self.open_prompt(search.chat, key, pane, ask, Some(why));
         let chat = self
             .panes
             .get_mut(&search.chat)
@@ -182,7 +186,7 @@ impl App {
     pub(super) fn offers_shell(&self, id: PaneId) -> bool {
         (self.panes.get(&id).and_then(PaneState::chat_state)).is_some_and(|chat| {
             let pending = chat.approvals().pending().map(Approval::id);
-            pending.is_some() && chat.run_offer() == pending
+            pending.is_some() && chat.run_offer() == pending && chat.run_target().is_none()
         })
     }
 
@@ -197,17 +201,21 @@ impl App {
         let chat = self.panes.get(&id)?.chat_state()?;
         let approval = chat.approvals().pending()?;
         // What would make `y` type it in the new shell instead of running it.
-        let blocker = may_run_on_y(approval.ask(), chat.block_why(), self.run_policy).err();
+        let blocker = self.y_run_blocker(id, None, approval.ask(), command);
         let why = match (why, blocker) {
             (Some(why), Some(blocker)) if !why.contains(blocker) => {
                 Some(format!("{blocker}; {why}"))
             }
             (why, _) => why,
         };
+        let others = !self.takers(id, command).is_empty();
         let (verb, keys) = match (self.tasks.is_some(), blocker) {
+            (true, _) if others => ("cannot run", HELD_KEYS),
             (true, _) => ("cannot run", HELD_ALONE_KEYS),
-            (false, None) => ("run", NEW_SHELL_KEYS),
-            (false, Some(_)) => ("type", NEW_SHELL_TYPE_KEYS),
+            (false, None) if others => ("run", NEW_SHELL_KEYS),
+            (false, None) => ("run", NEW_SHELL_ALONE_KEYS),
+            (false, Some(_)) if others => ("type", NEW_SHELL_TYPE_KEYS),
+            (false, Some(_)) => ("type", NEW_SHELL_TYPE_ALONE_KEYS),
         };
         let folder = chat.origin_cwd().map_or_else(String::new, |cwd| {
             format!(" ({})", sanitize::clean(&self.home_label(cwd)))
@@ -242,12 +250,14 @@ impl App {
             .map(Path::to_path_buf);
         let wide = self.panes.get(&id).map_or(0, |s| s.size.cols) >= SHELL_MIN_COLS;
         let axis = if wide { Axis::X } else { Axis::Y };
+        let shown = cwd.clone();
         let (shell, mut effects) = self.shell_beside(axis, cwd);
         let Some(shell) = shell else {
             effects.extend(self.run_not_made((id, turn, call), NO_ROOM));
             return effects;
         };
-        let slot = RunSlot::starting((id, turn, call), command, approval.why(), (self.clock)());
+        let (since, why) = ((self.clock)(), approval.why());
+        let slot = RunSlot::starting((id, turn, call), command, why, since, shown);
         if let Some(pty) = self.panes.get_mut(&shell).and_then(PaneState::pty_mut) {
             pty.run = Some(slot);
         }
@@ -273,10 +283,21 @@ impl App {
     /// model are told why.
     pub(super) fn run_not_made(
         &mut self,
-        (chat, turn, call): (PaneId, u64, CallId),
+        call: (PaneId, u64, CallId),
         reason: &'static str,
     ) -> Vec<Effect> {
-        let line = format!("Nothing was run: {reason}");
+        self.run_not_made_saying(call, reason, reason)
+    }
+
+    /// [`run_not_made`](Self::run_not_made) where the user is told `said`,
+    /// which names more than the model's `reason`.
+    pub(super) fn run_not_made_saying(
+        &mut self,
+        (chat, turn, call): (PaneId, u64, CallId),
+        reason: &'static str,
+        said: &str,
+    ) -> Vec<Effect> {
+        let line = format!("Nothing was run: {said}");
         self.say_in_chat(chat, line.clone());
         self.notice = Some(line);
         self.dirty = true;
