@@ -220,7 +220,9 @@ impl App {
         let waiting = (self.panes.values().filter_map(PaneState::pty))
             .any(|pty| pty.run.as_ref().is_some_and(|s| s.resume && s.chat == chat))
             || (self.held_resumes.iter()).any(|(c, _, text, _)| *c == chat && text.is_none());
-        if waiting {
+        // The output is kept while the resume confirm waits: a turn under it
+        // would let its `y` lift the block in the middle.
+        if waiting || self.hold_for_confirm(chat) {
             return Vec::new();
         }
         let ready = (self.panes.get(&chat).and_then(PaneState::chat_state))
@@ -269,15 +271,14 @@ impl App {
     /// followed on after the cut-off: its streaming ended, its composer was
     /// emptied or its engine was detected.
     pub(super) fn release_held(&mut self) -> Vec<Effect> {
+        let mut effects = self.release_confirm_holds();
         let mut chats: Vec<PaneId> = (self.held_resumes.iter())
             .filter(|h| h.3)
             .map(|h| h.0)
             .collect();
         chats.dedup();
-        chats
-            .into_iter()
-            .flat_map(|chat| self.flush_resumes(chat))
-            .collect()
+        effects.extend(chats.into_iter().flat_map(|chat| self.flush_resumes(chat)));
+        effects
     }
 
     /// Chat `chat` sent a message or was cancelled: the command it waits for
