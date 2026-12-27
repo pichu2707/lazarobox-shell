@@ -596,6 +596,9 @@ impl App {
         // So does one with rows of a role this build does not know: a newer
         // build may have written tool-derived text there.
         // The marker's line wins: that one is known to be true.
+        if skipped > 0 {
+            chat.note_unknown_rows();
+        }
         if github_read {
             chat.adopt_github_read(BlockWhy::Marker);
         } else if skipped > 0 {

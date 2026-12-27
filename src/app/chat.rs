@@ -829,6 +829,11 @@ impl App {
         }
         match chat.send_at(text, availability, &system, now) {
             SendOutcome::Sent { turn, mut request } => {
+                // Whatever started this turn, no `y` lifts the block in it.
+                self.withdraw_resume_confirm(id);
+                let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
+                    return Vec::new();
+                };
                 if attach.is_none() {
                     chat.composer_mut().clear();
                 }
@@ -890,6 +895,7 @@ impl App {
             .filter(|(id, _)| self.panes.contains_key(id))
             .partition(|(id, _)| {
                 self.turn_availability(*id) != Availability::Checking
+                    && !self.resume_confirm_pending(*id)
                     // A note editor or summary draft owns the conversation
                     // until it closes: the send goes then.
                     && !self.memory_view_open(*id)
@@ -899,6 +905,9 @@ impl App {
                         .and_then(PaneState::chat_state)
                         .is_some_and(|chat| chat.prompt().is_some() && !chat.repo_gate())
             });
+        for (id, _) in &waiting {
+            self.hold_for_confirm(*id);
+        }
         self.waiting_sends = waiting;
         ready
             .into_iter()

@@ -407,3 +407,23 @@ fn a_blocked_chat_holding_the_grant_shows_run_off_and_tools_off_nothing() {
     let buf = draw(&off, 30, 6);
     assert!(!row(&buf, 0).contains("RUN"), "{:?}", row(&buf, 0));
 }
+
+// Spec (chat-pane, A lifted block stays visible).
+#[test]
+fn a_lifted_block_wears_its_own_marker() {
+    let mut chat = chat_in(ApprovalMode::Run);
+    chat.note_github_read();
+    chat.lift_block();
+    assert_badge_of(&draw(&chat, 30, 6), " RUN+GH ", theme().error_red);
+    let mut chat = auto_applying();
+    chat.note_github_read();
+    chat.lift_block();
+    chat.give_auto_apply(1, crate::core::ai::chat::engine::CallId(1));
+    chat.auto_apply_over(
+        1,
+        crate::core::ai::chat::engine::CallId(1),
+        crate::core::ai::chat::engine::ToolStatus::Ok,
+        "applied",
+    );
+    assert_badge_of(&draw(&chat, 30, 6), " RUN+A+GH ", theme().error_red);
+}

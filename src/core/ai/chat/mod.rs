@@ -603,6 +603,12 @@ pub struct ChatState {
     github_read: bool,
     /// Why the conversation is blocked, while `github_read` holds.
     block_why: BlockWhy,
+    /// The user lifted the block of this conversation (`lift_block`). Memory
+    /// only: never stored, never sent to an engine.
+    block_lifted: bool,
+    /// The conversation holds rows of a newer version, so its block can never
+    /// be lifted, whatever it reads later.
+    unknown_rows: bool,
     /// The flag is up and its marker row was not asked of the store yet.
     github_unmarked: bool,
     /// The user granted the GitHub tools to this chat with `/github`. Never
@@ -791,6 +797,8 @@ impl ChatState {
             run_fallbacks: 0,
             github_read: false,
             block_why: BlockWhy::Marker,
+            block_lifted: false,
+            unknown_rows: false,
             github_unmarked: false,
             github_granted: false,
             loadout: None,
@@ -1423,6 +1431,10 @@ impl ChatState {
 
     pub fn set_approval_mode(&mut self, mode: ApprovalMode) {
         self.end_auto_apply("the approval mode changed");
+        // A lift lasts while the chat stays in `run`.
+        if mode != ApprovalMode::Run {
+            self.block_lifted = false;
+        }
         self.approval_mode = mode;
     }
 
@@ -1465,7 +1477,8 @@ impl ChatState {
         self.auto_typed = self.auto_typed.saturating_add(1);
     }
 
-    /// Whether the conversation read GitHub text. Nothing lifts it.
+    /// Whether the conversation read GitHub text. Only the user can lift what
+    /// follows from it (see [`lift_block`](Self::lift_block)).
     pub fn github_read(&self) -> bool {
         self.github_read
     }
@@ -1541,6 +1554,48 @@ impl ChatState {
         self.github_read.then_some(self.block_why)
     }
 
+    /// The block that still holds commands, reads of the chat's folder and
+    /// auto-apply: [`block_why`](Self::block_why) until the user lifts it.
+    /// Calls to the user's servers and the asks of workers follow `block_why`.
+    pub fn run_block(&self) -> Option<BlockWhy> {
+        self.block_why().filter(|_| !self.block_lifted)
+    }
+
+    /// Whether the user lifted the block of this conversation.
+    pub fn block_lifted(&self) -> bool {
+        self.block_lifted
+    }
+
+    /// Whether the user may be asked to lift the block now: a `run` chat that
+    /// GitHub text blocked, with no rows that nobody can read.
+    pub fn can_lift(&self) -> bool {
+        self.approval_mode == ApprovalMode::Run
+            && !self.unknown_rows
+            && self.run_block() == Some(BlockWhy::Marker)
+    }
+
+    /// Only the user's `y` in the resume confirm calls this. Auto-apply given
+    /// before the block ends here: it is given again in a review.
+    pub fn lift_block(&mut self) {
+        if self.can_lift() {
+            self.end_auto_apply("auto-run was resumed; give it again in a review");
+            self.block_lifted = true;
+            self.push_system_line(approval::RESUMED_LINE.to_owned());
+        }
+    }
+
+    /// Rows of a role this build does not know came with the conversation.
+    pub fn note_unknown_rows(&mut self) {
+        self.unknown_rows = true;
+    }
+
+    /// Names the key that lifts the block, when it can be lifted.
+    fn push_resume_hint(&mut self) {
+        if !self.unknown_rows {
+            self.push_system_line(approval::RESUME_HINT_LINE.to_owned());
+        }
+    }
+
     /// `gh` was started for this conversation: it is blocked from now on and
     /// says so. `true` when this call told the user something new: the start
     /// of the block, or GitHub text read in a conversation that was blocked
@@ -1553,6 +1608,7 @@ impl ChatState {
         self.block_why = BlockWhy::Marker;
         self.github_unmarked = true;
         self.push_system_line(approval::GITHUB_BLOCK_LINE.to_owned());
+        self.push_resume_hint();
         true
     }
 
@@ -1569,6 +1625,10 @@ impl ChatState {
                 }
                 .to_owned(),
             );
+            match why {
+                BlockWhy::Marker => self.push_resume_hint(),
+                BlockWhy::NewerRows => self.note_unknown_rows(),
+            }
         }
     }
 

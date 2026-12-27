@@ -318,6 +318,10 @@ pub enum ApprovalAsk {
         /// The staged files the brief does not list, one clean line each.
         outside: Vec<String>,
     },
+    /// Lift the run block of this conversation, which read GitHub text: opened
+    /// by the user's switch to `run`, never by a tool call. Only the user's
+    /// unmodified `y` answers it; no mode, timer or model output does.
+    ResumeRun,
     /// Change the chat folder (the user's `/cd`, never a tool call). `from`
     /// is the current folder as one sanitized line, `to` the resolved folder
     /// that becomes the chat's on `y`, and `note` a fact the user must see
@@ -418,6 +422,7 @@ impl ApprovalAsk {
                 | Self::Screen { .. }
                 | Self::Folder { .. }
                 | Self::GithubGrant { .. }
+                | Self::ResumeRun
                 | Self::ToolGrant { .. }
                 | Self::DriveGrant { .. }
                 | Self::Panes { .. }
@@ -818,6 +823,23 @@ pub const GITHUB_BLOCK_LINE: &str =
 /// is blocked, but nothing says GitHub was read. ASCII.
 pub const NEWER_BLOCK_LINE: &str =
     "auto-run is off here: messages from a newer version; commands are only typed";
+/// The line under the block notice that names the key.
+pub const RESUME_HINT_LINE: &str =
+    "to resume auto-run: Ctrl+Space a; again while it asks goes to ask mode";
+/// The system line of a lifted block. ASCII, 80 columns.
+pub const RESUMED_LINE: &str =
+    "auto-run resumed after a GitHub read; calls to your MCP servers still ask";
+/// The system line of a declined resume confirm.
+pub const RESUME_DECLINED_LINE: &str = "auto-run stays off here";
+/// Why the switch to `run` opened no confirm: something else is going on.
+pub const RESUME_LATER: &str =
+    "To resume auto-run: press Ctrl+Space a once no reply, prompt or view is open";
+/// Why a model's call cannot open the resume confirm.
+pub const RESUME_DENIED: &str = "only the user can resume auto-run";
+/// The keys of the resume confirm. ASCII: it must read on a Linux console.
+pub const RESUME_KEYS: &str = "y resume | n or Esc keep blocked";
+/// What the resume confirm warns of. ASCII.
+pub const RESUME_NOTE: &str = "it may hold instructions written by others\nif you resume: read-only commands run alone, reads in the\nchat folder do not ask, y runs other commands, and\nauto-apply (edits applied without review) can be turned on\nagain; your MCP servers still ask; it lasts for this\nconversation while the chat stays in run mode";
 /// The line of the approval toggle to `run` in a blocked conversation.
 pub const RUN_BLOCKED_LINE: &str =
     "approval: run (blocked: GitHub text was read; commands are only typed)";
@@ -1303,7 +1325,7 @@ pub const OUTSIDE_KEYS: &str = "y keep · n or Esc decline";
 /// The keys of the `/github` dialog. ASCII: it must read on a Linux console.
 pub const GITHUB_GRANT_KEYS: &str = "y allow | n or Esc decline";
 /// What the `/github` dialog adds under the repository. ASCII.
-pub const GITHUB_GRANT_NOTE: &str = "the model may read this repo's issues and PRs, for this chat only\na cloud engine still asks before each turn's first read\nafter the first read, commands are typed, never run";
+pub const GITHUB_GRANT_NOTE: &str = "the model may read this repo's issues and PRs, for this chat only\na cloud engine still asks before each turn's first read\nafter the first read, commands are typed until you resume auto-run";
 /// The system line of a grant: tools on from the next message, a cloud engine
 /// still asks, commands are typed after the first read. ASCII, 80 columns.
 pub const GITHUB_GRANTED_LINE: &str =
@@ -1400,6 +1422,18 @@ pub fn grant_prompt(repo: &str, armed: bool) -> ApprovalPrompt {
     }
 }
 
+/// What the resume confirm shows.
+pub fn resume_prompt(armed: bool) -> ApprovalPrompt {
+    ApprovalPrompt {
+        target: "Resume auto-run in this conversation?".to_owned(),
+        command: "GitHub text was read here".to_owned(),
+        keys: RESUME_KEYS,
+        armed,
+        why: None,
+        notice: Some(RESUME_NOTE.to_owned()),
+    }
+}
+
 /// The keys of a user tool prompt: no `p`, it has no target pane.
 pub const EXTERNAL_KEYS: &str = "y call it · n deny";
 
@@ -1475,7 +1509,11 @@ impl Approvals {
             if !worker {
                 return Err(Refusal::new(ANOTHER_PENDING));
             }
-            if self.queue.len() >= MAX_QUEUED {
+            // The resume confirm takes the shown slot, which would have
+            // been the first of these asks.
+            let confirm = (self.pending.as_ref())
+                .is_some_and(|shown| matches!(shown.ask, ApprovalAsk::ResumeRun));
+            if self.queue.len() >= MAX_QUEUED + usize::from(confirm) {
                 return Err(Refusal::new(QUEUE_FULL));
             }
         }
@@ -3657,5 +3695,25 @@ mod tests {
                 .chars()
                 .any(|c| c.is_control() || c == '\u{202e}')
         );
+    }
+
+    // The confirm takes the shown slot, not one of the workers'.
+    #[test]
+    fn the_resume_confirm_costs_no_worker_ask() {
+        let mut approvals = Approvals::default();
+        approvals
+            .request(ApprovalAsk::ResumeRun, Origin::Block)
+            .unwrap();
+        let ask = ApprovalAsk::WorkerRead {
+            path: "~/a.rs".into(),
+            label: "worker 1".into(),
+            worker: crate::core::ai::orchestra::WorkerKey::for_test(1, 1),
+            reach: Reach::Root,
+            cloud: true,
+        };
+        for call in 0..=MAX_QUEUED {
+            let asked = approvals.request_call(ask.clone(), 1, CallId(call as u64), None);
+            assert!(asked.is_ok(), "{call}");
+        }
     }
 }

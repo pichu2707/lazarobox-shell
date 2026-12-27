@@ -123,7 +123,10 @@ fn the_github_dialog_names_the_repository_whole_in_ascii() {
             _ => None,
         });
         assert!(notice.contains("cloud engine still asks"), "{notice}");
-        assert!(notice.contains("commands are typed, never run"), "{notice}");
+        assert!(
+            notice.contains("commands are typed until you resume"),
+            "{notice}"
+        );
         assert_eq!(rows.last(), Some(&Part::Keys(GITHUB_GRANT_KEYS.to_owned())));
         for part in &rows {
             let (Part::Head(t)

@@ -60,7 +60,7 @@ fn recovered(a: &mut App, runs: Vec<RunRecord>) {
     }));
 }
 
-fn keys(a: &mut App, keys: &str) -> Vec<Effect> {
+pub(super) fn keys(a: &mut App, keys: &str) -> Vec<Effect> {
     NOW_MS.with(|n| n.set(n.get() + 1_000));
     press(a, keys)
 }
@@ -91,7 +91,7 @@ fn turn_of(effects: &[Effect]) -> Option<(&ChatRequest, &OrchSend)> {
 }
 
 /// A ready pane in ORCH with run 9 found interrupted.
-fn interrupted_app() -> App {
+pub(super) fn interrupted_app() -> App {
     let mut ai = orch_ai();
     ai.orchestrator.acknowledged = true;
     let mut a = orch_app_with(ai);
