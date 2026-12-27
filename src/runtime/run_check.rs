@@ -1980,6 +1980,20 @@ mod tests {
 
     // `.git/FETCH_HEAD` can hold the URL of a remote with a token, like
     // `.git/config`.
+    // A partial clone fetches missing objects while `git log --stat` or
+    // `git diff --stat` runs: such a config is never inert, so those commands
+    // ask, also in a conversation whose run block the user lifted.
+    #[test]
+    fn a_partial_clone_config_is_never_inert() {
+        for key in [
+            "remote.origin.promisor",
+            "remote.origin.partialclonefilter",
+            "extensions.partialclone",
+        ] {
+            assert!(!inert_key(key), "{key}");
+        }
+    }
+
     #[test]
     fn fetch_head_is_refused_like_the_git_config() {
         let f = fixture();

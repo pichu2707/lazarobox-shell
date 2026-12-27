@@ -117,7 +117,7 @@ impl ChatState {
             && self.approval_mode == ApprovalMode::Run
             && self.run_hint
             && self.drive_grant().is_none()
-            && self.block_why().is_none()
+            && self.run_block().is_none()
             && self.orch_run().is_none()
             && !self.orch_turn_in_flight()
     }
@@ -171,7 +171,7 @@ impl ChatState {
             && self.inflight.as_ref().is_none_or(|sent| sent.earlier)
             && self.approvals().pending().is_none()
             && self.drive_grant().is_none()
-            && self.block_why().is_none()
+            && self.run_block().is_none()
             && self.orch_run().is_none()
             && !self.orch_turn_in_flight()
             && review.worker().is_none()
