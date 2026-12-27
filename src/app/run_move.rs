@@ -281,6 +281,7 @@ impl App {
             format!(" ({})", sanitize::visible(&self.home_label(cwd)))
         });
         Some(ApprovalPrompt {
+            whole_command: false,
             target: format!("{verb} in a new shell pane{folder}"),
             command: command.to_owned(),
             keys,

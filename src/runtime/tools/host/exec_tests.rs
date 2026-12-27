@@ -2870,7 +2870,7 @@ async fn a_refused_flag_is_named() {
 // Scripts are shown whole or the run is refused: no `y` on a cut one.
 #[tokio::test]
 async fn scripts_too_long_to_show_are_refused() {
-    const TOO_LONG: &str = "the scripts this would run are too long to show whole (over 2000 characters), so they cannot be approved: move the commands into a file the script calls, or ask the user to run it in a terminal";
+    const TOO_LONG: &str = "the scripts this would run are too long to show whole (over 2000 characters), so they cannot be approved: ask the user to run it in a terminal";
     let w = world();
     for program in ["npm", "pnpm", "yarn", "bun"] {
         let body = "x".repeat(2100);
@@ -2900,6 +2900,35 @@ async fn scripts_too_long_to_show_are_refused() {
         script_of(&w, "npm", &["run", "build"]).await,
         Some(format!("build: {body}"))
     );
+}
+
+// An emoji keeps its marks; the same marks anywhere else hide in the argument.
+#[tokio::test]
+async fn an_emoji_argument_is_asked_and_its_marks_alone_are_not() {
+    let w = world();
+    package(&w, r#"{"test": "a"}"#);
+    let marks = [
+        "a\u{fe0f}",
+        "\u{fe0f}",
+        "a\u{200d}b",
+        "\u{1f468}\u{200d}",
+        "\u{200d}\u{1f468}",
+        "\u{2764}\u{fe0f}\u{fe0f}",
+        "\u{1f468}\u{200d}\u{200d}\u{1f469}",
+    ];
+    for arg in marks {
+        let call = command("npm", &["test", "--", arg], None);
+        assert_eq!(
+            refused(&w, call).await,
+            ("command cannot be shown safely".into(), false),
+            "{arg:?}"
+        );
+    }
+    let asks = Asks::new(Decision::Denied("the user declined"));
+    let (d, _rx) = w.turn(&w.proj, asks.clone(), exec_set());
+    let emoji = "\u{2764}\u{fe0f} \u{1f3f3}\u{fe0f}\u{200d}\u{1f308} \u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+    d.call(command("npm", &["test", "--", emoji], None)).await;
+    assert_eq!(asks.asked().len(), 1);
 }
 
 // An argument that looks blank cannot be told from a space or nothing.
