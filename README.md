@@ -127,7 +127,7 @@ Platform and terminal support. A terminal counts as supported only when it has a
 | Windows Terminal + WSL | Recorded, with caveats | `Alt+Enter` is full screen and does not reach lazarobox: use `Ctrl+J`. |
 | WezTerm (Windows build, WSL domain) | Recorded, with caveats | Same `Alt+Enter` caveat. The Linux build is untested. |
 | tmux | Recorded, with caveats | `Ctrl+B` is tmux's prefix and never reaches lazarobox: press it twice or move tmux's prefix. Copy needs `set -g set-clipboard on`. |
-| macOS | Builds and passes CI, untested by hand | CI builds lazarobox and passes all its tests on macOS (arm64 and Intel), and tests the real codex inside the Seatbelt jail, but nobody has used the interface by hand on a Mac. |
+| macOS | Builds and passes CI, untested by hand | A daily CI run builds lazarobox and passes all its tests on macOS (arm64 and Intel), and tests the real codex inside the Seatbelt jail, but nobody has used the interface by hand on a Mac. |
 | Native Windows (cmd, PowerShell, without WSL) | Not supported yet | It does not build; the goal is tracked in #781. Use WSL. |
 | Other terminals, Linux console, GNU screen | Untested | No record: it may work, and nothing promises it. |
 
@@ -1893,9 +1893,9 @@ Exceeding `max_workers` rejects the next worker naming the limit (the internal r
 
 ### Publishing a release (maintainers)
 
-The main route is one click: **Actions → Release → Run workflow** on `main` (or `gh workflow run release.yml -f bump=auto`; add `-f dry_run=true` to rehearse without changing anything). The workflow chooses the version (`auto`: minor if `[Unreleased]` has an `### Added` section, otherwise patch), moves the `[Unreleased]` entries to the new version, updates `Cargo.toml` and `Cargo.lock`, makes the `chore(release): vX.Y.Z` commit on `main`, creates the tag and publishes. It only starts if `ci.yml` passed on `main`'s current commit. The details are in [RELEASING.md](RELEASING.md).
+The main route is one click: **Actions → Release → Run workflow** on `main` (or `gh workflow run release.yml -f bump=auto`; add `-f dry_run=true` to rehearse without changing anything). The workflow chooses the version (`auto`: minor if `[Unreleased]` has an `### Added` section, otherwise patch), moves the `[Unreleased]` entries to the new version, updates `Cargo.toml` and `Cargo.lock`, makes the `chore(release): vX.Y.Z` commit on `main`, creates the tag and publishes. It only starts if `main`'s current commit has a green `ci.yml` run (Linux) and a green `macos.yml` run (nightly, or `gh workflow run macos.yml --ref main`). The details are in [RELEASING.md](RELEASING.md).
 
-You can also publish by hand by pushing the `vX.Y.Z` tag, once `version` in `Cargo.toml` and the corresponding section of `CHANGELOG.md` have been updated. The tag must point to a commit that is already on `main`; otherwise the workflow fails:
+You can also publish by hand by pushing the `vX.Y.Z` tag, once `version` in `Cargo.toml` and the corresponding section of `CHANGELOG.md` have been updated. The tag must point to a commit that is already on `main` and has both green runs; otherwise the workflow fails:
 
 ```bash
 git tag vX.Y.Z && git push origin vX.Y.Z

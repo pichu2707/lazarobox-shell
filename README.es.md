@@ -127,7 +127,7 @@ Plataformas y terminales. Una terminal solo se considera soportada cuando tiene 
 | Windows Terminal + WSL | Registrada, con salvedades | `Alt+Enter` es pantalla completa y no llega a lazarobox: usa `Ctrl+J`. |
 | WezTerm (build de Windows, dominio WSL) | Registrada, con salvedades | La misma salvedad de `Alt+Enter`. La build de Linux no está probada. |
 | tmux | Registrada, con salvedades | `Ctrl+B` es el prefijo de tmux y nunca llega a lazarobox: púlsalo dos veces o cambia el prefijo de tmux. Copiar necesita `set -g set-clipboard on`. |
-| macOS | Compila y pasa el CI, sin probar a mano | El CI compila lazarobox y pasa todos sus tests en macOS (arm64 e Intel), y prueba el codex real dentro de la jaula Seatbelt, pero nadie ha usado la interfaz a mano en un Mac. |
+| macOS | Compila y pasa el CI, sin probar a mano | Una ejecución diaria del CI compila lazarobox y pasa todos sus tests en macOS (arm64 e Intel), y prueba el codex real dentro de la jaula Seatbelt, pero nadie ha usado la interfaz a mano en un Mac. |
 | Windows nativo (cmd, PowerShell, sin WSL) | Aún no soportado | No compila; el objetivo está en el seguimiento #781. Usa WSL. |
 | Otras terminales, consola de Linux, GNU screen | Sin probar | Sin registro: puede funcionar, y nada lo promete. |
 
@@ -1893,9 +1893,9 @@ Superar `max_workers` rechaza el siguiente worker nombrando el límite (los work
 
 ### Publicar una versión (mantenedores)
 
-La vía principal es un clic: **Actions → Release → Run workflow** sobre `main` (o `gh workflow run release.yml -f bump=auto`; añade `-f dry_run=true` para ensayar sin cambiar nada). El workflow elige la versión (`auto`: minor si `[Unreleased]` tiene una sección `### Added`, si no patch), mueve las entradas de `[Unreleased]` a la nueva versión, actualiza `Cargo.toml` y `Cargo.lock`, hace el commit `chore(release): vX.Y.Z` en `main`, crea la etiqueta y publica. Solo arranca si `ci.yml` pasó en el commit actual de `main`. Los detalles están en [RELEASING.md](RELEASING.md).
+La vía principal es un clic: **Actions → Release → Run workflow** sobre `main` (o `gh workflow run release.yml -f bump=auto`; añade `-f dry_run=true` para ensayar sin cambiar nada). El workflow elige la versión (`auto`: minor si `[Unreleased]` tiene una sección `### Added`, si no patch), mueve las entradas de `[Unreleased]` a la nueva versión, actualiza `Cargo.toml` y `Cargo.lock`, hace el commit `chore(release): vX.Y.Z` en `main`, crea la etiqueta y publica. Solo arranca si el commit actual de `main` tiene en verde una ejecución de `ci.yml` (Linux) y otra de `macos.yml` (la nocturna, o `gh workflow run macos.yml --ref main`). Los detalles están en [RELEASING.md](RELEASING.md).
 
-También se puede publicar a mano subiendo la etiqueta `vX.Y.Z`, una vez actualizados `version` en `Cargo.toml` y la sección correspondiente de `CHANGELOG.md`. La etiqueta debe apuntar a un commit que ya esté en `main`; si no, el workflow falla:
+También se puede publicar a mano subiendo la etiqueta `vX.Y.Z`, una vez actualizados `version` en `Cargo.toml` y la sección correspondiente de `CHANGELOG.md`. La etiqueta debe apuntar a un commit que ya esté en `main` y tenga las dos ejecuciones en verde; si no, el workflow falla:
 
 ```bash
 git tag vX.Y.Z && git push origin vX.Y.Z
