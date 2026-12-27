@@ -1235,6 +1235,8 @@ pub struct App {
     ended_runs: HashSet<RunId>,
     /// The runs saved to the local store, and what is said about it (S9).
     run_keep: run_store::RunKeep,
+    /// Chats whose turns wait for the resume confirm to be answered.
+    held_for_confirm: Vec<PaneId>,
     /// Commands the user ran that wait for the others of their chat (#819):
     /// chat, pane number, the worded report (`None` until the runtime sends
     /// it) and whether the command was cut at the cut-off and followed on: such
@@ -1520,6 +1522,7 @@ impl App {
             ended_runs: HashSet::new(),
             run_keep: run_store::RunKeep::default(),
             held_resumes: Vec::new(),
+            held_for_confirm: Vec::new(),
             resume_sending: false,
             lost_saves: HashSet::new(),
             still_running: Vec::new(),

@@ -1509,7 +1509,11 @@ impl Approvals {
             if !worker {
                 return Err(Refusal::new(ANOTHER_PENDING));
             }
-            if self.queue.len() >= MAX_QUEUED {
+            // The resume confirm takes the shown slot, which would have
+            // been the first of these asks.
+            let confirm = (self.pending.as_ref())
+                .is_some_and(|shown| matches!(shown.ask, ApprovalAsk::ResumeRun));
+            if self.queue.len() >= MAX_QUEUED + usize::from(confirm) {
                 return Err(Refusal::new(QUEUE_FULL));
             }
         }
@@ -3674,5 +3678,25 @@ mod tests {
                 .chars()
                 .any(|c| c.is_control() || c == '\u{202e}')
         );
+    }
+
+    // The confirm takes the shown slot, not one of the workers'.
+    #[test]
+    fn the_resume_confirm_costs_no_worker_ask() {
+        let mut approvals = Approvals::default();
+        approvals
+            .request(ApprovalAsk::ResumeRun, Origin::Block)
+            .unwrap();
+        let ask = ApprovalAsk::WorkerRead {
+            path: "~/a.rs".into(),
+            label: "worker 1".into(),
+            worker: crate::core::ai::orchestra::WorkerKey::for_test(1, 1),
+            reach: Reach::Root,
+            cloud: true,
+        };
+        for call in 0..=MAX_QUEUED {
+            let asked = approvals.request_call(ask.clone(), 1, CallId(call as u64), None);
+            assert!(asked.is_ok(), "{call}");
+        }
     }
 }

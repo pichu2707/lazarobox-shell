@@ -9,7 +9,7 @@ use super::tool_run::{chat_mut, chat_of, run_live};
 use super::*;
 use crate::core::ai::{
     chat::{
-        BlockWhy, Entry,
+        BlockWhy, Entry, Phase,
         approval::{
             ApprovalAsk, RESUME_DECLINED_LINE, RESUME_HINT_LINE, RESUME_KEYS, RESUME_LATER,
             RESUMED_LINE, RUN_KEYS, Reach, TYPE_KEYS,
@@ -172,6 +172,126 @@ fn no_confirm_opens_under_a_view() {
     press(&mut a, "a");
     assert_eq!(pending(&a), None);
     assert_eq!(a.notice.as_deref(), Some(RESUME_LATER));
+}
+
+// No turn starts by itself under the confirm, so no `y` lands in one.
+
+fn typed_output(a: &mut App) -> Vec<Effect> {
+    a.held_resumes.push((id2(), 1, None, false));
+    a.update(AppEvent::Run(
+        id2(),
+        crate::app::RunEvent::Resume {
+            number: 1,
+            text: "Ran.".to_owned(),
+        },
+    ))
+}
+
+fn sends(effects: &[Effect]) -> usize {
+    (effects.iter())
+        .filter(|e| matches!(e, Effect::ChatSend { .. } | Effect::OrchestrateSend { .. }))
+        .count()
+}
+
+#[test]
+fn a_typed_command_output_waits_for_the_answer() {
+    for (answer, lifts) in [(key('y'), true), (key('n'), false)] {
+        let mut a = blocked();
+        ask_to_resume(&mut a);
+        assert_eq!(typed_output(&mut a), vec![]);
+        assert!(confirm_open(&a) && chat_of(&a).phase() == Phase::Idle);
+        wait();
+        let effects = a.update(answer);
+        assert_eq!(sends(&effects), 1, "{effects:?}");
+        assert_eq!(chat_of(&a).block_lifted(), lifts);
+        let last = chat_of(&a).messages().last().unwrap().text.clone();
+        assert!(last.contains("Ran."), "{last}");
+    }
+}
+
+#[test]
+fn a_typed_command_output_goes_when_the_confirm_is_withdrawn() {
+    let mut a = blocked();
+    ask_to_resume(&mut a);
+    typed_output(&mut a);
+    press(&mut a, "a");
+    assert_eq!(chat_of(&a).approval_mode(), ApprovalMode::Ask);
+    assert_ne!(chat_of(&a).phase(), Phase::Idle, "it was sent");
+}
+
+#[test]
+fn ctrl_c_on_the_confirm_drops_the_held_output_and_says_so() {
+    let mut a = blocked();
+    ask_to_resume(&mut a);
+    typed_output(&mut a);
+    let effects = a.update(AppEvent::Key(KeyEvent::new(
+        KeyCode::Char('c'),
+        KeyModifiers::CONTROL,
+    )));
+    assert_eq!(sends(&effects), 0, "{effects:?}");
+    assert!(a.held_resumes.is_empty());
+    assert!(
+        lines(&a).iter().any(|l| l.contains("output was not sent")),
+        "{:?}",
+        lines(&a)
+    );
+}
+
+#[test]
+fn a_parked_send_waits_for_the_answer() {
+    let mut a = blocked();
+    ask_to_resume(&mut a);
+    a.waiting_sends.push((id2(), "parked".to_owned()));
+    assert_eq!(a.run_waiting_sends(), vec![]);
+    wait();
+    let effects = a.update(key('n'));
+    assert_eq!(sends(&effects), 1, "{effects:?}");
+}
+
+#[test]
+fn a_continuation_waits_for_the_answer() {
+    use super::orchestra_run::{RUN, event, next_turn, row, running};
+    use crate::core::ai::orchestra::{event::OrchestraEvent, worker::WorkerStatus};
+    let (mut a, turn) = running();
+    let chat = super::chat_live::chat_id();
+    a.panes
+        .get_mut(&chat)
+        .and_then(PaneState::chat_mut)
+        .unwrap()
+        .set_approval_mode(ApprovalMode::Run);
+    a.update(event(row(RUN, 1, WorkerStatus::Running)));
+    a.update(AppEvent::Chat(chat, turn, StreamEvent::GithubStarted));
+    a.update(super::chat_live::finish(turn));
+    press(&mut a, "a");
+    assert!(a.resume_confirm_pending(chat));
+    assert_eq!(
+        a.update(event(OrchestraEvent::Continue(next_turn(2)))),
+        vec![]
+    );
+    assert!(a.resume_confirm_pending(chat));
+    wait();
+    let effects = a.update(key('n'));
+    assert_eq!(sends(&effects), 1, "{effects:?}");
+}
+
+// A turn the user starts some other way takes the confirm with it.
+#[test]
+fn a_turn_that_starts_withdraws_the_confirm() {
+    use super::orchestra_resume::{interrupted_app, keys};
+    let mut a = interrupted_app();
+    let chat = a.focused();
+    let state = a
+        .panes
+        .get_mut(&chat)
+        .and_then(PaneState::chat_mut)
+        .unwrap();
+    state.set_approval_mode(ApprovalMode::Run);
+    state.adopt_github_read(BlockWhy::Marker);
+    press(&mut a, "a");
+    assert!(a.resume_confirm_pending(chat));
+    let effects = keys(&mut a, "rr");
+    assert_eq!(sends(&effects), 1, "{effects:?}");
+    assert!(!a.resume_confirm_pending(chat));
 }
 
 #[test]

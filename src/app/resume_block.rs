@@ -48,6 +48,41 @@ impl App {
         opened
     }
 
+    /// Whether what would start a turn of chat `id` by itself has to wait for
+    /// the confirm. It is remembered, and goes when the confirm is gone.
+    pub(super) fn hold_for_confirm(&mut self, id: PaneId) -> bool {
+        let pending = self.resume_confirm_pending(id);
+        if pending && !self.held_for_confirm.contains(&id) {
+            self.held_for_confirm.push(id);
+        }
+        pending
+    }
+
+    /// Starts what the confirm held in the chats where it is gone, however it
+    /// ended: the outputs of typed commands first, then a continuation of a
+    /// run, then the parked sends.
+    pub(super) fn release_confirm_holds(&mut self) -> Vec<Effect> {
+        let (held, freed): (Vec<_>, Vec<_>) = std::mem::take(&mut self.held_for_confirm)
+            .into_iter()
+            .partition(|id| self.resume_confirm_pending(*id));
+        self.held_for_confirm = held;
+        if freed.is_empty() {
+            return Vec::new();
+        }
+        let mut effects = Vec::new();
+        for id in freed {
+            effects.extend(self.flush_resumes(id));
+            let next = (self.panes.get_mut(&id).and_then(PaneState::chat_mut))
+                .filter(|chat| chat.phase() == Phase::Idle)
+                .and_then(ChatState::take_continue);
+            if let Some(next) = next {
+                effects.extend(self.start_continuation(id, next));
+            }
+        }
+        effects.extend(self.run_waiting_sends());
+        effects
+    }
+
     /// Whether the approval waiting in chat `id` is the resume confirm.
     pub(super) fn resume_confirm_pending(&self, id: PaneId) -> bool {
         (self.panes.get(&id).and_then(PaneState::chat_state))

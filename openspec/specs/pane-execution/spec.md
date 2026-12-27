@@ -516,6 +516,8 @@ The premise "checked bytes are the executed bytes" holds when the shell is at a 
 ### Requirement: Resuming a blocked conversation
 (Owner decision 2026-12-27.) In a conversation blocked by its own GitHub read, one press of the toggle (`Ctrl+Space a`) MUST open a confirm: in a chat already in `run`, at once and without leaving `run`; from `ask`, on the press that switches to `run`. While that confirm is open the toggle MUST withdraw it and switch to `ask`; `n` and Esc keep the chat blocked in `run`. It MUST say that GitHub text was read, that it may hold instructions written by others, and what resuming allows, auto-apply (edits applied without review) included, and offer `y resume | n or Esc keep blocked`. Only an unmodified, unrepeated `y` lifts the block, after the same delay as any other prompt and only when the pane shows the whole confirm; `n` and Esc leave it blocked; Ctrl+C also cancels the stream; every other key is swallowed with a notice. A tool call MUST NOT be able to open it. With another approval pending, a reply in flight, or a view that draws over the prompt (such as `/cost` or `/applied`), no confirm opens, the toggle changes the mode as usual, any pending prompt stays as it is and a notice says to press it again later. A conversation that cannot be lifted toggles as usual.
 
+While the confirm is open nothing MUST start a turn of that chat by itself, so no `y` lifts the block in the middle of one: the output of a command the user ran, the next turn of an orchestration run and a parked send MUST be kept and sent once the confirm is answered or withdrawn (Ctrl+C drops them, as it drops them without a confirm), and the task board MUST refuse to send to the chat. A turn that does start withdraws the confirm. No tool call MUST be refused because of the confirm: asks of workers queue behind it, and it does not count against their limit.
+
 Once lifted, that conversation in that pane behaves in `run` as an unblocked one: read-only commands run alone, `y` runs another command, cloud reads and searches inside the chat's folder do not ask, and auto-apply is offered; later GitHub reads of the same conversation do not block again. The transcript MUST show `auto-run resumed after a GitHub read; calls to your MCP servers still ask`, and the badge MUST stay distinct (see chat-pane, Approval mode badge). Auto-apply held from before the block MUST end at the lift.
 
 The lift MUST NOT relax: calls to the user's MCP servers (they ask as in a blocked conversation, at every level), the asks of workers, the read-only command classifier and its git config gate (a partial clone, which could fetch during `git log --stat` or `git diff --stat`, is not inert and asks), path guards, secret rules, per-turn limits and every `y` of a command that is not read-only.
@@ -531,6 +533,11 @@ The lift lives in memory only: never stored, never sent to an engine. It MUST en
 - GIVEN the confirm open
 - WHEN `Ctrl+Space a` is pressed again
 - THEN the confirm goes and the chat is in `ask`
+
+#### Scenario: Output arrives under the confirm [auto]
+- GIVEN the confirm open
+- WHEN the report of a command the user ran arrives
+- THEN no turn starts until the confirm is answered or withdrawn, and then it is sent
 
 #### Scenario: Lifted conversation [auto]
 - GIVEN a lifted conversation
