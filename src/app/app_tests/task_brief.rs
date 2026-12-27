@@ -69,7 +69,7 @@ fn answer(a: &mut App, pane: PaneId, text: Option<&str>) -> Vec<Effect> {
 }
 
 fn block(title: &str, note: &str) -> String {
-    render_context(TaskId(1), Some(title), Some(note), &[]).text
+    render_context((TaskId(1), false), Some(title), Some(note), &[]).text
 }
 
 fn notice(a: &App) -> String {
@@ -86,6 +86,7 @@ fn a_chat_with_no_loadout_asks_for_the_title_and_the_note() {
             pane,
             id: TaskId(1),
             root: TREE.to_owned(),
+            folder: false,
             token,
             paths: vec![],
             title: Some("Add login".to_owned()),

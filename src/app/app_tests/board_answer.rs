@@ -38,7 +38,7 @@ fn run(command: &str) -> ApprovalAsk {
 
 /// The shell in the tab of the agent of task `id`, at its prompt.
 fn shell_of(a: &mut App, id: u32) -> PaneId {
-    let shell = a.task_shells[&PathBuf::from(tree_of(id))];
+    let shell = a.task_shells[&(PathBuf::from(tree_of(id)), TaskId(id))];
     let pty = a.panes.get_mut(&shell).and_then(PaneState::pty_mut);
     pty.unwrap().proc_cwd = Some(tree_of(id).into());
     shell
@@ -1130,6 +1130,8 @@ fn a_terminal_agent_on_the_card_takes_text_and_no_answer() {
     (store.tasks, store.next_id) = (vec![task], 901);
     let reply = TasksReply::Loaded(store);
     a.update(AppEvent::LocalMemory(LocalReply::Tasks {
+        plain: false,
+        other: None,
         pane,
         seq: 1,
         repo: Some(REPO.into()),

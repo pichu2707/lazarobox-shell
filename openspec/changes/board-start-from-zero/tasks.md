@@ -1,5 +1,7 @@
 # Tasks: start a project from zero on the task board
 
+> Superseded in part: see the proposal. Tasks 1, 2 and 4 were removed as far as they are about `git init`.
+
 - [x] 1. Git step off the UI thread: `git init` in a project folder and the empty first commit, with the jail's refusals
 - [x] 2. Board in a folder with no repo: stays open, column line and notice, `+` asks
 - [x] 3. Question of the first commit before a launch's worktree, then the worktree question

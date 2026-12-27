@@ -1402,7 +1402,7 @@ pub struct App {
     task_links: HashMap<TaskKey, Vec<Link>>,
     /// The shell opened beside the chat of each task, by the task's worktree:
     /// a task number is only unique within one repository.
-    task_shells: HashMap<PathBuf, PaneId>,
+    task_shells: HashMap<(PathBuf, crate::core::tasks::TaskId), PaneId>,
     /// The chat `o` opened on the board of each repository.
     board_chats: HashMap<PathBuf, PaneId>,
     /// Task chats whose folder probe has not answered yet.
@@ -10148,6 +10148,7 @@ mod app_tests {
     mod board_chat;
     mod board_close;
     mod board_layout;
+    mod board_plain;
     mod board_scroll;
     mod board_usage;
     mod board_zero;

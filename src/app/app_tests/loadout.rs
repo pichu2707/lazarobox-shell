@@ -1473,7 +1473,7 @@ fn a_reply_from_another_board_leaves_the_waiting_launch_alone() {
     use crate::core::tasks::store::ReadOnly;
     for stale in [
         TasksReply::Failed(Failure::Io("disk gone".to_owned())),
-        TasksReply::NoRepo,
+        super::tasks::refused(),
         TasksReply::ReadOnly(ReadOnly::Unreadable),
     ] {
         let mut a = board(task_store("a", None));
@@ -1499,7 +1499,7 @@ fn the_end_of_the_launch_read_says_the_launch_was_dropped() {
     for end in [
         TasksReply::Failed(Failure::Io("disk gone".to_owned())),
         TasksReply::ReadOnly(ReadOnly::Unreadable),
-        TasksReply::NoRepo,
+        super::tasks::refused(),
     ] {
         let mut a = board(task_store("a", None));
         let token = token_of(&start_launch(&mut a, 0));
@@ -2845,6 +2845,7 @@ mod context {
                 pane,
                 id: TaskId(1),
                 root: TREE.to_owned(),
+                folder: false,
                 token,
                 paths: vec!["docs/a.md".to_owned(), "b.md".to_owned()],
                 title: None,
@@ -3110,7 +3111,7 @@ mod context {
             path: "a.md".to_owned(),
             text: "x\u{feff}y\u{200b}z\rw".to_owned(),
         };
-        let block = render_context(TaskId(1), None, None, &[file]).text;
+        let block = render_context((TaskId(1), false), None, None, &[file]).text;
         answer_with(&mut a, pane, Some(&block), two_files());
         assert_eq!(chat(&a, pane).composer().text(), block);
         assert_eq!(chat(&a, pane).context(), Some(&two_files()));
@@ -3150,7 +3151,7 @@ mod context {
             path: "a.md".to_owned(),
             text: "\t".repeat(4096),
         };
-        let block = render_context(TaskId(1), None, None, &[file]).text;
+        let block = render_context((TaskId(1), false), None, None, &[file]).text;
         answer_with(&mut a, pane, Some(&block), two_files());
         assert_eq!(
             chat(&a, pane).composer().text().chars().count(),
@@ -3188,7 +3189,7 @@ mod context {
             path: "docs/a.md".to_owned(),
             text: body.to_owned(),
         };
-        render_context(TaskId(1), None, Some("a note"), &[file]).text
+        render_context((TaskId(1), false), None, Some("a note"), &[file]).text
     }
 
     // The task file holds the path only: neither the launch, nor the answer

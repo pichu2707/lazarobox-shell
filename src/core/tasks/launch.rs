@@ -85,13 +85,9 @@ pub enum TaskGitCmd {
     /// Whether the repo of `cwd` has no commit yet, asked before a worktree
     /// question. `token` tells this ask from an older one.
     Commits { seq: u64, token: u64, cwd: String },
-    /// Readies the folder of `cwd` for tasks, once the user said `y`: `git
-    /// init` when it has no repo, then an empty first commit when the repo
-    /// has none.
+    /// Makes an empty first commit in the repo of `cwd` when it has none, once
+    /// the user said `y`.
     Prepare { seq: u64, cwd: String },
-    /// Why the folder of `cwd` could not be readied, asked when a board opens
-    /// there with no repo; runs nothing that changes it.
-    CheckFolder { seq: u64, cwd: String },
     /// What each of these branches says about its merge, in the repo of `cwd`.
     Merge {
         seq: u64,
@@ -114,14 +110,16 @@ pub enum TaskGitCmd {
         cwd: String,
         probes: Vec<Probe>,
     },
-    /// The context files of a chat's loadout, read in the worktree `root`
-    /// (and the task `note`, when the loadout asks for it).
+    /// The context files of a chat's loadout, read in `root`, the worktree or
+    /// the `folder` itself of a board with no repository (and the task `note`,
+    /// when the loadout asks for it).
     Context {
         pane: PaneId,
         id: TaskId,
         /// Tells this read from an older one for the same pane.
         token: u64,
         root: String,
+        folder: bool,
         paths: Vec<String>,
         title: Option<String>,
         note: Option<String>,
@@ -179,11 +177,6 @@ pub enum TaskGitReply {
     Prepared {
         seq: u64,
         made: Result<String, String>,
-    },
-    /// What a `CheckFolder` found: why a preparation would be refused.
-    FolderChecked {
-        seq: u64,
-        refused: Option<String>,
     },
     Merged {
         seq: u64,
@@ -428,7 +421,7 @@ pub fn terminal_spec(
 }
 
 /// The refusal of a task command in a folder with no git repository.
-pub const NO_REPO: &str = "git init first: tasks need a local repo";
+pub const NO_REPO: &str = "tasks: this folder has no git repo; tasks need one";
 /// The refusal of a launch in a repository with no commit.
 pub const NO_COMMITS: &str = "the repo has no commits yet; make a first commit";
 

@@ -24,6 +24,8 @@ const OTHER_TREE: &str = "/other-task-1-b";
 fn loaded(a: &mut App, repo: &str, store: Store) {
     let seq = own(a);
     a.update(AppEvent::LocalMemory(LocalReply::Tasks {
+        plain: false,
+        other: None,
         pane: PaneId::FIRST,
         seq,
         repo: Some(repo.into()),
@@ -34,6 +36,8 @@ fn loaded(a: &mut App, repo: &str, store: Store) {
 fn saved(a: &mut App, seq: u64, repo: &str, mut store: Store) -> Vec<Effect> {
     store.rev += 1;
     a.update(AppEvent::LocalMemory(LocalReply::Tasks {
+        plain: false,
+        other: None,
         pane: PaneId::FIRST,
         seq,
         repo: Some(repo.into()),
@@ -283,6 +287,8 @@ fn a_mark_that_meets_a_changed_file_is_retried_without_touching_the_other_board(
     let mut disk = with_tree(&["a", "b"], TREE);
     disk.rev += 5;
     let effects = a.update(AppEvent::LocalMemory(LocalReply::Tasks {
+        plain: false,
+        other: None,
         pane: PaneId::FIRST,
         seq,
         repo: Some(REPO.into()),

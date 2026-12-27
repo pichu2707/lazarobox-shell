@@ -21,6 +21,11 @@ impl App {
         let Some(board) = self.tasks.as_ref() else {
             return Vec::new();
         };
+        let here = board.not_here('R');
+        if here.is_some() {
+            self.notice = here.filter(|_| manual).or(self.notice.take());
+            return Vec::new();
+        }
         let refusal = match board.store() {
             _ if board.checking.is_some() => Some(RUNNING),
             None if board.blocked().is_some() => Some(READ_ONLY),

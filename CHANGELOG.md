@@ -10,6 +10,24 @@ baseline.
 
 ## [Unreleased]
 
+### Added
+
+- **The task board works in a folder with no git repository.** Open it in any project folder and `+` creates a task: no question, no `git init`. The tasks are kept in the folder's own `.lzr/tasks.json`, a subfolder shows the board of the nearest folder above that has one, and the header names the folder and a notice its path. Your home folder, `/`, `/tmp` and other folders that are too broad still take no tasks, and the board says why. In these folders a `.lzr` or `tasks.json` that is a link is refused.
+- **Agents work in a folder with no git repository.** `a` launches an agent in the folder itself. Several can work there at once: with lazarobox chats a notice names the others, and with a terminal agent among them a question comes first, as they can overwrite each other's files. When the board is of a folder above the one you opened, the picker shows its path and the first launch asks; `o` asks too before it opens the board's chat. In these folders a `y` kept down never answers the question that follows.
+
+### Changed
+
+- **A board never saves in another place.** If the tasks of the folder turn out to be kept somewhere else while the board is open, the save is refused with a notice.
+
+### Removed
+
+- **The task board no longer offers `git init`.** It is not needed now. In a repo with no commit, a launch still offers the empty first commit its worktree needs.
+
+### Fixed
+
+- **A `y` kept down no longer creates a worktree.** After `launch anyway?` on a task that waits, the worktree question that follows takes no key for 0.8 s, and each key pressed too soon starts that time again and is said. A worktree question opened in any other way works as before, and so does the question about an empty first commit, whose wait does not start again.
+- **A key kept down on the board is not typed into a terminal agent.** The rest of the `y` or `Enter` that launched it used to reach its tab as it opened, where it could answer what the program asks first. One limit: if the system sends the first repeat later than 500 ms after the key, and the tab is already open, it can still be typed.
+
 ## [1.66.0] - 2026-12-27
 
 ### Added

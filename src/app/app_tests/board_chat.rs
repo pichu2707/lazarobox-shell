@@ -229,6 +229,8 @@ fn each_repository_has_its_own_chat() {
     press(&mut a, "B");
     let seq = own(&a);
     a.update(AppEvent::LocalMemory(LocalReply::Tasks {
+        plain: false,
+        other: None,
         pane: PaneId::FIRST,
         seq,
         repo: Some("/other".into()),
@@ -787,7 +789,7 @@ fn a_repo_that_is_gone_closes_the_board_under_an_open_menu() {
     let (mut a, chat) = beside(140, 30);
     prefixed(&mut a, "m");
     let seq = own(&a);
-    a.update(answer(seq, PaneId::FIRST, TasksReply::NoRepo));
+    a.update(answer(seq, PaneId::FIRST, super::tasks::refused()));
     assert!(a.board().is_none());
     assert_eq!((a.input(), a.focused()), (InputMode::Menu, chat));
 }
