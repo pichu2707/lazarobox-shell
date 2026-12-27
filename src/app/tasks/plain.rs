@@ -68,7 +68,7 @@ impl Board {
 
     /// The question of the first launch, or else of the board's chat, in a
     /// folder wider than the opened one. The path is whole while the shortest
-    /// words leave room for it in `width`.
+    /// words leave room for it in `width`; a cut one says how much is hidden.
     pub(super) fn ask_wide(&self, launch: bool, width: usize) -> Option<String> {
         let (path, _) = self.wide.as_ref()?;
         let (who, yes) = match launch {
@@ -80,8 +80,16 @@ impl Board {
             return Some(long + " \u{b7} not only here");
         }
         let rest = format!("? {yes}, else cancels");
-        let path = width::last(path, width.saturating_sub("all of ".len() + rest.len()));
-        Some(format!("all of {path}{rest}"))
+        let room = width.saturating_sub("all of ".len() + rest.len());
+        if path.width() <= room {
+            return Some(format!("all of {path}{rest}"));
+        }
+        // The count is never longer than that of the whole path.
+        let total = path.chars().count();
+        let note = |hidden: usize| format!(" ({hidden} chars hidden)");
+        let kept = width::last(path, room.saturating_sub(note(total).len()));
+        let shown = kept.chars().count().saturating_sub(1);
+        Some(format!("all of {kept}{}{rest}", note(total - shown)))
     }
 
     /// The worktree recorded for `task`; in a plain folder none counts.

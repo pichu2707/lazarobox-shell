@@ -12,6 +12,7 @@
 use std::{borrow::Cow, collections::HashMap, path::PathBuf};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use unicode_width::UnicodeWidthChar;
 
 use self::fields::{ClientPending, Field, HINT_FIELDS, Pending};
 use super::{MenuCommand, Row, VIEW_BODY};
@@ -182,7 +183,13 @@ fn verbatim(text: &str, indent: &str, room: usize) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut start = 0;
     while start < chars.len() {
-        let mut end = (start + room).min(chars.len());
+        // As many as the columns take, and one at least.
+        let mut used = 0;
+        let fits = chars[start..].iter().take_while(|c| {
+            used += c.width().unwrap_or(0);
+            used <= room
+        });
+        let mut end = start + fits.count().max(1);
         if end < chars.len()
             && let Some(space) = chars[start..end].iter().rposition(|c| *c == ' ')
         {

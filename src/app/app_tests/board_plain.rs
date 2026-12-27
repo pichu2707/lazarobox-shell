@@ -886,10 +886,8 @@ fn the_question_shows_the_whole_path_when_the_width_allows_it() {
     }
     // Only one that cannot fit is cut, at its start.
     let screen = sized(&mut a, 60);
-    assert!(
-        screen.contains("website-2026/content? y launches"),
-        "{screen}"
-    );
+    assert!(screen.contains("content ("), "{screen}");
+    assert!(screen.contains("chars hidden)? y launches"), "{screen}");
     assert!(screen.contains("all of \u{2026}"), "{screen}");
 }
 
@@ -1106,4 +1104,28 @@ fn the_wider_folder_question_writes_out_what_would_not_show() {
     a.update_settled(key('o'));
     let asked = prompt(&a).unwrap_or_default();
     assert!(asked.contains("Doc⟨U+202E⟩s"), "{asked}");
+}
+
+// `y` answers the question, so a folder cut to fit says how much it hides.
+#[test]
+fn the_wider_folder_question_says_how_much_of_a_long_path_is_hidden() {
+    let root = format!("{}end", "x".repeat(100));
+    let dir = format!("{root}/a");
+    let a = opened(&dir, &root, true, Some(&dir));
+    let mut a = super::tasks::found(a, &["claude"]);
+    a.update_settled(key('o'));
+    let screen = screen_at(&a, 80, 25);
+    let row = screen.lines().find(|l| l.contains("all of \u{2026}"));
+    let row = row.unwrap_or_else(|| panic!("{screen}"));
+    let kept = row
+        .split('\u{2026}')
+        .nth(1)
+        .unwrap()
+        .split(' ')
+        .next()
+        .unwrap();
+    // The path is `~/`, then the folder.
+    let hidden = root.len() + 2 - kept.len();
+    let said = format!("{kept} ({hidden} chars hidden)? y opens it, else cancels");
+    assert!(kept.ends_with("xend") && row.contains(&said), "{screen}");
 }

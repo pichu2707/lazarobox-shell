@@ -658,6 +658,32 @@ fn the_probe_prompt_writes_out_what_would_not_show() {
     assert_eq!(command_rows(&m), "clarity⟨U+200B⟩mcp a⟨U+202E⟩b");
 }
 
+// A wide character takes two columns: rows counted in characters would be
+// drawn cut, and `y` would start more than was read.
+#[test]
+fn a_command_of_wide_characters_wraps_by_columns() {
+    use unicode_width::UnicodeWidthStr;
+    let rows_of = |arg: String| {
+        let mut server = declared("clarity", true);
+        server.args = vec![arg];
+        let mut m = entry(vec![server], 0);
+        press(&mut m, 'p');
+        let widest = m.rows(&Config::default()).into_iter().skip(2);
+        let widest = widest
+            .filter_map(|row| match row {
+                Row::Text(t) if t.starts_with("  ") => Some(t.width()),
+                _ => None,
+            })
+            .max();
+        (command_rows(&m), widest.unwrap_or_default())
+    };
+    let (_, room) = rows_of("x".repeat(120));
+    let wide = "\u{65e5}".repeat(60);
+    let (command, widest) = rows_of(wide.clone());
+    assert!(command.ends_with(&wide), "{command}");
+    assert!(widest <= room, "{widest} > {room}");
+}
+
 // Spec (Probe from the area): `probe <name>? (y/n)`, then footer and Esc.
 #[test]
 fn the_probe_asks_then_runs_then_esc_stops_it() {
