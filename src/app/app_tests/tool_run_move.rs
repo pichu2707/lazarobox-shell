@@ -732,6 +732,24 @@ fn the_offer_writes_out_what_cannot_be_seen_in_the_folder() {
     assert_eq!(target, "run in a new shell pane (/w/a⟨U+202E⟩b)");
 }
 
+// Only the scripts of a `run_command` may take the whole pane: the questions
+// of a command for a pane, moved or offering a shell, and the resume confirm
+// keep the usual rows.
+#[test]
+fn moved_and_offered_questions_and_the_resume_confirm_keep_the_row_cap() {
+    let (mut a, turn, second) = two_shells();
+    let effects = announce(&mut a, turn, 1, run("ls"));
+    probed(&mut a, &effects, true);
+    assert_eq!(chat_of(&a).run_target(), Some(second));
+    assert!(!a.approval_prompt(id2()).unwrap().whole_command);
+    let (mut a, turn) = one_busy_shell(200, 40);
+    announce(&mut a, turn, 1, run("ls"));
+    let offer = a.approval_prompt(id2()).unwrap();
+    assert_eq!(offer.keys, NEW_SHELL_ALONE_KEYS);
+    assert!(!offer.whole_command);
+    assert!(!crate::core::ai::chat::approval::resume_prompt(true).whole_command);
+}
+
 #[test]
 fn a_shell_at_a_prompt_in_the_target_keeps_the_old_way() {
     let (mut a, turn) = live();
