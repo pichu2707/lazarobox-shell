@@ -736,6 +736,10 @@ fn what_needs_the_chat_is_not_answered_in_the_card() {
         earlier: None,
         worker: None,
     };
+    let mut scripted = exec.clone();
+    if let ApprovalAsk::Exec { script, .. } = &mut scripted {
+        *script = Some(format!("test: {}", "x".repeat(1500)));
+    }
     let folder = ApprovalAsk::DriveGrant {
         folder: "/mnt/c/x".into(),
     };
@@ -744,7 +748,15 @@ fn what_needs_the_chat_is_not_answered_in_the_card() {
     };
     let lines = run("cd a\nrm b");
     let resume = ApprovalAsk::ResumeRun;
-    for ask in [run(long.trim()), exec, folder, panes_text, lines, resume] {
+    for ask in [
+        run(long.trim()),
+        exec,
+        scripted,
+        folder,
+        panes_text,
+        lines,
+        resume,
+    ] {
         let (mut a, panes, _) = cards(BIG, &[(1, ask.clone())]);
         look(&mut a, 1, BIG);
         let text = joined(&a, BIG.0, BIG.1);

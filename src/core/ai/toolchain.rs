@@ -146,6 +146,16 @@ pub fn toolchain_spec(
         Program::Npm | Program::Pnpm | Program::Yarn => {
             roots.extend(node_root(&layout.program, &layout.home));
         }
+        // Bun's own installer puts it in `~/.bun/bin`, which gets read and
+        // execute access; one installed with npm sits with its node.
+        Program::Bun if !covered(&spec, &layout.program) => {
+            let own = layout.home.join(".bun/bin");
+            if layout.program.starts_with(&own) {
+                roots.push(own);
+            } else {
+                roots.extend(node_root(&layout.program, &layout.home));
+            }
+        }
         // A go the system rx already covers (`/usr/bin/go`) needs no root; the
         // folder above its `bin` would be `/usr`.
         Program::Go if !covered(&spec, &layout.program) => {

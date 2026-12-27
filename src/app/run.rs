@@ -9,12 +9,13 @@ use super::{
 use crate::core::ai::{
     chat::{
         approval::{
-            Approval, ApprovalAsk, ApprovalPrompt, BUSY, CONSENT_KEYS, EXTERNAL_KEYS,
+            Approval, ApprovalAsk, ApprovalPrompt, BUSY, CONSENT_KEYS, EXEC_TARGET, EXTERNAL_KEYS,
             FOLDER_CHECKING_KEYS, FOLDER_KEYS, FULL_SCREEN, HALF_TYPED, HELD_ALONE_KEYS, HELD_KEYS,
             ISSUE_DRAFT_KEYS, JUDGE_KEYS, LIMIT_KEYS, LimitFile, MULTI_LINE, NO_CWD, NON_UTF8,
-            OUTSIDE_KEYS, Origin, PANES_KEYS, Press, READ_KEYS, RUN_CANCELLED, RUN_KEYS, RUNNING,
-            Reply, SEARCH_KEYS, TYPE_KEYS, YOURS, drive_grant_prompt, exec_notice, grant_prompt,
-            may_run_on_y, resume_prompt, run_sent_line, tool_grant_prompt, without_pane_state,
+            NOTE_MARK, OUTSIDE_KEYS, Origin, PANES_KEYS, Press, READ_KEYS, RUN_CANCELLED, RUN_KEYS,
+            RUNNING, Reply, SEARCH_KEYS, TYPE_KEYS, YOURS, drive_grant_prompt, exec_notice,
+            grant_prompt, may_run_on_y, resume_prompt, run_sent_line, tool_grant_prompt,
+            without_pane_state,
         },
         approval_rows::fits,
         engine::{CallId, Decision},
@@ -951,14 +952,24 @@ impl App {
                     .collect();
                 let mut command = format!("{}\nin {}", words.join(" "), display_word(cwd));
                 for line in script.iter().flat_map(|text| text.split('\n')) {
-                    command.push_str("\nscript ");
-                    command.push_str(line);
+                    // A line lazarobox wrote itself is not one of the
+                    // project's scripts.
+                    match line.strip_prefix(NOTE_MARK) {
+                        Some(note) => {
+                            command.push('\n');
+                            command.push_str(note);
+                        }
+                        None => {
+                            command.push_str("\nscript ");
+                            command.push_str(line);
+                        }
+                    }
                 }
                 Some(ApprovalPrompt {
                     // A worker's names the worker first (D19); a chat's is as it was.
                     target: worker_target(
                         worker.as_ref().map(|(_, label)| label.as_str()),
-                        "run a command in the sandbox",
+                        EXEC_TARGET,
                     ),
                     command,
                     keys: EXTERNAL_KEYS,
@@ -1033,9 +1044,9 @@ impl App {
             } => Some(ApprovalPrompt {
                 target: "Change folder?".to_owned(),
                 command: if *checking {
-                    format!("checking {}…", sanitize::clean(&to.to_string_lossy()))
+                    format!("checking {}…", sanitize::visible(&to.to_string_lossy()))
                 } else {
-                    format!("{from} -> {}", sanitize::clean(&to.to_string_lossy()))
+                    format!("{from} -> {}", sanitize::visible(&to.to_string_lossy()))
                 },
                 keys: if *checking {
                     FOLDER_CHECKING_KEYS
@@ -1071,7 +1082,7 @@ impl App {
         Some(match state.effective_cwd() {
             Some(cwd) => format!(
                 "{verb} in pane {number} ({})",
-                sanitize::clean(&self.home_label(cwd))
+                sanitize::visible(&self.home_label(cwd))
             ),
             None => format!("{verb} in pane {number}"),
         })

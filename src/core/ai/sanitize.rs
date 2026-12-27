@@ -270,6 +270,54 @@ impl Utf8Stream {
     }
 }
 
+/// The fewest blanks in a row that [`visible`] counts instead of drawing.
+const BLANK_RUN: usize = 16;
+
+/// `text` as one line with nothing taken out, for what the user approves:
+/// newlines, tabs, controls, escapes, format and invisible characters and
+/// spaces that are not the ASCII one are written as `⟨U+001B⟩`. A run of
+/// [`BLANK_RUN`] blanks or more, which would push the rest out of sight, is
+/// said as `⟨300 spaces⟩`. [`clean`] drops characters instead, and after
+/// `ESC ]` it drops ordinary text too, which a shell would still run.
+pub(crate) fn visible(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut blanks = Vec::new();
+    for c in text.chars() {
+        if c != '\n' && (c.is_whitespace() || is_format(c) || is_filler(c)) {
+            blanks.push(c);
+            continue;
+        }
+        write_blanks(&mut out, &mut blanks);
+        write_visible(&mut out, c);
+    }
+    write_blanks(&mut out, &mut blanks);
+    out
+}
+
+fn write_blanks(out: &mut String, blanks: &mut Vec<char>) {
+    let count = blanks.len();
+    if count < BLANK_RUN {
+        blanks.iter().for_each(|&c| write_visible(out, c));
+    } else if blanks.iter().all(|&c| c == ' ') {
+        out.push_str(&format!("⟨{count} spaces⟩"));
+    } else {
+        out.push_str(&format!("⟨{count} blank characters⟩"));
+    }
+    blanks.clear();
+}
+
+fn write_visible(out: &mut String, c: char) {
+    let hidden = c.is_control() || is_format(c) || is_filler(c);
+    match c {
+        '\n' => out.push_str("⟨newline⟩"),
+        '\t' => out.push_str("⟨tab⟩"),
+        _ if hidden || (c != ' ' && c.is_whitespace()) => {
+            out.push_str(&format!("⟨U+{:04X}⟩", u32::from(c)));
+        }
+        _ => out.push(c),
+    }
+}
+
 /// Sanitizes a whole string.
 pub fn clean(text: &str) -> String {
     let mut sanitizer = StreamSanitizer::new();

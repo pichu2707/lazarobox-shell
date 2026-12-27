@@ -9,13 +9,22 @@
 
 use super::{
     BlockWhy, ChatState,
-    approval::{ApprovalPrompt, HELD_ALONE_KEYS, HELD_KEYS},
+    approval::{ApprovalPrompt, EXEC_TARGET, HELD_ALONE_KEYS, HELD_KEYS},
     wrap::wrap_ranges,
 };
 use crate::core::width::cut;
 
 /// The most rows of the command drawn.
 pub const MAX_COMMAND_ROWS: usize = 6;
+/// The most rows of command `prompt` may take. A command of `run_command`
+/// takes what its scripts need: the pane's height is its only limit.
+fn command_cap(prompt: &ApprovalPrompt) -> usize {
+    match prompt.target.ends_with(EXEC_TARGET) {
+        true => usize::from(u16::MAX),
+        false => MAX_COMMAND_ROWS,
+    }
+}
+
 /// The most rows of notice `wanted` plans for.
 const NOTICE_ROOM: usize = 12;
 /// What the prompt says when it cannot show the whole text.
@@ -80,7 +89,7 @@ fn full_rows(prompt: &ApprovalPrompt, width: usize, height: usize) -> Option<Vec
     let room = |height: usize| {
         (height - 2)
             .saturating_sub(notes.len())
-            .min(MAX_COMMAND_ROWS)
+            .min(command_cap(prompt))
     };
     match height {
         0 | 1 => None,
@@ -123,8 +132,8 @@ pub fn parts(prompt: &ApprovalPrompt, width: usize, height: usize) -> Vec<Part> 
     full_rows(prompt, width, height).unwrap_or_else(|| {
         // Over the cap because the text wraps, a taller pane does not help but
         // a wider one does.
-        let wide = full_rows(prompt, WIDE, ROW_CAP).is_some();
-        let marker = if wide && full_rows(prompt, width, ROW_CAP).is_none() {
+        let wide = full_rows(prompt, WIDE, row_cap(prompt)).is_some();
+        let marker = if wide && full_rows(prompt, width, row_cap(prompt)).is_none() {
             TOO_WIDE_TEXT
         } else {
             TOO_SMALL
@@ -141,14 +150,16 @@ pub fn parts(prompt: &ApprovalPrompt, width: usize, height: usize) -> Vec<Part> 
 }
 
 /// The most rows `wanted` plans for.
-const ROW_CAP: usize = MAX_COMMAND_ROWS + 3 + NOTICE_ROOM;
+fn row_cap(prompt: &ApprovalPrompt) -> usize {
+    command_cap(prompt) + 3 + NOTICE_ROOM
+}
 
 /// A width at which text that only wraps too much would fit the cap.
 const WIDE: usize = 1000;
 
 /// The rows the whole prompt wants at `width`.
 pub fn wanted(prompt: &ApprovalPrompt, width: usize) -> usize {
-    full_rows(prompt, width, ROW_CAP).map_or(2, |rows| rows.len())
+    full_rows(prompt, width, row_cap(prompt)).map_or(2, |rows| rows.len())
 }
 
 /// Whether the prompt shows all of its text in a chat pane `width` x
@@ -252,6 +263,40 @@ mod tests {
         assert!(fits(&p, 60, 20));
         let seven = noticed("1\n2\n3\n4\n5\n6\n7", "one");
         assert!(!fits(&seven, 60, 20));
+    }
+
+    // A command of `run_command` may need many rows for its scripts: it is
+    // answerable as soon as the pane holds all of it.
+    #[test]
+    fn a_command_ask_with_long_scripts_fits_a_big_enough_pane_only() {
+        let script = format!("vite build\nin .\nscript build: {}", "x".repeat(2000));
+        for target in [
+            EXEC_TARGET.to_owned(),
+            format!("worker 1/1 code a>b: {EXEC_TARGET}"),
+        ] {
+            let p = ApprovalPrompt {
+                target,
+                ..noticed(&script, "one\ntwo")
+            };
+            assert!(!fits(&p, 80, 24));
+            assert!(matches!(&parts(&p, 80, 24)[1], Part::Marker(m) if m == TOO_SMALL));
+            assert!(fits(&p, 80, 40));
+            let rows = parts(
+                &p,
+                80,
+                usize::from(ChatState::clamp_composer_rows(wanted(&p, 80), 40)),
+            );
+            let drawn: String = rows
+                .iter()
+                .filter_map(|row| match row {
+                    Part::Command(text) => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(drawn.matches('x').count(), 2000);
+        }
+        // Any other prompt keeps the cap of six rows.
+        assert!(!fits(&noticed(&script, "one"), 80, 200));
     }
 
     #[test]

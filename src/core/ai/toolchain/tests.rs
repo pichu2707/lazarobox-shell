@@ -123,6 +123,55 @@ fn the_node_root_of_nvm_volta_and_fnm_is_executable() {
     }
 }
 
+// #1131: no run reads or writes anything under `~/.bun/install`. bun links
+// `node_modules` to that cache and does not verify it, so one project's run
+// could change another's dependencies.
+#[test]
+fn no_program_is_granted_anything_under_the_bun_install_folder() {
+    let exist = [
+        "/home/u/.bun/install",
+        "/home/u/.bun/install/cache",
+        "/home/u/.bun/install/global",
+    ];
+    for (tool, program) in [
+        (Program::Cargo, "/usr/bin/cargo"),
+        (Program::Npm, "/usr/bin/npm"),
+        (Program::Pnpm, "/usr/bin/pnpm"),
+        (Program::Yarn, "/usr/bin/yarn"),
+        (Program::Bun, "/home/u/.bun/bin/bun"),
+        (Program::Pytest, "/usr/bin/pytest"),
+        (Program::Python3, "/usr/bin/python3"),
+        (Program::Go, "/usr/bin/go"),
+    ] {
+        let spec = build(&layout(tool, program), &exist).unwrap();
+        let granted: Vec<_> = (every_path(&spec).into_iter())
+            .filter(|path| path.starts_with("/home/u/.bun/install"))
+            .collect();
+        assert!(granted.is_empty(), "{tool:?}: {granted:?}");
+    }
+}
+
+#[test]
+fn bun_gets_its_bin_and_no_cache() {
+    let spec = build(&layout(Program::Bun, "/home/u/.bun/bin/bun"), &[]).unwrap();
+    assert_eq!(spec.rx, system_plus(&["/home/u/.bun/bin"]));
+    assert_eq!(spec.rw, paths(&[TMP]));
+    assert_eq!(spec.check_exec(Os::Linux, &[]), Ok(()));
+    // Installed with a node version manager (`npm i -g bun`).
+    let program = "/home/u/.nvm/versions/node/v20.1.0/lib/node_modules/bun/bin/bun.exe";
+    let spec = build(&layout(Program::Bun, program), &[]).unwrap();
+    assert_eq!(
+        spec.rx,
+        system_plus(&["/home/u/.nvm/versions/node/v20.1.0"])
+    );
+    // Anywhere else in the home it is refused.
+    let program = "/home/u/Downloads/bun";
+    assert_eq!(
+        build(&layout(Program::Bun, program), &[]),
+        Err(Refusal::Program(p(program)))
+    );
+}
+
 #[test]
 fn a_node_outside_the_known_managers_is_refused() {
     let program = "/home/u/Downloads/node/bin/npm";
