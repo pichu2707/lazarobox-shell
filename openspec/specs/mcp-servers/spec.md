@@ -169,6 +169,11 @@ Each user server MUST have one approval level, `ask`, `reads` or `all`, read fro
 - WHEN the model calls it, and in another run the same server at level `all`
 - THEN at `reads` a confirm is shown and the start line ends `, but every call asks (not the catalog's server)`; at `all` the call runs unasked
 
+#### Scenario: A lifted block still asks [auto]
+- GIVEN a blocked conversation the user resumed (pane-execution, Resuming a blocked conversation) and a server at level `all` or `reads`
+- WHEN the model calls its tool
+- THEN a confirm is shown with the block reason
+
 #### Scenario: A GitHub-blocked conversation asks at all [auto]
 - GIVEN a conversation that read GitHub text (blocked) and a server at level `all`
 - WHEN the model calls any of its tools

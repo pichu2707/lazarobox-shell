@@ -1379,14 +1379,21 @@ Cuatro herramientas de **solo lectura** dejan que el modelo lea los issues y las
 - `/github` con texto detrás (`/github ahora`) no hace nada, avisa con `/github takes no arguments` y deja el texto en el compositor. Para enviar de verdad un mensaje que empiece por `/github`, escribe `//github`.
 - El permiso **no** da el consentimiento de la nube: con un motor en la nube, la primera lectura de cada turno sigue pidiendo tu `y`. El bloqueo de ejecución automática (abajo) tampoco termina con nada de esto.
 
-**Después de leer GitHub, los comandos esperan tu Enter durante el resto de la conversación.** Un issue es texto que puede haber escrito cualquiera, así que en cuanto una herramienta de GitHub arranca `gh`, esa conversación deja de ejecutar comandos por su cuenta, incluso las pruebas y los comandos seguros del modo `run`:
+**Después de leer GitHub, los comandos esperan tu Enter hasta que reanudes la ejecución automática.** Un issue es texto que puede haber escrito cualquiera, así que en cuanto una herramienta de GitHub arranca `gh`, esa conversación deja de ejecutar comandos por su cuenta, incluso las pruebas y los comandos seguros del modo `run`:
 
 - `run_in_pane` solo **escribe** el comando en el panel, sin pulsar Enter; en el aviso, `y` también solo lo escribe. Lo ejecutas tú.
 - La barra muestra `RUN OFF` en lugar de `RUN`, y una línea del sistema lo explica.
-- El bloqueo sobrevive a cambiar de modo, a las respuestas del modelo y a cerrar y reanudar la conversación. Una conversación nueva no está bloqueada.
+- El bloqueo sobrevive a las respuestas del modelo, a los cambios de modo y a cerrar y reanudar la conversación. Una conversación nueva no está bloqueada. Solo tú puedes levantarlo (abajo).
 - Con un motor en la nube (o un modelo de Ollama `*-cloud`), `read_file` y `grep` también preguntan cada vez, incluso dentro de la carpeta del proyecto.
 - Una conversación con mensajes de un rol que esta versión no conoce (los escribió una versión más nueva) también se abre bloqueada, porque pueden contener texto de GitHub que no se ve. Como no se sabe que se leyera GitHub, ningún texto lo afirma: la línea del sistema es `auto-run is off here: messages from a newer version; commands are only typed`, el aviso de `y` en el modo `run` dice `auto-run is off: messages from a newer version`, y la línea del cambio de modo dice `blocked: messages from a newer version`. Si luego esa conversación lee GitHub de verdad, los textos pasan a decirlo.
 - Se guarda como una fila marcadora en tu historial. Una versión anterior de lazarobox que abra esa conversación mostrará el aviso «saved message(s) from a newer version are not shown» y no aplicará el bloqueo.
+
+**Reanudar la ejecución automática.** Pulsa `Ctrl+Space` `a` hasta que el chat esté en `run`. En una conversación bloqueada se abre `Resume auto-run in this conversation?`, que dice que se leyó texto de GitHub, que puede contener instrucciones escritas por otros y qué permite reanudar. Solo `y` lo acepta (`y resume | n or Esc keep blocked`). No se abre mientras hay una respuesta en curso u otra pregunta pendiente: vuelve a cambiar de modo después.
+
+- En esa conversación y en ese panel, `run` funciona como siempre: los comandos de solo lectura corren solos, `y` ejecuta cualquier otro comando, las lecturas dentro de la carpeta del chat no preguntan y se ofrece la aplicación automática. Las lecturas de GitHub posteriores no lo vuelven a bloquear. La barra muestra `RUN+GH` (`RUN+A+GH` con aplicación automática).
+- No cambia nada más: las llamadas a tus servidores MCP siguen preguntando con cualquier nivel de aprobación, los workers siguen bloqueados y todo comando que no sea de solo lectura sigue necesitando tu `y`.
+- Solo se guarda en memoria. Termina cuando el chat sale de `run`, y una conversación nueva o reanudada empieza sin él.
+- Una conversación con mensajes de una versión más nueva no se puede reanudar así, porque no se sabe qué contienen.
 
 **`/write`: activar Write en un solo chat.** Escribe `/write` en el compositor y pulsa `Enter`. Es un comando tuyo: no crea un mensaje, no llega al modelo y no se guarda en el historial. Abre un diálogo que nombra la herramienta (`Write`) y la carpeta del chat. Solo una `y` minúscula lo concede, y solo si el chat sigue en esa carpeta y el panel muestra el diálogo entero; `n` y `Esc` lo rechazan (`Write stays off`), y `Ctrl+C` también lo rechaza y cancela el stream en curso. Cualquier otra tecla se descarta con el aviso `Answer the pending confirm first`, y una `y` pulsada justo al abrirse no cuenta (`Prompt just opened: answer again in a moment`).
 

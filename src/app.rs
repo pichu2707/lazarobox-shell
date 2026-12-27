@@ -95,6 +95,7 @@ mod orchestra;
 mod picker;
 mod probe;
 mod project_memory;
+mod resume_block;
 mod review;
 mod run;
 mod run_resume;
@@ -10024,6 +10025,7 @@ mod app_tests {
     /// The notes the model saves with `memory_note`.
     mod model_note;
     mod note_conflict;
+    mod resume_run;
     /// The `run` mode: routing, the check round trip and its cleanup.
     mod tool_run;
     mod tool_run_settle;

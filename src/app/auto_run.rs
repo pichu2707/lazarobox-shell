@@ -416,7 +416,7 @@ impl App {
         // The block of a conversation that read GitHub text: this door never
         // presses Enter for it, whatever route led here.
         let blocked = (self.panes.get(&slot.chat).and_then(PaneState::chat_state))
-            .and_then(ChatState::block_why);
+            .and_then(ChatState::run_block);
         if let Some(why) = blocked {
             let (turn, call, command) = (slot.turn, slot.call, slot.command.clone());
             return self.type_run(

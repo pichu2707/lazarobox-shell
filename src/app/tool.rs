@@ -14,8 +14,8 @@ use super::*;
 use crate::core::ai::chat::{
     approval::{
         Approval, ApprovalAsk, AutoCtx, DRIVE_GRANT_DENIED, EXEC_GRANT_DENIED, GITHUB_GRANT_DENIED,
-        Origin, QUEUE_FULL, Route, TOOL_GRANT_DENIED, answers_itself, blocked_read_reason,
-        counts_toward_pause, reason_line, route,
+        Origin, QUEUE_FULL, RESUME_DENIED, Route, TOOL_GRANT_DENIED, answers_itself,
+        blocked_read_reason, counts_toward_pause, reason_line, route,
     },
     engine::{CallId, Decision, ToolStatus, Tools, tools_for},
     review::RUN_ENDED,
@@ -235,6 +235,10 @@ impl App {
         if matches!(ask, ApprovalAsk::GithubGrant { .. }) {
             return Self::deny_for(id, worker, turn, call, GITHUB_GRANT_DENIED);
         }
+        // Only the user's switch to `run` opens the resume confirm.
+        if matches!(ask, ApprovalAsk::ResumeRun) {
+            return Self::deny_for(id, worker, turn, call, RESUME_DENIED);
+        }
         // Only the user's `/write` or `/exec` opens a grant dialog, never a tool call.
         if let ApprovalAsk::ToolGrant { toggle, .. } = &ask {
             let why = match toggle {
@@ -277,7 +281,15 @@ impl App {
         // the user's `y`.
         let chat = self.panes.get(&id).and_then(PaneState::chat_state);
         let mode = chat.map(ChatState::approval_mode);
-        let blocked = chat.and_then(ChatState::block_why);
+        // A lift of the block never covers the user's servers or a worker.
+        let strict = worker.is_some() || matches!(ask, ApprovalAsk::External { .. });
+        let blocked = chat.and_then(|chat| {
+            if strict {
+                chat.block_why()
+            } else {
+                chat.run_block()
+            }
+        });
         if let Some(decision) =
             mode.and_then(|mode| answers_itself(&ask, mode, blocked.is_some(), restored))
         {
@@ -329,6 +341,7 @@ impl App {
             | ApprovalAsk::Panes { .. }
             | ApprovalAsk::GithubRead { .. }
             | ApprovalAsk::GithubGrant { .. }
+            | ApprovalAsk::ResumeRun
             | ApprovalAsk::ToolGrant { .. }
             | ApprovalAsk::DriveGrant { .. }
             | ApprovalAsk::GitAdd { .. }
@@ -549,7 +562,7 @@ impl App {
             paused: chat.run_paused(),
             dirty: pty.is_some_and(|pty| pty.user_dirty),
             utf8: self.utf8_locale,
-            github_read: chat.block_why(),
+            github_read: chat.run_block(),
             local: local_tier(chat.stream_engine()),
         };
         route(ask, Origin::Tool, chat.approval_mode(), ctx)
@@ -571,6 +584,12 @@ impl App {
             return Vec::new();
         };
         let mode = chat.approval_mode().cycled(true);
+        // The resume confirm belongs to `run`: it goes when the mode does.
+        let id = self.tab().focus;
+        self.withdraw_resume_confirm(id);
+        let Some(chat) = self.focused_state_mut().chat_mut() else {
+            return Vec::new();
+        };
         chat.set_approval_mode(mode);
         let blocked = chat.block_why();
         chat.push_system_line(match (mode, blocked) {
@@ -578,6 +597,7 @@ impl App {
             (ApprovalMode::Run, None) => APPROVAL_RUN_LINE.to_owned(),
             (ApprovalMode::Ask, _) => APPROVAL_ASK_LINE.to_owned(),
         });
+        self.offer_resume(id);
         self.dirty = true;
         Vec::new()
     }
