@@ -903,7 +903,7 @@ In **run** mode a read-only command from the list in "Runs on its own" below (se
 
 **With `y` it runs.** The command runs like one that goes on its own: one Enter, the output trimmed to 8 KiB (the first 100 and last 100 lines), and a command that is still running after 30 s is cut from the wait and followed until it ends (see the output rules below). It does not count toward the limit of five unconfirmed commands per turn. `y` only types it, without Enter (the confirmation says so with `y type it (no Enter)` and shows the reason before you press `y`), and the chat line says why (`not run: …`), when one of these applies; with the task board open, where you do not see the pane, it types nothing and the question stays:
 
-- the conversation read GitHub text (`auto-run is off: this conversation read GitHub text`);
+- the conversation read GitHub text and you have not resumed auto-run (`auto-run is off: this conversation read GitHub text`);
 - the command spans several lines (`a multi-line command is typed, not run`);
 - the pane's directory cannot be read, as on macOS (`the pane's directory cannot be read on this system`);
 - the pane is already running another command, or has a half-typed line that Enter would run along with it;

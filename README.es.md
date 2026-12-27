@@ -903,7 +903,7 @@ En modo **run** un comando de solo lectura de la lista de «Corre solo» más ab
 
 **Con `y` se ejecuta.** El comando corre como uno que va solo: un Enter, la salida recortada a 8 KiB (las 100 primeras y las 100 últimas líneas), y un comando que sigue en marcha tras 30 s deja de esperarse y se sigue hasta que termina (ver las reglas de salida más abajo). No cuenta para el límite de cinco comandos sin confirmar por turno. `y` solo lo escribe, sin Enter (la confirmación lo dice con `y type it (no Enter)` y muestra el motivo antes de pulsar `y`), y la línea del chat dice por qué (`not run: …`), cuando se da uno de estos motivos; con el panel de tareas abierto, donde no ves el panel, no escribe nada y la pregunta sigue ahí:
 
-- la conversación leyó texto de GitHub (`auto-run is off: this conversation read GitHub text`);
+- la conversación leyó texto de GitHub y no has reanudado la ejecución automática (`auto-run is off: this conversation read GitHub text`);
 - el comando ocupa varias líneas (`a multi-line command is typed, not run`);
 - no se puede leer el directorio del panel, como en macOS (`the pane's directory cannot be read on this system`);
 - el panel ya ejecuta otro comando, o tiene una línea a medio escribir que el Enter ejecutaría con él;
