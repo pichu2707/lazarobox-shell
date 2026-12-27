@@ -12,7 +12,7 @@ baseline.
 
 ### Added
 
-- **Resume auto-run after a GitHub read.** A conversation that read GitHub text stayed blocked for good: every command was only typed. Switching it to `run` with `Ctrl+Space` `a` now asks whether to resume, saying that GitHub text may hold instructions written by others; only `y` accepts. It lasts for that conversation while the chat stays in `run`, shows as `RUN+GH`, and is never stored. Calls to your MCP servers, workers and every command that is not read-only keep asking. A conversation with messages from a newer version cannot be resumed.
+- **Resume auto-run after a GitHub read.** A conversation that read GitHub text stayed blocked for good: every command was only typed. One press of `Ctrl+Space` `a` now asks whether to resume (pressing it again leaves `run`), saying that GitHub text may hold instructions written by others; only `y` accepts. It lasts for that conversation while the chat stays in `run`, shows as `RUN+GH`, and is never stored. Calls to your MCP servers, workers and every command that is not read-only keep asking. A conversation with messages from a newer version cannot be resumed.
 
 ### Changed
 

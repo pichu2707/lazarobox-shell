@@ -514,7 +514,7 @@ From the first GitHub read in a conversation, no `run_in_pane` command of that c
 The premise "checked bytes are the executed bytes" holds when the shell is at a primary prompt. Enter clears the dirty mark, but the shell may still be at a continuation prompt (PS2). Two measures close the model-crafted ways to get there: the quoted-word rule above (a run's words are inert even inside an open quote, `$(` or heredoc, and the trailing `\r` just continues PS2), and `validate`, which refuses model text with an unbalanced single or double quote or a trailing unescaped backslash, so neither `y` nor an unprompted run can open a continuation. `validate` also refuses model text that ends (after trailing blanks) with `&&`, `||`, `|` or `\`, or that holds an unescaped backtick, `$(` or `<<`, each with its own denied reason. Residual, accepted and documented: a user-typed trailing `&&`, `||`, `|`, `do` or `then` lets a later run complete the user's own line; a trailing `\` the user typed, or an open construct the user later closes, can merge a run's inert words into the user's own command. OSC 133 prompt detection is the future fix. Terminal query replies (DA1, DSR) written to the pane do not mark it dirty: their content is fixed and not chosen by an attacker, and marking them would stop `run` for prompts that query the terminal.
 
 ### Requirement: Resuming a blocked conversation
-(Owner decision 2026-12-27.) When the toggle (`Ctrl+Space a`) switches a chat to `run` and its conversation is blocked by its own GitHub read, a confirm MUST open. It MUST say that GitHub text was read, that it may hold instructions written by others, and what resuming allows, auto-apply (edits applied without review) included, and offer `y resume | n or Esc keep blocked`. Only an unmodified, unrepeated `y` lifts the block, after the same delay as any other prompt and only when the pane shows the whole confirm; `n` and Esc leave it blocked; Ctrl+C also cancels the stream; every other key is swallowed with a notice. A tool call MUST NOT be able to open it. With another approval pending, or a reply in flight, no confirm opens, the pending prompt stays as it is and a notice says to switch again later.
+(Owner decision 2026-12-27.) In a conversation blocked by its own GitHub read, one press of the toggle (`Ctrl+Space a`) MUST open a confirm: in a chat already in `run`, at once and without leaving `run`; from `ask`, on the press that switches to `run`. While that confirm is open the toggle MUST withdraw it and switch to `ask`; `n` and Esc keep the chat blocked in `run`. It MUST say that GitHub text was read, that it may hold instructions written by others, and what resuming allows, auto-apply (edits applied without review) included, and offer `y resume | n or Esc keep blocked`. Only an unmodified, unrepeated `y` lifts the block, after the same delay as any other prompt and only when the pane shows the whole confirm; `n` and Esc leave it blocked; Ctrl+C also cancels the stream; every other key is swallowed with a notice. A tool call MUST NOT be able to open it. With another approval pending, a reply in flight, or a view that draws over the prompt (such as `/cost` or `/applied`), no confirm opens, the toggle changes the mode as usual, any pending prompt stays as it is and a notice says to press it again later. A conversation that cannot be lifted toggles as usual.
 
 Once lifted, that conversation in that pane behaves in `run` as an unblocked one: read-only commands run alone, `y` runs another command, cloud reads and searches inside the chat's folder do not ask, and auto-apply is offered; later GitHub reads of the same conversation do not block again. The transcript MUST show `auto-run resumed after a GitHub read; calls to your MCP servers still ask`, and the badge MUST stay distinct (see chat-pane, Approval mode badge). Auto-apply held from before the block MUST end at the lift.
 
@@ -522,10 +522,15 @@ The lift MUST NOT relax: calls to the user's MCP servers (they ask as in a block
 
 The lift lives in memory only: never stored, never sent to an engine. It MUST end with a new, switched or resumed conversation and when the chat leaves `run`. No model text, tool result, MCP result, pane output, worker or orchestrator run can give it, and workers MUST NOT inherit it. A conversation that holds rows of a newer version MUST NOT be liftable, whatever it reads later.
 
-#### Scenario: Confirm on the switch to run [auto]
-- GIVEN a blocked conversation with no reply in flight
-- WHEN `Ctrl+Space a` switches it to `run`
-- THEN the confirm opens, and `y` lifts the block while `n` or Esc leaves it
+#### Scenario: One press asks [auto]
+- GIVEN a blocked chat in `run` with no reply in flight
+- WHEN `Ctrl+Space a` is pressed once
+- THEN the confirm opens with the chat still in `run`, `y` lifts the block and `n` or Esc leaves it
+
+#### Scenario: A second press leaves run [auto]
+- GIVEN the confirm open
+- WHEN `Ctrl+Space a` is pressed again
+- THEN the confirm goes and the chat is in `ask`
 
 #### Scenario: Lifted conversation [auto]
 - GIVEN a lifted conversation

@@ -9,27 +9,43 @@ use crate::core::ai::chat::{
 };
 
 impl App {
-    /// Chat `id` was just switched: in a conversation whose block can be
-    /// lifted, asks whether to. An open prompt stays as it is, and a reply in
-    /// flight opens nothing, so no call of it is refused for this question.
+    /// Chat `id` was just switched to `run`: in a conversation whose block can
+    /// be lifted, asks whether to, or says when it can be asked.
     pub(super) fn offer_resume(&mut self, id: PaneId) {
-        let armed = (self.clock)() + ApprovalAsk::ResumeRun.arm_delay();
-        let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
-            return;
-        };
-        if !chat.can_lift() {
-            return;
-        }
-        let idle = chat.phase() == Phase::Idle && chat.approvals().pending().is_none();
-        if idle
-            && (chat.approvals_mut())
-                .request(ApprovalAsk::ResumeRun, Origin::Block)
-                .is_ok()
-        {
-            chat.set_armed_at(Some(armed));
-        } else {
+        let liftable =
+            (self.panes.get(&id).and_then(PaneState::chat_state)).is_some_and(ChatState::can_lift);
+        if liftable && !self.open_resume_confirm(id) {
             self.notice = Some(RESUME_LATER.to_owned());
         }
+    }
+
+    /// Opens the confirm of chat `id` when its block can be lifted and the
+    /// prompt would be seen now; whether it opened. A reply in flight, an open
+    /// prompt or a view that draws over it opens nothing, so no call is refused
+    /// for this question and it is never armed out of sight.
+    pub(super) fn open_resume_confirm(&mut self, id: PaneId) -> bool {
+        let hidden = self.chat_enter_taken(id)
+            || self.memory_view_open(id)
+            || self.tag_editor_open(id)
+            || self.list_open(id)
+            || self.cost_open(id)
+            || self.applied_open(id);
+        let armed = (self.clock)() + ApprovalAsk::ResumeRun.arm_delay();
+        let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
+            return false;
+        };
+        let idle = chat.phase() == Phase::Idle && chat.approvals().pending().is_none();
+        let opened = !hidden
+            && idle
+            && chat.can_lift()
+            && (chat.approvals_mut())
+                .request(ApprovalAsk::ResumeRun, Origin::Block)
+                .is_ok();
+        if opened {
+            chat.set_armed_at(Some(armed));
+            self.dirty = true;
+        }
+        opened
     }
 
     /// Whether the approval waiting in chat `id` is the resume confirm.

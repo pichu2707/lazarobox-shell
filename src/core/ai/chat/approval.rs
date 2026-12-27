@@ -824,7 +824,8 @@ pub const GITHUB_BLOCK_LINE: &str =
 pub const NEWER_BLOCK_LINE: &str =
     "auto-run is off here: messages from a newer version; commands are only typed";
 /// The line under the block notice that names the key.
-pub const RESUME_HINT_LINE: &str = "to resume auto-run here, switch to run mode with Ctrl+Space a";
+pub const RESUME_HINT_LINE: &str =
+    "to resume auto-run: Ctrl+Space a; again while it asks goes to ask mode";
 /// The system line of a lifted block. ASCII, 80 columns.
 pub const RESUMED_LINE: &str =
     "auto-run resumed after a GitHub read; calls to your MCP servers still ask";
@@ -832,7 +833,7 @@ pub const RESUMED_LINE: &str =
 pub const RESUME_DECLINED_LINE: &str = "auto-run stays off here";
 /// Why the switch to `run` opened no confirm: something else is going on.
 pub const RESUME_LATER: &str =
-    "To resume auto-run: wait for the reply to end, then switch to run again";
+    "To resume auto-run: press Ctrl+Space a once no reply, prompt or view is open";
 /// Why a model's call cannot open the resume confirm.
 pub const RESUME_DENIED: &str = "only the user can resume auto-run";
 /// The keys of the resume confirm. ASCII: it must read on a Linux console.

@@ -51,6 +51,12 @@ fn blocked() -> App {
     a
 }
 
+/// One `Ctrl+Space a` in a blocked `run` chat opens the confirm.
+fn ask_to_resume(a: &mut App) {
+    press(a, "a");
+    assert!(confirm_open(a), "{:?}", lines(a));
+}
+
 /// `Ctrl+Space a` twice: `ask`, then `run` again.
 fn to_run(a: &mut App) {
     press(a, "a");
@@ -63,7 +69,7 @@ fn confirm_open(a: &App) -> bool {
 
 fn lifted() -> App {
     let mut a = blocked();
-    to_run(&mut a);
+    ask_to_resume(&mut a);
     wait();
     a.update(key('y'));
     assert!(chat_of(&a).block_lifted(), "{:?}", lines(&a));
@@ -98,14 +104,12 @@ fn the_block_notice_names_the_key() {
     assert!(RESUME_HINT_LINE.is_ascii() && RESUME_HINT_LINE.len() <= 80);
 }
 
+// One press is enough: the chat stays in `run` and the confirm is there.
 #[test]
-fn switching_to_run_in_a_blocked_conversation_opens_the_confirm() {
+fn one_press_in_a_blocked_run_chat_opens_the_confirm() {
     let mut a = blocked();
-    press(&mut a, "a");
-    assert_eq!(chat_of(&a).approval_mode(), ApprovalMode::Ask);
-    assert_eq!(pending(&a), None);
-    press(&mut a, "a");
-    assert!(confirm_open(&a));
+    ask_to_resume(&mut a);
+    assert_eq!(chat_of(&a).approval_mode(), ApprovalMode::Run);
     let prompt = a.approval_prompt(id2()).unwrap();
     assert_eq!(prompt.keys, RESUME_KEYS);
     let notice = prompt.notice.unwrap();
@@ -123,6 +127,54 @@ fn switching_to_run_in_a_blocked_conversation_opens_the_confirm() {
 }
 
 #[test]
+fn a_second_press_withdraws_the_confirm_and_leaves_run() {
+    let mut a = blocked();
+    ask_to_resume(&mut a);
+    press(&mut a, "a");
+    assert_eq!(pending(&a), None);
+    assert_eq!(chat_of(&a).approval_mode(), ApprovalMode::Ask);
+    // Back into `run`, it is asked again.
+    ask_to_resume(&mut a);
+    assert_eq!(chat_of(&a).approval_mode(), ApprovalMode::Run);
+}
+
+#[test]
+fn a_confirm_that_cannot_open_lets_the_press_leave_run() {
+    let (mut a, turn) = run_live();
+    a.update(AppEvent::Chat(id2(), turn, StreamEvent::GithubStarted));
+    press(&mut a, "a");
+    assert_eq!(pending(&a), None);
+    assert_eq!(chat_of(&a).approval_mode(), ApprovalMode::Ask);
+    assert_eq!(a.notice.as_deref(), Some(RESUME_LATER));
+}
+
+#[test]
+fn newer_rows_toggle_as_before() {
+    let (mut a, turn) = run_live();
+    chat_mut(&mut a).adopt_github_read(BlockWhy::NewerRows);
+    done(&mut a, turn);
+    press(&mut a, "a");
+    assert_eq!(pending(&a), None);
+    assert_eq!(chat_of(&a).approval_mode(), ApprovalMode::Ask);
+}
+
+// A view draws over the prompt: a confirm opened under it would be armed
+// by the time it shows.
+#[test]
+fn no_confirm_opens_under_a_view() {
+    let mut a = blocked();
+    a.chat_type(id2(), "/cost");
+    a.update(AppEvent::Key(KeyEvent::new(
+        KeyCode::Enter,
+        KeyModifiers::NONE,
+    )));
+    assert!(chat_of(&a).cost().is_some(), "{:?}", lines(&a));
+    press(&mut a, "a");
+    assert_eq!(pending(&a), None);
+    assert_eq!(a.notice.as_deref(), Some(RESUME_LATER));
+}
+
+#[test]
 fn an_unblocked_conversation_has_no_confirm() {
     let (mut a, turn) = run_live();
     done(&mut a, turn);
@@ -137,7 +189,7 @@ fn n_and_esc_leave_it_blocked() {
         AppEvent::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
     ] {
         let mut a = blocked();
-        to_run(&mut a);
+        ask_to_resume(&mut a);
         wait();
         assert_eq!(a.update(decline), vec![]);
         assert_eq!(pending(&a), None);
@@ -152,7 +204,7 @@ fn n_and_esc_leave_it_blocked() {
 #[test]
 fn an_early_held_or_other_key_lifts_nothing() {
     let mut a = blocked();
-    to_run(&mut a);
+    ask_to_resume(&mut a);
     a.update(key('y'));
     assert!(confirm_open(&a) && !chat_of(&a).block_lifted(), "early");
     wait();
@@ -316,15 +368,6 @@ fn a_turn_in_flight_opens_no_confirm() {
     to_run(&mut a);
     assert_eq!(pending(&a), None);
     assert_eq!(a.notice.as_deref(), Some(RESUME_LATER));
-}
-
-#[test]
-fn leaving_run_withdraws_the_confirm() {
-    let mut a = blocked();
-    to_run(&mut a);
-    press(&mut a, "a");
-    assert_eq!(pending(&a), None);
-    assert_eq!(chat_of(&a).approval_mode(), ApprovalMode::Ask);
 }
 
 #[test]

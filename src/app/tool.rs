@@ -14,7 +14,7 @@ use super::*;
 use crate::core::ai::chat::{
     approval::{
         Approval, ApprovalAsk, AutoCtx, DRIVE_GRANT_DENIED, EXEC_GRANT_DENIED, GITHUB_GRANT_DENIED,
-        Origin, QUEUE_FULL, RESUME_DENIED, Route, TOOL_GRANT_DENIED, answers_itself,
+        Origin, QUEUE_FULL, RESUME_DENIED, RESUME_LATER, Route, TOOL_GRANT_DENIED, answers_itself,
         blocked_read_reason, counts_toward_pause, reason_line, route,
     },
     engine::{CallId, Decision, ToolStatus, Tools, tools_for},
@@ -583,9 +583,20 @@ impl App {
         let Some(chat) = self.focused_state_mut().chat_mut() else {
             return Vec::new();
         };
-        let mode = chat.approval_mode().cycled(true);
-        // The resume confirm belongs to `run`: it goes when the mode does.
+        let before = chat.approval_mode();
+        let mode = before.cycled(true);
         let id = self.tab().focus;
+        // Already in `run` and blocked, one press asks whether to resume; the
+        // next one withdraws the question and leaves `run`.
+        let confirm = self.resume_confirm_pending(id);
+        if before == ApprovalMode::Run && self.open_resume_confirm(id) {
+            return Vec::new();
+        }
+        let waits = before == ApprovalMode::Run
+            && !confirm
+            && (self.panes.get(&id).and_then(PaneState::chat_state))
+                .is_some_and(ChatState::can_lift);
+        // The resume confirm belongs to `run`: it goes when the mode does.
         self.withdraw_resume_confirm(id);
         let Some(chat) = self.focused_state_mut().chat_mut() else {
             return Vec::new();
@@ -597,6 +608,9 @@ impl App {
             (ApprovalMode::Run, None) => APPROVAL_RUN_LINE.to_owned(),
             (ApprovalMode::Ask, _) => APPROVAL_ASK_LINE.to_owned(),
         });
+        if waits {
+            self.notice = Some(RESUME_LATER.to_owned());
+        }
         self.offer_resume(id);
         self.dirty = true;
         Vec::new()
