@@ -25,6 +25,7 @@ case "$1 $2" in
     done
     cat "$FIXTURES/$workflow.json" 2>/dev/null || { [ ! -e "$FIXTURES/api-down" ] && echo '[]'; }
     ;;
+  "api "*) cat "$FIXTURES/head" ;;
   "run view") cat "$FIXTURES/run-$3.json" ;;
   *) exit 1 ;;
 esac
@@ -78,6 +79,7 @@ plan="$(job 'Already green?' success)"
 new_case() {
   FIXTURES="$(mktemp -d "$scratch/case.XXXXXX")"
   export FIXTURES
+  echo "$sha" > "$FIXTURES/head"
   list_json ci.yml "1:$sha:main:push"
   run_json 1 completed "${ci_jobs[@]}"
   list_json macos.yml "2:$sha:main:schedule"
@@ -175,6 +177,29 @@ new_case
 list_json macos.yml
 GATE_QUIET=1 gate macos
 check "quiet mode says nothing when there is no green run" "$([ "$rc" -eq 1 ] && [ -z "$out" ]; echo $?)"
+
+# An unreadable answer about a run is never green.
+for bad in '' 'not json' '{}' '{"status":"completed","jobs":null}'; do
+  new_case
+  printf '%s' "$bad" > "$FIXTURES/run-2.json"
+  blocks "unreadable run view: '$bad'" "Could not read the jobs of macos.yml run 2"
+done
+
+# macos.yml can only be started on the head of main.
+never_dispatch() { # never_dispatch <name> <text the message must have>
+  gate ci macos
+  check "$1" "$([ "$rc" -eq 1 ] && grep -qF -- "$2" <<<"$out" && ! grep -qF 'workflow run macos.yml' <<<"$out"; echo $?)"
+}
+
+new_case
+list_json macos.yml
+echo "$other" > "$FIXTURES/head"
+never_dispatch "older commit: no dispatch suggested" "no longer the head of main"
+
+new_case
+list_json macos.yml
+rm "$FIXTURES/head"
+never_dispatch "unknown head: no dispatch suggested" "Could not read the head of main"
 
 # The required names are job names: renaming a job must fail here, not on
 # release day.

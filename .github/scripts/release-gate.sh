@@ -29,7 +29,7 @@ fail() {
 
 # check <ci|macos>
 check() {
-  local workflow events required ids id run bad state newest="" newest_state="" newest_bad=""
+  local workflow events required ids id run verdict state tip newest="" newest_state="" newest_bad=""
   case "$1" in
     ci)
       workflow=ci.yml
@@ -61,26 +61,34 @@ check() {
       echo "::warning::Could not read the jobs of $workflow run $id; trying the next run."
       continue
     fi
-    bad="$(jq -r --argjson required "$required" '
-      (($required - [.jobs[].name]) | map(. + ": missing"))
-      + [.jobs[]
-         | select(.name | test("^Real codex \\(") | not)
-         | select(.conclusion != "success")
-         | "\(.name): \(if (.conclusion // "") == "" then .status else .conclusion end)"]
-      | join(", ")' <<<"$run")"
-    if [ -z "$bad" ]; then
+    # Fails closed: only the word "green" passes, so an empty or unexpected
+    # answer never does. `set -e` is off here (check runs under `||`).
+    if ! verdict="$(jq -er --argjson required "$required" '
+      if type != "object" or (.jobs | type) != "array" or (.status | type) != "string"
+      then error("unexpected run")
+      else
+        (($required - [.jobs[].name]) | map(. + ": missing"))
+        + [.jobs[]
+           | select(.name | test("^Real codex \\(") | not)
+           | select(.conclusion != "success")
+           | "\(.name): \(if (.conclusion // "") == "" then .status else .conclusion end)"]
+        | if length == 0 then "green" else join(", ") end
+      end' <<<"$run")" || [ -z "$verdict" ]; then
+      echo "::warning::Could not read the jobs of $workflow run $id; trying the next run."
+      continue
+    fi
+    if [ "$verdict" = green ]; then
       echo "$workflow run $id is green for $sha on $branch."
       return 0
     fi
     state="$(jq -r .status <<<"$run")"
     # Report a run that is still going first, else the newest one.
     if [ -z "$newest" ] || { [ "$state" != completed ] && [ "$newest_state" = completed ]; }; then
-      newest=$id newest_state=$state newest_bad=$bad
+      newest=$id newest_state=$state newest_bad=$verdict
     fi
   done
 
   local head="$workflow has no green run for commit $sha on $branch."
-  local still="It counts only while $branch is still at that commit, so merge nothing until the release is out."
   if [ -n "$newest" ] && [ "$newest_state" != completed ]; then
     fail "$head Run $newest is still going ($newest_bad). Wait for it with: gh run watch $newest --repo $repo ; then run the release again."
   elif [ -n "$newest" ]; then
@@ -88,7 +96,14 @@ check() {
   elif [ "$1" = ci ]; then
     fail "$head CI starts by itself on a push to $branch: wait for it with 'gh run list --workflow ci.yml --commit $sha --repo $repo', then run the release again. A version commit pushed by the release workflow has no CI run."
   else
-    fail "$head Run: gh workflow run macos.yml --ref $branch --repo $repo ; wait for it to pass (gh run watch), then run the release again. $still"
+    # A hand-started run only tests the head of the branch.
+    if ! tip="$(gh api "repos/$repo/commits/$branch" --jq .sha)" || [ -z "$tip" ]; then
+      fail "$head Could not read the head of $branch: run the release again."
+    elif [ "$tip" = "$sha" ]; then
+      fail "$head Run: gh workflow run macos.yml --ref $branch --repo $repo ; wait for it to pass (gh run watch), then run the release again. It counts only while $branch is still at that commit, so merge nothing until the release is out."
+    else
+      fail "$head That commit is no longer the head of $branch, so macOS cannot be run on it. Release the new head instead: get it green, then tag it (or run the release again)."
+    fi
   fi
   return 1
 }
