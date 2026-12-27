@@ -91,7 +91,7 @@ const TOO_BIG: &str = "package.json is over 256 KiB, so its scripts cannot be sh
 const UNREADABLE: &str = "package.json cannot be read, so its scripts cannot be shown: nothing ran";
 const WORKSPACE: &str = "bun install and add in a workspace run scripts of its packages without showing them: add --ignore-scripts";
 // What the script block of an ask says when more runs than it can show.
-const INSTALL_NOTE: &str = "workspace: any scripts of its root and other packages run too and are not shown; --ignore-scripts skips them";
+const INSTALL_NOTE: &str = "workspace: any scripts of its root and other packages run too and are not shown; --ignore-scripts right after the verb skips them";
 const PNPM_NOTE: &str =
     "workspace: pnpm may install first, running scripts of the other packages, which are not shown";
 const SELECTED_NOTE: &str =
@@ -450,10 +450,11 @@ fn inspect(
     let request =
         parse_run(args, &manager.map_or_else(Vec::new, |p| package.names(p))).map_err(|why| {
             match why {
-                RunError::Shape(shape) => refusal_text(shape),
+                RunError::Shape(shape) => refusal_text(shape).into(),
                 // A program off the list may still run in a pane, with the user's yes.
-                RunError::Refused(allow::Refusal::Program) if pane => PROGRAM_PANE,
-                RunError::Refused(refusal) => refusal.text(),
+                RunError::Refused(allow::Refusal::Program) if pane => PROGRAM_PANE.into(),
+                RunError::Refused(allow::Refusal::Flag) => named_flag(args),
+                RunError::Refused(refusal) => refusal.text().into(),
             }
         })?;
     if request
@@ -470,6 +471,16 @@ fn inspect(
     bun_workspace(&request, &package, &root, &cwd)?;
     let pin = pin(&request, &package, &root, &cwd);
     Ok((request, root, cwd, pin))
+}
+
+/// The refusal of a flag, which names it and never its value.
+fn named_flag(call: &Value) -> Cow<'static, str> {
+    let words: Vec<String> = (call["args"].as_array().into_iter().flatten())
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    let program = call["program"].as_str().unwrap_or_default();
+    allow::flag_refusal(program, &words).map_or(allow::Refusal::Flag.text().into(), Cow::from)
 }
 
 /// The folder `cwd` as the ask names it: relative to `root`, `.` for the root
@@ -667,10 +678,13 @@ fn selects_workspaces(args: &[String], root: &Path, cwd: &Path) -> bool {
         let path = dir.join(".npmrc");
         exists(&path)
             && fs::read_to_string(&path).map_or(true, |text| {
-                text.lines().any(|line| {
-                    let line = line.trim_start();
-                    line.starts_with("workspace") || line.starts_with("include-workspace")
-                })
+                // npm drops a byte order mark, unquotes a key and expands
+                // `${VAR}` in it, so any mention counts, and so does what
+                // could spell one.
+                let text = text.to_lowercase();
+                ["workspace", "\\u", "${"]
+                    .iter()
+                    .any(|mark| text.contains(mark))
             })
     })
 }
@@ -688,7 +702,7 @@ fn bun_workspace(
             request.args.first().map(String::as_str),
             Some("install" | "add")
         )
-        || allow::skips_scripts(&request.args)
+        || allow::skips_scripts(request.program.name(), &request.args)
     {
         return Ok(());
     }
@@ -762,7 +776,9 @@ fn pin(request: &RunRequest, package: &Package, root: &Path, cwd: &Path) -> Opti
     let mut note = None;
     let mut before: Vec<String> = Vec::new();
     match verb {
-        Some("install" | "ci" | "add") if !allow::skips_scripts(&request.args) => {
+        Some("install" | "ci" | "add")
+            if !allow::skips_scripts(request.program.name(), &request.args) =>
+        {
             before = own(install);
             note = workspace().then_some(INSTALL_NOTE);
         }

@@ -237,7 +237,7 @@ async fn the_program_refusal_names_run_in_pane_only_when_the_turn_has_it() {
         ),
         (
             command("cargo", &["test", "--config", "x"], None),
-            "flag not allowed",
+            "flag not allowed: `--config` (a flag meant for the program goes after `--`)",
         ),
     ] {
         assert_eq!(refused(&w, call).await, (why.to_owned(), false));
@@ -261,7 +261,7 @@ async fn the_allow_list_refuses_before_the_ask() {
         ),
         (
             command("cargo", &["test", "--config", "x"], None),
-            "flag not allowed",
+            "flag not allowed: `--config` (a flag meant for the program goes after `--`)",
         ),
         (
             command("cargo", &["test", "/etc/passwd"], None),
@@ -1333,7 +1333,7 @@ async fn the_ask_shows_the_body_of_the_script_it_will_run() {
     };
     assert_eq!(
         script.as_deref(),
-        Some("prebuild: rm -rf dist\nbuild: tsc --noEmit")
+        Some("prebuild: rm -rf dist\nbuild: tsc\u{27e8}newline\u{27e9}  --noEmit")
     );
 }
 
@@ -1750,7 +1750,7 @@ fn note(text: &str) -> String {
 
 fn install_note() -> String {
     note(
-        "workspace: any scripts of its root and other packages run too and are not shown; --ignore-scripts skips them",
+        "workspace: any scripts of its root and other packages run too and are not shown; --ignore-scripts right after the verb skips them",
     )
 }
 
@@ -1971,8 +1971,23 @@ async fn an_install_in_a_workspace_says_more_runs_than_it_shows() {
             "{flag}"
         );
     }
-    std::fs::write(w.proj.join(".npmrc"), "workspaces=true\n").unwrap();
-    assert_eq!(ask("npm", &["run", "x"], None).await, Some(selected));
+    // npm drops a byte order mark and unquotes a key.
+    for npmrc in [
+        "workspaces=true\n",
+        "\u{feff}workspaces=true\n",
+        "\"workspaces\"=true\n",
+        "'workspace'=m\n",
+        "Include-Workspace-Root=true\n",
+        "\"work\\u0073paces\"=true\n",
+        "work${X?}spaces=true\n",
+    ] {
+        std::fs::write(w.proj.join(".npmrc"), npmrc).unwrap();
+        assert_eq!(
+            ask("npm", &["run", "x"], None).await,
+            Some(selected.clone()),
+            "{npmrc:?}"
+        );
+    }
     // pnpm reads its own file.
     std::fs::write(w.proj.join("pnpm-workspace.yaml"), "packages:\n  - m\n").unwrap();
     assert_eq!(
@@ -2821,4 +2836,35 @@ async fn an_empty_cwd_is_the_same_call_as_none() {
         seen.push(asks.asked());
     }
     assert_eq!(seen[0], seen[1]);
+}
+
+// `--loglevel` takes `--ignore-scripts` as its value and the scripts run.
+#[tokio::test]
+async fn a_swallowed_ignore_scripts_still_shows_the_scripts() {
+    let w = world();
+    package(&w, r#"{"postinstall": "a"}"#);
+    for flag in ["--loglevel", "--logl"] {
+        assert_eq!(
+            script_of(&w, "npm", &["ci", flag, "--ignore-scripts"])
+                .await
+                .as_deref(),
+            Some("postinstall: a"),
+            "{flag}"
+        );
+    }
+}
+
+// The refusal names the flag, never its value.
+#[tokio::test]
+async fn a_refused_flag_is_named() {
+    let w = world();
+    package(&w, r#"{"test": "a"}"#);
+    let call = command("npm", &["test", "--cache=AAAAZZZZ"], None);
+    assert_eq!(
+        refused(&w, call).await,
+        (
+            "flag not allowed: `--cache` (a flag meant for the script goes after `--`)".into(),
+            false
+        )
+    );
 }

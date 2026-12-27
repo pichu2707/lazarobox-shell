@@ -62,7 +62,8 @@ impl Program {
 }
 
 /// Why a call is refused before anything starts. The text is fixed and never
-/// echoes the call, so it may go back to a model.
+/// echoes the call, so it may go back to a model. The one exception is
+/// [`flag_refusal`], which names the flag, never its value.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Refusal {
     Program,
@@ -332,28 +333,29 @@ fn registry_package(spec: &str) -> bool {
         })
 }
 
-/// Whether the install `args` end up with `--ignore-scripts` on: the flag is
-/// there and nothing turns it off again (`--ignore-scripts=false`,
-/// `--no-ignore-scripts`).
-pub fn skips_scripts(args: &[String]) -> bool {
-    args.iter()
-        .take_while(|arg| *arg != "--")
-        .any(|arg| arg == "--ignore-scripts")
-        && !args.iter().any(|arg| undoes_skip(arg))
+/// Whether the install `args` surely end up with `--ignore-scripts` on. For
+/// npm, pnpm and yarn the flag counts only right after the verb: further on a
+/// flag that takes a value can swallow it (`--loglevel --ignore-scripts`).
+/// bun's flags take none. Nothing later may turn it off again
+/// (`--ignore-scripts=false`, `--no-ignore-scripts`).
+pub fn skips_scripts(program: &str, args: &[String]) -> bool {
+    let flag = |arg: &String| arg == "--ignore-scripts";
+    let there = match program {
+        "bun" => args.iter().any(flag),
+        _ => args.get(1).is_some_and(flag),
+    };
+    there && !args.iter().any(|arg| !flag(arg) && undoes_skip(arg))
 }
 
 /// Whether `arg` may turn `--ignore-scripts` off again. npm takes a flag with
-/// one dash or shortened (`--no-ig`, `--ignore-s=false`).
+/// one dash, shortened or behind any number of `no-` (`--no-ig`,
+/// `--ignore-s=false`), so any such spelling of it counts.
 fn undoes_skip(arg: &str) -> bool {
-    let Some(flag) = arg.starts_with('-').then(|| arg.trim_start_matches('-')) else {
-        return false;
-    };
-    let (name, value) = match flag.split_once('=') {
-        Some((name, value)) => (name.replace('_', "-"), Some(value)),
-        None => (flag.replace('_', "-"), None),
-    };
-    (name.starts_with("no-ig") && "no-ignore-scripts".starts_with(&name))
-        || (value.is_some() && name.starts_with("ig") && "ignore-scripts".starts_with(&name))
+    long_name(&arg.replace('_', "-")).is_some_and(|(name, no)| {
+        name.starts_with("ig")
+            && "ignore-scripts".starts_with(name)
+            && (no || arg.contains('=') || arg != "--ignore-scripts")
+    })
 }
 
 /// Whether `arg` may select workspaces, as npm reads it: `-w`, `-ws`,
@@ -398,9 +400,10 @@ fn verb(program: Program, args: &[String], scripts: &[String]) -> Result<(), Ref
             // (`yarn run bash -c x`), and the body of an npm script is read
             // when it runs: only a declared script is a script, and the
             // prompt shows its body.
-            Some("run") => args
-                .get(1)
-                .is_some_and(|script| scripts.iter().any(|known| known == script)),
+            // A name led by `-` is read as a flag, and another script runs.
+            Some("run") => args.get(1).is_some_and(|script| {
+                !script.starts_with('-') && scripts.iter().any(|known| known == script)
+            }),
             Some("install" | "ci") => args[1..].iter().all(|arg| arg.starts_with('-')),
             _ => false,
         },
@@ -421,25 +424,95 @@ fn verb(program: Program, args: &[String], scripts: &[String]) -> Result<(), Ref
 }
 
 fn flags(program: Program, args: &[String]) -> Result<(), Refusal> {
-    if program == Program::Bun && !bun_flags(args) {
-        return Err(Refusal::Flag);
+    match denied_word(program, args) {
+        Some(_) => Err(Refusal::Flag),
+        None => Ok(()),
+    }
+}
+
+/// The first word of `args` that `program` may not take.
+fn denied_word(program: Program, args: &[String]) -> Option<&String> {
+    if program == Program::Bun
+        && let Some(word) = bun_refused(args)
+    {
+        return Some(word);
+    }
+    let node = matches!(program, Program::Npm | Program::Pnpm | Program::Yarn);
+    // What follows `--` of an install is read as packages, and pnpm may read
+    // flags there again.
+    if node
+        && matches!(args.first().map(String::as_str), Some("install" | "ci"))
+        && let Some(word) = args[1..].iter().find(|arg| dashes(arg))
+    {
+        return Some(word);
     }
     let mut end = args
         .iter()
         .position(|a| a == "--" || (program == Program::Go && a == "-args"));
-    // nopt may read the `--` after a `--no-` flag as its value.
-    if program == Program::Npm && end.is_some_and(|at| at > 0 && negated(&args[at - 1])) {
+    // A flag before the terminator may read it as its value: nopt after a
+    // `--no-` flag, go after any flag that takes one.
+    if end.is_some_and(|at| {
+        let before = at.checked_sub(1).map(|at| &args[at]);
+        before.is_some_and(|before| match program {
+            Program::Npm => negated(before),
+            Program::Go => before.starts_with('-') && !before.contains('='),
+            _ => false,
+        })
+    }) {
         end = None;
     }
-    let own = &args[..end.unwrap_or(args.len())];
-    let denied = own.iter().any(|arg| match program {
-        Program::Cargo => named(arg, CARGO_DENIED, CARGO_ATTACHED),
-        Program::Go => go_flag(arg).is_some_and(|flag| GO_DENIED.contains(&flag)),
-        Program::Pytest | Program::Python3 => false,
-        Program::Bun => named(arg, BUN_DENIED, BUN_ATTACHED) || global_bundle(arg),
-        Program::Npm | Program::Pnpm | Program::Yarn => node_denied(arg),
-    });
-    if denied { Err(Refusal::Flag) } else { Ok(()) }
+    args[..end.unwrap_or(args.len())]
+        .iter()
+        .find(|arg| match program {
+            Program::Cargo => named(arg, CARGO_DENIED, CARGO_ATTACHED),
+            Program::Go => go_flag(arg).is_some_and(|flag| GO_DENIED.contains(&flag)),
+            Program::Pytest | Program::Python3 => false,
+            Program::Bun => named(arg, BUN_DENIED, BUN_ATTACHED) || global_bundle(arg),
+            Program::Npm | Program::Pnpm | Program::Yarn => node_denied(arg),
+        })
+}
+
+/// A word of dashes only.
+fn dashes(arg: &str) -> bool {
+    !arg.is_empty() && arg.chars().all(|c| c == '-')
+}
+
+/// The most characters of a flag that its refusal names.
+const NAMED_FLAG: usize = 40;
+
+/// The text of [`Refusal::Flag`] for this call: it names the flag, without
+/// its value, in plain ASCII and cut. `None` when no flag is refused.
+pub fn flag_refusal(program: &str, args: &[String]) -> Option<String> {
+    let program = Program::parse(program)?;
+    let word = denied_word(program, args).or_else(|| {
+        matches!(program, Program::Pytest | Program::Python3)
+            .then(|| args.iter().find(|arg| arg.starts_with('@')))
+            .flatten()
+    })?;
+    let name = word.split('=').next().unwrap_or(word);
+    let mut shown: String = name
+        .chars()
+        .take(NAMED_FLAG)
+        .map(|c| if c.is_ascii_graphic() { c } else { '?' })
+        .collect();
+    if name.chars().count() > NAMED_FLAG {
+        shown.push('\u{2026}');
+    }
+    let verb = args.first().map(String::as_str);
+    let after = match program {
+        Program::Cargo => Some("program"),
+        Program::Npm | Program::Pnpm | Program::Yarn => {
+            (!matches!(verb, Some("install" | "ci"))).then_some("script")
+        }
+        Program::Bun => (verb == Some("run")).then_some("script"),
+        _ => None,
+    };
+    // With a `--` already there, the flag swallowed it or was refused anyway.
+    let hint = after
+        .filter(|_| !args.iter().any(|arg| arg == "--"))
+        .map(|what| format!(" (a flag meant for the {what} goes after `--`)"))
+        .unwrap_or_default();
+    Some(format!("{}: `{shown}`{hint}", Refusal::Flag.text()))
 }
 
 /// The name of a flag word without its dashes, `no-` chain and value, and
@@ -504,20 +577,20 @@ fn node_denied(arg: &str) -> bool {
         && NODE_DENIED.iter().any(|flag| flag.starts_with(name))
 }
 
-/// Whether every flag of a `bun test`, `install` or `add` is on its list, in
-/// any position. What follows the script of a `bun run` goes to the script,
+/// The first flag of a `bun test`, `install` or `add` that is not on its list,
+/// in any position. What follows the script of a `bun run` goes to the script,
 /// which [`flags`] judges like the other managers'.
-fn bun_flags(args: &[String]) -> bool {
+fn bun_refused(args: &[String]) -> Option<&String> {
     let (lists, valued): (&[&[&str]], bool) = match args.first().map(String::as_str) {
         Some("test") => (&[BUN_TEST_FLAGS], true),
         Some("install") => (&[BUN_INSTALL_FLAGS], false),
         Some("add") => (&[BUN_INSTALL_FLAGS, BUN_ADD_FLAGS], false),
-        _ => return true,
+        _ => return None,
     };
     args.iter()
         .skip(1)
         .filter(|arg| arg.starts_with('-'))
-        .all(|arg| {
+        .find(|arg| {
             // Only the test runner's flags take a value: `--bail=2`.
             let name = match arg.split_once('=') {
                 Some((name, _)) if valued => name,
@@ -525,7 +598,7 @@ fn bun_flags(args: &[String]) -> bool {
             };
             // `--` itself is harmless to the test runner: what follows it is
             // judged all the same.
-            (valued && name == "--") || lists.iter().any(|list| list.contains(&name))
+            !(lists.iter().any(|list| list.contains(&name)) || valued && name == "--")
         })
 }
 
@@ -936,11 +1009,11 @@ mod tests {
             "--no-ig",
         ] {
             let args = argv(&["install", "--ignore-scripts", other]);
-            assert!(!skips_scripts(&args), "{other}");
+            assert!(!skips_scripts("npm", &args), "{other}");
         }
         for other in ["--ignore-scripts", "--ignore-optional", "--no-audit"] {
             let args = argv(&["install", "--ignore-scripts", other]);
-            assert!(skips_scripts(&args), "{other}");
+            assert!(skips_scripts("npm", &args), "{other}");
         }
     }
 
@@ -1071,12 +1144,14 @@ mod tests {
     // What follows a bare `--` goes to the script, not to the manager.
     #[test]
     fn ignore_scripts_counts_only_before_the_terminator() {
-        assert!(!skips_scripts(&argv(&[
-            "install",
-            "--",
-            "--ignore-scripts"
-        ])));
-        assert!(skips_scripts(&argv(&["install", "--ignore-scripts", "--"])));
+        assert!(!skips_scripts(
+            "npm",
+            &argv(&["install", "--", "--ignore-scripts"])
+        ));
+        assert!(skips_scripts(
+            "npm",
+            &argv(&["install", "--ignore-scripts", "--"])
+        ));
     }
 
     #[test]
@@ -1102,6 +1177,100 @@ mod tests {
     fn yarn_says_it_runs_both_its_rc_files() {
         let files = runs_files("yarn").unwrap();
         assert!(files.contains(".yarnrc ") && files.contains(".yarnrc.yml"));
+    }
+
+    // A flag that takes a value swallows the next word, so only the word
+    // right after the verb is surely the flag.
+    #[test]
+    fn node_managers_skip_scripts_only_right_after_the_verb() {
+        for program in ["npm", "pnpm", "yarn"] {
+            for args in [
+                &["ci", "--loglevel", "--ignore-scripts"][..],
+                &["install", "--logl", "--ignore-scripts"],
+                &["install", "--no-audit", "--ignore-scripts"],
+                &["install", "--ignore-scripts", "--no-no-no-ig"],
+                &["install", "--ignore-scripts", "--No-ignore-scripts"],
+            ] {
+                assert!(!skips_scripts(program, &argv(args)), "{program} {args:?}");
+            }
+            for args in [
+                &["install", "--ignore-scripts"][..],
+                &["ci", "--ignore-scripts", "--no-audit"],
+            ] {
+                assert!(skips_scripts(program, &argv(args)), "{program} {args:?}");
+            }
+        }
+        // bun's flags take no value.
+        assert!(skips_scripts(
+            "bun",
+            &argv(&["add", "zod", "--ignore-scripts"])
+        ));
+    }
+
+    // `npm run --if-present deploy` runs `deploy`, whatever key is shown.
+    #[test]
+    fn a_script_name_that_is_a_flag_is_refused() {
+        let scripts = argv(&["--if-present", "-x", "deploy"]);
+        for program in ["npm", "pnpm", "yarn"] {
+            for name in ["--if-present", "-x"] {
+                assert_eq!(
+                    check(program, &argv(&["run", name, "deploy"]), &scripts),
+                    Err(Refusal::Verb),
+                    "{program} {name}"
+                );
+            }
+        }
+    }
+
+    // What follows `--` of an install is read as packages, or as flags again.
+    #[test]
+    fn an_install_takes_no_terminator() {
+        for program in ["npm", "pnpm", "yarn"] {
+            for args in [
+                &["install", "--", "-x"][..],
+                &["install", "--loglevel", "--", "--dir=x"],
+                &["ci", "---"],
+                &["install", "-"],
+            ] {
+                assert_eq!(refused(program, args), Refusal::Flag, "{program} {args:?}");
+            }
+        }
+    }
+
+    // go reads `--` or `-args` as the value of the flag before it.
+    #[test]
+    fn go_reads_past_a_terminator_that_a_flag_swallows() {
+        for args in [
+            &["test", "-run", "--", "-exec=false"][..],
+            &["test", "-run", "-args", "-toolexec=x"],
+            &["build", "-o", "--", "-overlay=x"],
+        ] {
+            assert_eq!(refused("go", args), Refusal::Flag, "{args:?}");
+        }
+        pass("go", &["test", "./...", "--", "-exec"]);
+        pass("go", &["test", "-args", "-exec"]);
+        pass("go", &["test", "-count=1", "--", "-exec"]);
+    }
+
+    #[test]
+    fn a_refused_flag_is_named_without_its_value() {
+        let say = |program: &str, args: &[&str]| flag_refusal(program, &argv(args)).unwrap();
+        assert_eq!(
+            say("npm", &["test", "--no-cache"]),
+            "flag not allowed: `--no-cache` (a flag meant for the script goes after `--`)"
+        );
+        let secret = say("npm", &["install", "--//h/:_authToken=AAAAZZZZ"]);
+        assert!(secret.contains("`--//h/:_authToken`") && !secret.contains("AAAA"));
+        let long = say("pnpm", &["test", &format!("--config.{}", "x".repeat(200))]);
+        assert!(long.len() < 200 && long.contains('\u{2026}'), "{long}");
+        let odd = say("cargo", &["test", "-Z\u{1b}]\u{202e}"]);
+        assert!(odd.is_ascii(), "{odd}");
+        // bun's test, install and add read flags after `--` too.
+        assert_eq!(
+            say("bun", &["test", "--", "--cwd=x"]),
+            "flag not allowed: `--cwd`"
+        );
+        assert_eq!(flag_refusal("npm", &argv(&["test"])), None);
     }
 
     #[test]

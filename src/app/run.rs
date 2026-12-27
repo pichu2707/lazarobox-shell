@@ -1038,9 +1038,9 @@ impl App {
             } => Some(ApprovalPrompt {
                 target: "Change folder?".to_owned(),
                 command: if *checking {
-                    format!("checking {}…", sanitize::clean(&to.to_string_lossy()))
+                    format!("checking {}…", sanitize::visible(&to.to_string_lossy()))
                 } else {
-                    format!("{from} -> {}", sanitize::clean(&to.to_string_lossy()))
+                    format!("{from} -> {}", sanitize::visible(&to.to_string_lossy()))
                 },
                 keys: if *checking {
                     FOLDER_CHECKING_KEYS
@@ -1076,7 +1076,7 @@ impl App {
         Some(match state.effective_cwd() {
             Some(cwd) => format!(
                 "{verb} in pane {number} ({})",
-                sanitize::clean(&self.home_label(cwd))
+                sanitize::visible(&self.home_label(cwd))
             ),
             None => format!("{verb} in pane {number}"),
         })

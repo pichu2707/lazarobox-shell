@@ -270,6 +270,27 @@ impl Utf8Stream {
     }
 }
 
+/// `text` as one line with nothing taken out, for what the user approves:
+/// newlines, tabs, controls, escapes, format and invisible characters and
+/// spaces that are not the ASCII one are written as `⟨U+001B⟩`. [`clean`]
+/// drops them instead, and after `ESC ]` it drops ordinary text too, which a
+/// shell would still run.
+pub(crate) fn visible(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        let hidden = c.is_control() || is_format(c) || is_filler(c);
+        match c {
+            '\n' => out.push_str("⟨newline⟩"),
+            '\t' => out.push_str("⟨tab⟩"),
+            _ if hidden || (c != ' ' && c.is_whitespace()) => {
+                out.push_str(&format!("⟨U+{:04X}⟩", u32::from(c)));
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 /// Sanitizes a whole string.
 pub fn clean(text: &str) -> String {
     let mut sanitizer = StreamSanitizer::new();

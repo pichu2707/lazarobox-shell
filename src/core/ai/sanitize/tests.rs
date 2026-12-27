@@ -522,3 +522,32 @@ fn filler_set_covers_blanks_and_selectors_but_not_format_or_text() {
         assert!(!is_filler(c), "{:04x} must not be a filler", c as u32);
     }
 }
+// What a user approves is shown with nothing taken out.
+#[test]
+fn visible_writes_out_what_would_not_show() {
+    assert_eq!(
+        visible("echo ok; : \u{1b}]; echo HIDDEN"),
+        "echo ok; : \u{27e8}U+001B\u{27e9}]; echo HIDDEN"
+    );
+    assert_eq!(
+        visible("a #\nb\tc\rd"),
+        "a #\u{27e8}newline\u{27e9}b\u{27e8}tab\u{27e9}c\u{27e8}U+000D\u{27e9}d"
+    );
+    for c in [
+        '\u{1}',
+        '\u{7f}',
+        '\u{9d}',
+        '\u{202e}',
+        '\u{200b}',
+        '\u{feff}',
+        '\u{fe0f}',
+        '\u{2800}',
+        '\u{a0}',
+        '\u{3000}',
+        '\u{e0041}',
+    ] {
+        let shown = visible(&format!("a{c}b"));
+        assert_eq!(shown, format!("a\u{27e8}U+{:04X}\u{27e9}b", u32::from(c)));
+    }
+    assert_eq!(visible("cafe \u{e9} \u{1f600}"), "cafe \u{e9} \u{1f600}");
+}
