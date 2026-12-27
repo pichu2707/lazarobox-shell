@@ -14,6 +14,8 @@ baseline.
 
 - **`run_command` accepts `bun` (#1131).** `test`, `run <script declared in package.json>`, `install` and `add <package...>`. `bun add` takes registry names only (optional scope and version or tag), always asks for `y` and warns about install scripts like an install. `test`, `install` and `add` accept a short list of flags, so none can change the folder, config or registry, load code, install globally or trust scripts. In the sandbox bun gets nothing under `~/.bun/install`: its package cache lives in the run's private temporary folder and is removed with it, so what a run downloads is shared with no other run and each install downloads again. A run can still edit the project's existing `node_modules`, including files your own `bun install` hardlinked to your cache. The prompt shows what bun will run or nothing is asked: a `package.json` that is not strict JSON or repeats a key is refused, only a script with a command counts as declared, and `bun install` and `add` in a workspace need `--ignore-scripts`.
 
+## [1.65.2] - 2026-12-27
+
 ### Changed
 
 - **A new chat no longer talks about GitHub or git.** The `Type /github to let this chat read ...` hint is gone, and no chat reads the folder's `origin` until you type `/github`. The command is listed in the chat keys of the README and on the **GitHub** row of the menu.
@@ -3688,7 +3690,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.65.1...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.65.2...HEAD
+[1.65.2]: https://github.com/pichu2707/lazarobox-shell/compare/v1.65.1...v1.65.2
 [1.65.1]: https://github.com/pichu2707/lazarobox-shell/compare/v1.65.0...v1.65.1
 [1.65.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.64.0...v1.65.0
 [1.64.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.63.0...v1.64.0
