@@ -115,19 +115,24 @@ pub enum LocalCmd {
         answer: bool,
         notes: Vec<LocalNote>,
     },
-    /// Read the task board of the repo of `cwd`.
+    /// Read the task board of `cwd`: the one of its repository or, in a folder
+    /// with none, of the folder. `root` is where a board that is open has its
+    /// tasks: with `cwd` leading elsewhere by now, the read is refused.
     TasksLoad {
         pane: PaneId,
         cwd: String,
+        root: Option<PathBuf>,
         /// The board that asked; the answer carries it back.
         seq: u64,
     },
-    /// Write the task board of the repo of `cwd`. `.lzr/` is created here, on
+    /// Write the task board of `cwd` in `root`, the folder it was read from;
+    /// refused when `cwd` leads elsewhere by now. `.lzr/` is created here, on
     /// the first save, never at load. The store carries the `rev` it was read
     /// at: a file written since is a conflict, not overwritten.
     TasksSave {
         pane: PaneId,
         cwd: String,
+        root: PathBuf,
         store: Store,
         /// The board that saved (0 when none was open); the answer carries
         /// it back, so a board only takes the answers to its own saves.
@@ -282,8 +287,15 @@ pub enum LocalReply {
         /// The board a load answers; `0` for a save.
         seq: u64,
         /// The repository whose tasks file this is about: the main checkout
-        /// for a linked worktree. `None` when there is none or it is unknown.
+        /// for a linked worktree, or the folder of a `plain` board. `None`
+        /// when it is refused or unknown.
         repo: Option<PathBuf>,
+        /// The tasks are of a folder with no repository.
+        plain: bool,
+        /// A folder the user must hear of: the one a `plain` board was opened
+        /// in when its tasks are those of a folder above, or in a repository
+        /// the folder on the way to its root that kept tasks of its own.
+        other: Option<PathBuf>,
         reply: TasksReply,
     },
     Failed {
@@ -295,8 +307,8 @@ pub enum LocalReply {
 /// What the tasks file gave or took.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum TasksReply {
-    /// Outside a git repository: there is no board.
-    NoRepo,
+    /// The folder takes no tasks (it is too broad): why.
+    Refused(String),
     /// The file as read; an empty store when there is none yet.
     Loaded(Store),
     /// The file cannot be used: read-only, and it was not written.
@@ -345,12 +357,16 @@ impl LocalCmd {
                 pane: *pane,
                 seq: *seq,
                 repo: None,
+                plain: false,
+                other: None,
                 reply: TasksReply::Failed(failure),
             },
             Self::TasksSave { pane, seq, .. } => LocalReply::Tasks {
                 pane: *pane,
                 seq: *seq,
                 repo: None,
+                plain: false,
+                other: None,
                 reply: TasksReply::Failed(failure),
             },
             _ => LocalReply::Failed {
@@ -1055,6 +1071,7 @@ mod tests {
         let load = LocalCmd::TasksLoad {
             pane: PaneId::FIRST,
             cwd: "/r".into(),
+            root: None,
             seq: 4,
         };
         assert_eq!(
@@ -1063,12 +1080,15 @@ mod tests {
                 pane: PaneId::FIRST,
                 seq: 4,
                 repo: None,
+                plain: false,
+                other: None,
                 reply: TasksReply::Failed(failure.clone()),
             }
         );
         let save = LocalCmd::TasksSave {
             pane: PaneId::FIRST,
             cwd: "/r".into(),
+            root: "/r".into(),
             store: Store::empty(),
             seq: 6,
         };
@@ -1078,6 +1098,8 @@ mod tests {
                 pane: PaneId::FIRST,
                 seq: 6,
                 repo: None,
+                plain: false,
+                other: None,
                 reply: TasksReply::Failed(failure),
             }
         );

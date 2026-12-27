@@ -9,12 +9,13 @@ use super::{
 use crate::core::ai::{
     chat::{
         approval::{
-            Approval, ApprovalAsk, ApprovalPrompt, BUSY, CONSENT_KEYS, EXTERNAL_KEYS,
+            Approval, ApprovalAsk, ApprovalPrompt, BUSY, CONSENT_KEYS, EXEC_TARGET, EXTERNAL_KEYS,
             FOLDER_CHECKING_KEYS, FOLDER_KEYS, FULL_SCREEN, HALF_TYPED, HELD_ALONE_KEYS, HELD_KEYS,
             ISSUE_DRAFT_KEYS, JUDGE_KEYS, LIMIT_KEYS, LimitFile, MULTI_LINE, NO_CWD, NON_UTF8,
-            OUTSIDE_KEYS, Origin, PANES_KEYS, Press, READ_KEYS, RUN_CANCELLED, RUN_KEYS, RUNNING,
-            Reply, SEARCH_KEYS, TYPE_KEYS, YOURS, drive_grant_prompt, exec_notice, grant_prompt,
-            may_run_on_y, resume_prompt, run_sent_line, tool_grant_prompt, without_pane_state,
+            NOTE_MARK, OUTSIDE_KEYS, Origin, PANES_KEYS, Press, READ_KEYS, RUN_CANCELLED, RUN_KEYS,
+            RUNNING, Reply, SEARCH_KEYS, TYPE_KEYS, YOURS, drive_grant_prompt, exec_notice,
+            grant_prompt, may_run_on_y, resume_prompt, run_sent_line, tool_grant_prompt,
+            without_pane_state,
         },
         approval_rows::fits,
         engine::{CallId, Decision},
@@ -33,6 +34,9 @@ const NO_COMMAND: &str = "No runnable command in the last answer";
 const NO_SHELL: &str = "No shell pane in this tab";
 const TARGET_GONE: &str = "That pane is gone: press p to pick another";
 const ONLY_SHELL: &str = "No other shell pane in this tab";
+const NO_OTHER_TAKES: &str = "No other shell pane can take this command";
+/// Why the board holds a question that offers a new shell.
+const NEW_SHELL_HELD: &str = "open the chat to open a new shell";
 /// What a shell with no bracketed paste cannot take, and why.
 const NO_PASTE: [(char, &str); 2] = [
     ('\n', "the shell cannot take a multi-line command safely"),
@@ -322,12 +326,19 @@ impl App {
     /// why not; then, and for a command the user opened, it is typed into the
     /// target pane when that pane is in sight, and stays asked when it is not.
     fn approve_run(&mut self, id: PaneId) -> Vec<Effect> {
+        if self.offers_shell(id) {
+            return self.open_shell_for_run(id);
+        }
         let Some(target) = self.own_target(id) else {
             // The target is gone: the confirm stays so `p` can pick another.
             let gone = [TARGET_GONE, NO_SHELL][usize::from(self.own_shells(id).is_empty())];
             self.notice = Some(gone.to_owned());
             return Vec::new();
         };
+        if let Some(notice) = self.moved_held(id, target) {
+            self.notice = Some(notice);
+            return Vec::new();
+        }
         let blocker = self.run_blocker(id, target);
         if let (Some(why), true) = (blocker, self.tasks.is_some()) {
             self.say_held(id, target, why);
@@ -360,9 +371,8 @@ impl App {
         }
         let busy = hidden && pty.is_some_and(|pty| pty.busy);
         match approval.call() {
-            Some(_) => {
-                (self.y_run_blocker(chat, target, approval.ask(), command)).or(busy.then_some(BUSY))
-            }
+            Some(_) => (self.y_run_blocker(chat, Some(target), approval.ask(), command))
+                .or(busy.then_some(BUSY)),
             None => hidden.then_some(YOURS),
         }
     }
@@ -370,23 +380,25 @@ impl App {
     /// Why `y` cannot run `command` in `target` and types it instead: the
     /// policy hook, what the write step or the settle could not handle, and
     /// the user's own line, which the Enter would run with it. The turn's
-    /// limit, the focus and the shown tab are for runs nobody approved.
-    fn y_run_blocker(
+    /// limit, the focus and the shown tab are for runs nobody approved. With
+    /// no `target`, a shell that is not open yet: what holds for any shell.
+    pub(super) fn y_run_blocker(
         &self,
         chat: PaneId,
-        target: PaneId,
+        target: Option<PaneId>,
         ask: &ApprovalAsk,
         command: &str,
     ) -> Option<&'static str> {
-        let pty = self.panes.get(&target).and_then(PaneState::pty);
+        let pty = (target.and_then(|id| self.panes.get(&id))).and_then(PaneState::pty);
         let blocked =
             (self.panes.get(&chat).and_then(PaneState::chat_state)).and_then(ChatState::run_block);
         if let Err(why) = may_run_on_y(ask, blocked, self.run_policy) {
             return Some(why);
         }
+        let no_cwd = target.is_some() && pty.is_none_or(|pty| pty.proc_cwd.is_none());
         Some(if command.contains('\n') {
             MULTI_LINE
-        } else if !self.cwd_readable || pty.is_none_or(|pty| pty.proc_cwd.is_none()) {
+        } else if !self.cwd_readable || no_cwd {
             NO_CWD
         } else if pty.is_some_and(|pty| pty.run.is_some()) {
             RUNNING
@@ -467,7 +479,7 @@ impl App {
 
     /// Every check of [`typed_bytes`](Self::typed_bytes), which writes nothing:
     /// a prompt asks it too, so what it offers is never refused after `y`.
-    fn writable(&self, target: PaneId, command: &str) -> Result<Command, Refused> {
+    pub(super) fn writable(&self, target: PaneId, command: &str) -> Result<Command, Refused> {
         let command = validate(command).map_err(|refusal| Refused {
             notice: format!("Command refused: {}", refusal.reason()),
             reason: if CONTINUATION.contains(&refusal.reason()) {
@@ -526,32 +538,53 @@ impl App {
         }
     }
 
-    /// `p`: the next shell pane of the tab becomes the target, with wrap.
+    /// The shell panes of the tab of chat `id` that can take `command` now.
+    pub(super) fn takers(&self, id: PaneId, command: &str) -> Vec<PaneId> {
+        let mut shells = self.own_shells(id);
+        shells.retain(|pane| self.writable(*pane, command).is_ok());
+        shells
+    }
+
+    /// `p`: the next stop becomes the target, with wrap: the shell panes of
+    /// the tab that can take the command, and the offer of a new shell where
+    /// the question has one.
     fn cycle_run_target(&mut self, id: PaneId) {
-        let shells = self.own_shells(id);
-        let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
+        let Some(chat) = self.panes.get(&id).and_then(PaneState::chat_state) else {
             return;
         };
         // Only a command has a target pane to pick.
-        if !matches!(
-            chat.approvals().pending().map(Approval::ask),
-            Some(ApprovalAsk::Run { .. })
-        ) {
+        let Some(approval) = chat.approvals().pending() else {
             return;
+        };
+        let ApprovalAsk::Run { command } = approval.ask() else {
+            return;
+        };
+        let offer = chat.run_offer() == Some(approval.id());
+        let current = chat.run_target();
+        let shells = self.own_shells(id);
+        let takers = self.takers(id, command);
+        // Every stop in order, `None` for the offer.
+        let mut stops: Vec<Option<PaneId>> = shells.iter().copied().map(Some).collect();
+        stops.extend(offer.then_some(None));
+        if let Some(at) = stops.iter().position(|stop| *stop == current) {
+            stops.rotate_left(at + 1);
         }
-        let next = match chat
-            .run_target()
-            .and_then(|t| shells.iter().position(|p| *p == t))
-        {
-            Some(at) => shells.get((at + 1) % shells.len()),
-            None => shells.first(),
+        let next = (stops.into_iter())
+            .filter(|stop| *stop != current)
+            .find(|stop| stop.is_none_or(|pane| takers.contains(&pane)));
+        let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
+            return;
         };
         match next {
-            Some(_) if shells.len() == 1 && chat.run_target() == next.copied() => {
-                self.notice = Some(ONLY_SHELL.to_owned());
+            Some(next) => chat.set_run_target(next),
+            None => {
+                let why = match shells.len() {
+                    0 if !offer => NO_SHELL,
+                    1 if current == shells.first().copied() => ONLY_SHELL,
+                    _ => NO_OTHER_TAKES,
+                };
+                self.notice = Some(why.to_owned());
             }
-            Some(next) => chat.set_run_target(Some(*next)),
-            None => self.notice = Some(NO_SHELL.to_owned()),
         }
     }
 
@@ -628,15 +661,28 @@ impl App {
     pub(super) fn held_runs(&self) -> Vec<Held> {
         let held = |(id, ask)| {
             let blocker = |target| self.run_blocker(id, target);
-            let why = (self.own_target(id)).map_or(Some(TARGET_GONE), blocker)?;
+            let gone = [TARGET_GONE, NEW_SHELL_HELD][usize::from(self.offers_shell(id))];
+            let why = (self.own_target(id)).map_or(Some(gone), blocker)?;
             Some((id, ask, why))
         };
         self.asked_runs().filter_map(held).collect()
     }
 
-    /// The shell panes of the tab of chat `id`, in layout order.
+    /// The shell panes of the tab of chat `id` that may take a command, in
+    /// layout order.
     fn own_shells(&self, id: PaneId) -> Vec<PaneId> {
-        (self.tab_of(id)).map_or_else(Vec::new, |tab| self.shell_panes_in(tab))
+        (self.tab_of(id)).map_or_else(Vec::new, |tab| self.command_panes_in(tab))
+    }
+
+    /// [`shell_panes_in`](Self::shell_panes_in) without the terminal agents:
+    /// a command typed into one would reach the agent, with no prompt.
+    pub(super) fn command_panes_in(&self, tab: &Tab) -> Vec<PaneId> {
+        let agent = |pane: &PaneId| {
+            (self.panes.get(pane).and_then(PaneState::pty)).is_some_and(|pty| pty.agent.is_some())
+        };
+        let mut shells = self.shell_panes_in(tab);
+        shells.retain(|pane| !agent(pane));
+        shells
     }
 
     /// Where the pending command of chat `id` runs: a shell of its own tab,
@@ -675,9 +721,13 @@ impl App {
     /// `default_run_target` for any tab: a chat that is not on screen types
     /// into the shells of its own tab.
     pub(super) fn default_run_target_in(&self, tab: &Tab) -> Option<PaneId> {
-        let shells = self.shell_panes_in(tab);
+        // A new shell that never showed a prompt is not where a command goes by
+        // itself (it may hold a question), unless it is the only one.
+        let shells = self.command_panes_in(tab);
+        let ready = |pane: &PaneId| shells.contains(pane) && !self.is_unready(*pane);
         tab.last_shell
-            .filter(|pane| shells.contains(pane))
+            .filter(|pane| ready(pane))
+            .or_else(|| shells.iter().copied().find(|pane| ready(pane)))
             .or_else(|| shells.first().copied())
     }
 
@@ -698,6 +748,9 @@ impl App {
         let approval = chat.approvals().pending()?;
         let mut why = approval.why().map(str::to_owned);
         match approval.ask() {
+            ApprovalAsk::Run { command } if self.offers_shell(id) => {
+                self.offer_prompt(id, command, why, armed)
+            }
             ApprovalAsk::Run { command } => {
                 // Only a model's command runs on `y`, and only when nothing
                 // would make `y` type it instead; the reason is on screen
@@ -711,6 +764,7 @@ impl App {
                 let others = (self.own_shells(id).iter()).any(|pane| Some(*pane) != live_target);
                 let blocker = live_target.and_then(|pane| self.run_blocker(id, pane));
                 // `y` only shows TARGET_GONE when the target is gone: no run.
+                let full = live_target.is_some_and(|pane| self.moved_on_full_screen(id, pane));
                 let runs = approval.call().is_some() && blocker.is_none() && live_target.is_some();
                 if let Some(block) = chat.run_block().filter(|_| approval.call().is_some()) {
                     // The restored-data line is last in `why`: it stays.
@@ -730,7 +784,8 @@ impl App {
                         None => blocker.to_owned(),
                     });
                 }
-                let (verb, keys) = match (runs, self.tasks.is_some()) {
+                let held = self.tasks.is_some() || full;
+                let (verb, keys) = match (runs && !full, held) {
                     (true, _) => ("run", RUN_KEYS),
                     (_, true) if others => ("cannot run", HELD_KEYS),
                     (_, true) => ("cannot run", HELD_ALONE_KEYS),
@@ -738,6 +793,7 @@ impl App {
                 };
                 let target = live_target.and_then(|pane| self.pane_label(pane, verb));
                 Some(ApprovalPrompt {
+                    whole_command: false,
                     target: target.unwrap_or_else(|| "target pane is gone".to_owned()),
                     command: command.clone(),
                     keys,
@@ -748,6 +804,7 @@ impl App {
             }
             // The path was resolved and made safe to show before it was asked.
             ApprovalAsk::Read { path, .. } => Some(ApprovalPrompt {
+                whole_command: false,
                 target: "send a file's text to the engine".to_owned(),
                 command: format!("read {path}"),
                 keys: READ_KEYS,
@@ -758,6 +815,7 @@ impl App {
             // A worker's read outside its scope: the label names the worker,
             // its kind and `engine>model`, already sanitized.
             ApprovalAsk::WorkerRead { path, label, .. } => Some(ApprovalPrompt {
+                whole_command: false,
                 target: worker_target(Some(label), "send a file's text to the engine"),
                 command: format!("read {path}"),
                 keys: READ_KEYS,
@@ -767,6 +825,7 @@ impl App {
             }),
             // The pattern and the folder were made one clean line when asked.
             ApprovalAsk::Search { pattern, dir, .. } => Some(ApprovalPrompt {
+                whole_command: false,
                 target: "send matching lines of your files to the engine".to_owned(),
                 command: format!("search {pattern} in {dir}"),
                 keys: SEARCH_KEYS,
@@ -776,6 +835,7 @@ impl App {
             }),
             // The path was made one clean line when asked.
             ApprovalAsk::GitDiff { staged, path } => Some(ApprovalPrompt {
+                whole_command: false,
                 target: "send a diff of your repository to the engine".to_owned(),
                 command: format!("git diff{} {path}", if *staged { " --staged" } else { "" }),
                 keys: READ_KEYS,
@@ -785,6 +845,7 @@ impl App {
             }),
             // The text is exactly what is sent, already redacted by the host.
             ApprovalAsk::Panes { text } => Some(ApprovalPrompt {
+                whole_command: false,
                 target: "send what your panes run to the engine".to_owned(),
                 command: text.clone(),
                 keys: PANES_KEYS,
@@ -800,6 +861,7 @@ impl App {
             } => {
                 debug_assert!(!repo.is_empty(), "the host names the repository");
                 Some(ApprovalPrompt {
+                    whole_command: false,
                     target: format!(
                         "send GitHub text of {repo} to {}",
                         if *ollama_cloud {
@@ -817,6 +879,7 @@ impl App {
             }
             // The form holds the draft whole; the title is what is named here.
             ApprovalAsk::IssueDraft(draft) => Some(ApprovalPrompt {
+                whole_command: false,
                 target: format!("draft issue: {}", draft.kind.label()),
                 command: draft.title.clone(),
                 keys: ISSUE_DRAFT_KEYS,
@@ -838,6 +901,7 @@ impl App {
                 worker,
                 ..
             } => Some(ApprovalPrompt {
+                whole_command: false,
                 target: worker_target(
                     worker.as_ref().map(|(_, label)| label.as_str()),
                     "stage files in your repository's index",
@@ -857,6 +921,7 @@ impl App {
             // Name and email are one clean line each (checked before the ask), shown
             // as labelled values: two `git config --local` writes run, no shell.
             ApprovalAsk::GitIdentity { name, email } => Some(ApprovalPrompt {
+                whole_command: false,
                 target: "set the commit author in your repository's .git/config".to_owned(),
                 command: format!("user.name: {name} | user.email: {email}"),
                 keys: EXTERNAL_KEYS,
@@ -871,6 +936,7 @@ impl App {
                 from,
                 to,
             } => Some(ApprovalPrompt {
+                whole_command: false,
                 target:
                     "rewrite the author of your last commit (HEAD; no remote branch here holds it)"
                         .to_owned(),
@@ -907,6 +973,7 @@ impl App {
                     ),
                 };
                 Some(ApprovalPrompt {
+                    whole_command: false,
                     target: worker_target(label, target),
                     command: format!("{branch} ({})", commit.get(..7).unwrap_or(commit)),
                     keys: EXTERNAL_KEYS,
@@ -919,6 +986,7 @@ impl App {
             // refused any text that would not show whole. A worker's label
             // names the worker first, as for a command.
             ApprovalAsk::GitRemote(remote) => Some(ApprovalPrompt {
+                whole_command: false,
                 target: worker_target(
                     remote.worker.as_ref().map(|(_, label)| label.as_str()),
                     &remote.target(),
@@ -951,14 +1019,25 @@ impl App {
                     .collect();
                 let mut command = format!("{}\nin {}", words.join(" "), display_word(cwd));
                 for line in script.iter().flat_map(|text| text.split('\n')) {
-                    command.push_str("\nscript ");
-                    command.push_str(line);
+                    // A line lazarobox wrote itself is not one of the
+                    // project's scripts.
+                    match line.strip_prefix(NOTE_MARK) {
+                        Some(note) => {
+                            command.push('\n');
+                            command.push_str(note);
+                        }
+                        None => {
+                            command.push_str("\nscript ");
+                            command.push_str(line);
+                        }
+                    }
                 }
                 Some(ApprovalPrompt {
+                    whole_command: true,
                     // A worker's names the worker first (D19); a chat's is as it was.
                     target: worker_target(
                         worker.as_ref().map(|(_, label)| label.as_str()),
-                        "run a command in the sandbox",
+                        EXEC_TARGET,
                     ),
                     command,
                     keys: EXTERNAL_KEYS,
@@ -979,6 +1058,7 @@ impl App {
             ApprovalAsk::MemoryNote(_) => None,
             // The label and the change were made one clean line when asked.
             ApprovalAsk::Consent { label, change, .. } => Some(ApprovalPrompt {
+                whole_command: false,
                 target: worker_target(Some(label), "review this high-risk change first?"),
                 command: change.clone(),
                 keys: CONSENT_KEYS,
@@ -988,6 +1068,7 @@ impl App {
             }),
             // The text was made one clean line when asked.
             ApprovalAsk::JudgeConsent { text, .. } => Some(ApprovalPrompt {
+                whole_command: false,
                 target: worker_target(None, "judge this run's changes?"),
                 command: text.clone(),
                 keys: JUDGE_KEYS,
@@ -1002,6 +1083,7 @@ impl App {
                 outside,
                 ..
             } if over.is_empty() => Some(ApprovalPrompt {
+                whole_command: false,
                 target: worker_target(Some(label), "write files outside the brief?"),
                 command: limit_text(over, outside),
                 keys: OUTSIDE_KEYS,
@@ -1015,6 +1097,7 @@ impl App {
                 outside,
                 ..
             } => Some(ApprovalPrompt {
+                whole_command: false,
                 target: worker_target(Some(label), "line limit?"),
                 command: limit_text(over, outside),
                 keys: LIMIT_KEYS,
@@ -1031,11 +1114,12 @@ impl App {
                 note,
                 checking,
             } => Some(ApprovalPrompt {
+                whole_command: false,
                 target: "Change folder?".to_owned(),
                 command: if *checking {
-                    format!("checking {}…", sanitize::clean(&to.to_string_lossy()))
+                    format!("checking {}…", sanitize::visible(&to.to_string_lossy()))
                 } else {
-                    format!("{from} -> {}", sanitize::clean(&to.to_string_lossy()))
+                    format!("{from} -> {}", sanitize::visible(&to.to_string_lossy()))
                 },
                 keys: if *checking {
                     FOLDER_CHECKING_KEYS
@@ -1051,6 +1135,7 @@ impl App {
             ApprovalAsk::External {
                 server, tool, args, ..
             } => Some(ApprovalPrompt {
+                whole_command: false,
                 target: format!("call a tool of the MCP server {server}"),
                 command: format!("{server} {tool} {args}"),
                 keys: EXTERNAL_KEYS,
@@ -1071,7 +1156,7 @@ impl App {
         Some(match state.effective_cwd() {
             Some(cwd) => format!(
                 "{verb} in pane {number} ({})",
-                sanitize::clean(&self.home_label(cwd))
+                sanitize::visible(&self.home_label(cwd))
             ),
             None => format!("{verb} in pane {number}"),
         })

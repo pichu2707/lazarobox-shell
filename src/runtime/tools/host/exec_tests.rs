@@ -216,7 +216,7 @@ async fn without_the_exec_family_the_call_is_an_unknown_tool() {
     assert!(asks.asked().is_empty());
 }
 
-const PROGRAM_REFUSAL: &str = "program not allowed: use cargo, npm, pnpm, yarn, pytest, go or python3 -m pytest; to run another command, ask the user with run_in_pane";
+const PROGRAM_REFUSAL: &str = "program not allowed: use cargo, npm, pnpm, yarn, bun, pytest, go or python3 -m pytest; to run another command, ask the user with run_in_pane";
 
 // The way out is named only to a turn that holds `run_in_pane`, and only for a
 // program that is not on the list: the other refusals name no pane.
@@ -228,7 +228,7 @@ async fn the_program_refusal_names_run_in_pane_only_when_the_turn_has_it() {
     let out = d.call(command("make", &[], None)).await;
     assert_eq!(
         out.text,
-        "program not allowed: use cargo, npm, pnpm, yarn, pytest, go or python3 -m pytest"
+        "program not allowed: use cargo, npm, pnpm, yarn, bun, pytest, go or python3 -m pytest"
     );
     for (call, why) in [
         (
@@ -237,7 +237,7 @@ async fn the_program_refusal_names_run_in_pane_only_when_the_turn_has_it() {
         ),
         (
             command("cargo", &["test", "--config", "x"], None),
-            "flag not allowed",
+            "flag not allowed: `--config` (a flag meant for the program goes after `--`)",
         ),
     ] {
         assert_eq!(refused(&w, call).await, (why.to_owned(), false));
@@ -261,7 +261,7 @@ async fn the_allow_list_refuses_before_the_ask() {
         ),
         (
             command("cargo", &["test", "--config", "x"], None),
-            "flag not allowed",
+            "flag not allowed: `--config` (a flag meant for the program goes after `--`)",
         ),
         (
             command("cargo", &["test", "/etc/passwd"], None),
@@ -1333,7 +1333,7 @@ async fn the_ask_shows_the_body_of_the_script_it_will_run() {
     };
     assert_eq!(
         script.as_deref(),
-        Some("prebuild: rm -rf dist\nbuild: tsc --noEmit")
+        Some("prebuild: rm -rf dist\nbuild: tsc\u{27e8}newline\u{27e9}  --noEmit")
     );
 }
 
@@ -1535,12 +1535,497 @@ async fn the_ask_for_an_install_also_shows_the_hooks_of_each_manager() {
     );
     assert_eq!(
         script_of(&w, "npm", &["install"]).await.as_deref(),
-        Some("preprepare: a\nprepare: b\npostprepare: c")
+        Some("prepublish: d\npreprepare: a\nprepare: b\npostprepare: c")
     );
     assert_eq!(
         script_of(&w, "yarn", &["install"]).await.as_deref(),
         Some("prepublish: d\nprepare: b")
     );
+}
+
+// #1131: bun reads `package.json` like the other managers: `add` changes it and
+// runs the project's install scripts, `test` is bun's own runner.
+#[tokio::test]
+async fn bun_shows_the_scripts_it_will_run_and_needs_the_package_json() {
+    let w = world();
+    std::fs::create_dir(w.proj.join("sub")).unwrap();
+    package(
+        &w,
+        r#"{"postinstall": "a", "prepare": "b", "prepublish": "c", "test": "d", "prex": "e", "x": "f"}"#,
+    );
+    for args in [&["add", "zod"][..], &["install"]] {
+        assert_eq!(
+            script_of(&w, "bun", args).await.as_deref(),
+            Some("postinstall: a\nprepare: b"),
+            "{args:?}"
+        );
+    }
+    assert_eq!(
+        script_of(&w, "bun", &["run", "x"]).await.as_deref(),
+        Some("prex: e\nx: f")
+    );
+    assert_eq!(script_of(&w, "bun", &["test"]).await, None);
+    for args in [&["add", "zod"][..], &["test"], &["run", "x"], &["install"]] {
+        assert_eq!(
+            refused(&w, command("bun", args, Some("sub"))).await,
+            ("run it from the folder that has package.json".into(), false),
+            "{args:?}"
+        );
+    }
+}
+
+// bun parses `package.json` its own way (comments, trailing commas, the first
+// of two `scripts`), so anything but strict JSON with unique keys is refused
+// before the question: the prompt never shows another script, or none.
+const NOT_STRICT: &str =
+    "package.json is not strict JSON (comment, trailing comma, BOM or bad UTF-8): nothing ran";
+const REPEATED: &str = "package.json repeats a key at the top level or in scripts, so what bun would run cannot be shown: nothing ran";
+const NOT_PLAIN: &str =
+    "package.json is a link or not a regular file, so its scripts cannot be shown: nothing ran";
+const TOO_BIG: &str = "package.json is over 256 KiB, so its scripts cannot be shown: nothing ran";
+const UNREADABLE: &str = "package.json cannot be read, so its scripts cannot be shown: nothing ran";
+const WORKSPACE: &str = "bun install and add in a workspace run scripts of its packages without showing them: add --ignore-scripts";
+
+const BUN_CALLS: [&[&str]; 4] = [&["test"], &["run", "a"], &["install"], &["add", "zod"]];
+
+async fn assert_bun_refuses(w: &World, why: &str, case: &str) {
+    for args in BUN_CALLS {
+        assert_eq!(
+            refused(w, command("bun", args, None)).await,
+            (why.into(), false),
+            "{case} {args:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn bun_refuses_a_package_json_it_may_read_differently() {
+    let w = world();
+    let manifest = w.proj.join("package.json");
+    let big = format!(r#"{{"scripts": {{"a": "{}"}}}}"#, "x".repeat(256 * 1024));
+    let cases: [(&[u8], &str); 10] = [
+        (b"// c\n{\"scripts\": {\"a\": \"x\"}}", NOT_STRICT),
+        (br#"{"scripts": {"a": "x"},}"#, NOT_STRICT),
+        (b"\xef\xbb\xbf{\"scripts\": {\"a\": \"x\"}}", NOT_STRICT),
+        (
+            b"{\"n\": \"\xff\", \"scripts\": {\"a\": \"x\"}}",
+            NOT_STRICT,
+        ),
+        (br#"{"scripts": {"a": "x"}} {}"#, NOT_STRICT),
+        (
+            br#"{"scripts": {"a": "x"}, "scripts": {"a": "y"}}"#,
+            REPEATED,
+        ),
+        (
+            br#"{"\u0073cripts": {"a": "x"}, "scripts": {"a": "y"}}"#,
+            REPEATED,
+        ),
+        (br#"{"scripts": {"a": "x", "a": "y"}}"#, REPEATED),
+        (br#"{"scripts": {"a": "x", "\u0061": "y"}}"#, REPEATED),
+        (big.as_bytes(), TOO_BIG),
+    ];
+    for (text, why) in cases {
+        std::fs::write(&manifest, text).unwrap();
+        let case = String::from_utf8_lossy(&text[..text.len().min(60)]).into_owned();
+        assert_bun_refuses(&w, why, &case).await;
+    }
+    std::fs::remove_file(&manifest).unwrap();
+    std::fs::write(w.proj.join("real.json"), r#"{"scripts": {"a": "x"}}"#).unwrap();
+    std::os::unix::fs::symlink("real.json", &manifest).unwrap();
+    assert_bun_refuses(&w, NOT_PLAIN, "link").await;
+    std::fs::remove_file(&manifest).unwrap();
+    std::fs::create_dir(&manifest).unwrap();
+    assert_bun_refuses(&w, NOT_PLAIN, "folder").await;
+    std::fs::remove_dir(&manifest).unwrap();
+    std::fs::write(&manifest, r#"{"scripts": {"a": "x"}}"#).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&manifest, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Root reads it whatever its mode says.
+    if std::fs::read(&manifest).is_err() {
+        assert_bun_refuses(&w, UNREADABLE, "mode 000").await;
+    }
+}
+
+// `bun run x` runs `node_modules/.bin/x`, or a file, when the key holds no
+// command: such a key declares nothing.
+#[tokio::test]
+async fn bun_run_needs_a_script_with_a_command() {
+    let w = world();
+    for value in [
+        r#""""#, r#""  ""#, r#""\n""#, "1", "null", "{}", "[]", "true",
+    ] {
+        package(&w, &format!(r#"{{"x": {value}}}"#));
+        assert_eq!(
+            refused(&w, command("bun", &["run", "x"], None)).await,
+            ("subcommand not allowed".into(), false),
+            "{value}"
+        );
+    }
+}
+
+// bun runs the lifecycle scripts of the packages of a workspace without a word,
+// from the root or from any of them, and builds one out of
+// `pnpm-workspace.yaml`.
+#[tokio::test]
+async fn bun_install_and_add_in_a_workspace_need_ignore_scripts() {
+    let w = world();
+    std::fs::create_dir_all(w.proj.join("m")).unwrap();
+    std::fs::write(w.proj.join("m/package.json"), r#"{"scripts": {"a": "x"}}"#).unwrap();
+    let root = w.proj.join("package.json");
+    let cases: [(&str, Option<&str>, &str); 4] = [
+        (r#"{"workspaces": ["m"]}"#, None, WORKSPACE),
+        (r#"{"workspaces": ["m"]}"#, Some("m"), WORKSPACE),
+        (
+            r#"{"workspaces": {"packages": ["m"]}}"#,
+            Some("m"),
+            WORKSPACE,
+        ),
+        ("{,}", Some("m"), NOT_STRICT),
+    ];
+    for (text, cwd, why) in cases {
+        std::fs::write(&root, text).unwrap();
+        for args in [&["install"][..], &["add", "zod"]] {
+            assert_eq!(
+                refused(&w, command("bun", args, cwd)).await,
+                (why.into(), false),
+                "{text} {cwd:?} {args:?}"
+            );
+        }
+    }
+    std::fs::write(&root, r#"{"workspaces": ["m"], "scripts": {"a": "x"}}"#).unwrap();
+    for (args, cwd) in [
+        (&["install", "--ignore-scripts"][..], None),
+        (&["add", "zod", "--ignore-scripts"], Some("m")),
+        (&["run", "a"], None),
+        (&["run", "a"], Some("m")),
+        (&["test"], Some("m")),
+    ] {
+        assert!(
+            refused(&w, command("bun", args, cwd)).await.1,
+            "{args:?} {cwd:?} is asked"
+        );
+    }
+    std::fs::write(&root, "{}").unwrap();
+    std::fs::write(w.proj.join("pnpm-workspace.yaml"), "packages:\n  - m\n").unwrap();
+    assert_eq!(
+        refused(&w, command("bun", &["install"], None)).await,
+        (WORKSPACE.into(), false)
+    );
+}
+
+// With a `binding.gyp` and no `install` script of its own, bun builds it.
+#[tokio::test]
+async fn bun_shows_the_build_it_runs_for_a_binding_gyp() {
+    let w = world();
+    std::fs::write(w.proj.join("binding.gyp"), "{}").unwrap();
+    package(&w, r#"{"postinstall": "b"}"#);
+    for args in [&["install"][..], &["add", "zod"]] {
+        assert_eq!(
+            script_of(&w, "bun", args).await.as_deref(),
+            Some("install: node-gyp rebuild (binding.gyp)\npostinstall: b"),
+            "{args:?}"
+        );
+    }
+    assert_eq!(
+        script_of(&w, "bun", &["install", "--ignore-scripts"]).await,
+        None
+    );
+    package(&w, r#"{"preinstall": "a"}"#);
+    assert_eq!(
+        script_of(&w, "bun", &["install"]).await.as_deref(),
+        Some("preinstall: a")
+    );
+}
+
+// --- npm, pnpm and yarn: no script the program runs is hidden ---
+
+const MANAGERS: [&str; 3] = ["npm", "pnpm", "yarn"];
+const NOT_JSON: &str =
+    "package.json cannot be parsed as JSON in UTF-8, so its scripts cannot be shown: nothing ran";
+const NOTE: char = crate::core::ai::chat::approval::NOTE_MARK;
+
+fn note(text: &str) -> String {
+    format!("{NOTE}{text}")
+}
+
+fn install_note() -> String {
+    note("workspace: any scripts of its root and other packages run too and are not shown")
+}
+
+// npm and pnpm drop a byte order mark and run what follows.
+#[tokio::test]
+async fn a_byte_order_mark_hides_no_script() {
+    let w = world();
+    std::fs::write(
+        w.proj.join("package.json"),
+        "\u{feff}{\"scripts\": {\"postinstall\": \"a\"}}",
+    )
+    .unwrap();
+    for program in MANAGERS {
+        assert!(
+            script_of(&w, program, &["install"])
+                .await
+                .unwrap()
+                .contains("postinstall: a"),
+            "{program}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_manager_refuses_a_package_json_it_cannot_show() {
+    let w = world();
+    let manifest = w.proj.join("package.json");
+    let refuses = async |why: &str, case: &str| {
+        for program in MANAGERS {
+            for args in [&["install"][..], &["test"]] {
+                assert_eq!(
+                    refused(&w, command(program, args, None)).await,
+                    (why.into(), false),
+                    "{case} {program} {args:?}"
+                );
+            }
+        }
+    };
+    std::fs::write(&manifest, b"{\"d\": \"\xff\", \"scripts\": {}}").unwrap();
+    refuses(NOT_JSON, "utf8").await;
+    std::fs::write(&manifest, "// c\n{}").unwrap();
+    refuses(NOT_JSON, "comment").await;
+    std::fs::write(
+        &manifest,
+        format!(r#"{{"d": "{}"}}"#, "x".repeat(256 * 1024)),
+    )
+    .unwrap();
+    refuses(TOO_BIG, "big").await;
+    std::fs::remove_file(&manifest).unwrap();
+    std::fs::write(w.proj.join("real.json"), "{}").unwrap();
+    std::os::unix::fs::symlink("real.json", &manifest).unwrap();
+    refuses(NOT_PLAIN, "link").await;
+}
+
+#[tokio::test]
+async fn each_manager_shows_every_script_its_install_runs() {
+    let w = world();
+    let names = [
+        "preinstall",
+        "install",
+        "postinstall",
+        "prepublish",
+        "preprepare",
+        "prepare",
+        "postprepare",
+        "predependencies",
+        "dependencies",
+        "postdependencies",
+        "pnpm:devPreinstall",
+    ];
+    let scripts: serde_json::Map<String, Value> = names
+        .iter()
+        .map(|name| ((*name).to_owned(), Value::from("x")))
+        .collect();
+    package(&w, &Value::Object(scripts).to_string());
+    let lines = |names: &[&str]| {
+        names
+            .iter()
+            .map(|name| format!("{name}: x"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let npm = lines(&names[..10]);
+    for verb in ["install", "ci"] {
+        assert_eq!(script_of(&w, "npm", &[verb]).await, Some(npm.clone()));
+    }
+    let pnpm = [
+        "pnpm:devPreinstall",
+        "preinstall",
+        "install",
+        "postinstall",
+        "preprepare",
+        "prepare",
+        "postprepare",
+    ];
+    assert_eq!(
+        script_of(&w, "pnpm", &["install"]).await,
+        Some(lines(&pnpm))
+    );
+    let yarn = [
+        "preinstall",
+        "install",
+        "postinstall",
+        "prepublish",
+        "prepare",
+    ];
+    assert_eq!(
+        script_of(&w, "yarn", &["install"]).await,
+        Some(lines(&yarn))
+    );
+}
+
+// pnpm installs before `run` and `test` when dependencies are out of date.
+#[tokio::test]
+async fn pnpm_run_and_test_show_the_install_that_may_come_first() {
+    let w = world();
+    package(&w, r#"{"postinstall": "a", "x": "b", "test": "c"}"#);
+    let first = note("pnpm installs first if dependencies are out of date, running:");
+    assert_eq!(
+        script_of(&w, "pnpm", &["run", "x"]).await,
+        Some(format!("{first}\npostinstall: a\nx: b"))
+    );
+    assert_eq!(
+        script_of(&w, "pnpm", &["test"]).await,
+        Some(format!("{first}\npostinstall: a\ntest: c"))
+    );
+    assert_eq!(
+        script_of(&w, "npm", &["run", "x"]).await.as_deref(),
+        Some("x: b")
+    );
+}
+
+#[tokio::test]
+async fn each_manager_shows_the_build_of_a_binding_gyp() {
+    let w = world();
+    std::fs::write(w.proj.join("binding.gyp"), "{}").unwrap();
+    let gyp = "install: node-gyp rebuild (binding.gyp)";
+    let shown = async |program: &str| script_of(&w, program, &["install"]).await;
+    package(&w, r#"{"install": ""}"#);
+    for program in MANAGERS {
+        assert_eq!(shown(program).await.as_deref(), Some(gyp), "{program}");
+    }
+    // yarn builds whatever `preinstall` says; npm obeys `gypfile: false`.
+    package(&w, r#"{"preinstall": "a"}"#);
+    assert_eq!(shown("npm").await.as_deref(), Some("preinstall: a"));
+    assert_eq!(shown("pnpm").await.as_deref(), Some("preinstall: a"));
+    assert_eq!(shown("yarn").await, Some(format!("preinstall: a\n{gyp}")));
+    std::fs::write(w.proj.join("package.json"), r#"{"gypfile": false}"#).unwrap();
+    assert_eq!(shown("npm").await, None);
+    assert_eq!(shown("pnpm").await.as_deref(), Some(gyp));
+}
+
+#[tokio::test]
+async fn yarn_run_needs_a_script_with_a_command() {
+    let w = world();
+    for value in [r#""""#, "1", "null"] {
+        package(&w, &format!(r#"{{"x": {value}}}"#));
+        assert_eq!(
+            refused(&w, command("yarn", &["run", "x"], None)).await,
+            ("subcommand not allowed".into(), false),
+            "{value}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_install_in_a_workspace_says_more_runs_than_it_shows() {
+    let w = world();
+    std::fs::create_dir(w.proj.join("m")).unwrap();
+    std::fs::write(w.proj.join("m/package.json"), "{}").unwrap();
+    let ask = async |program: &str, args: &[&str], cwd: Option<&str>| {
+        let asks = Asks::new(Decision::Denied("the user declined"));
+        let (d, _rx) = w.turn(&w.proj, asks.clone(), exec_set());
+        d.call(command(program, args, cwd)).await;
+        let [ApprovalAsk::Exec { script, .. }] = &asks.asked()[..] else {
+            panic!("{:?}", asks.asked());
+        };
+        script.clone()
+    };
+    // npm and yarn read `workspaces`, from the folder or a parent.
+    let root = w.proj.join("package.json");
+    for manifest in [r#"{"workspaces": ["m"]}"#, "{,}"] {
+        std::fs::write(&root, manifest).unwrap();
+        for program in ["npm", "yarn"] {
+            assert_eq!(
+                ask(program, &["install"], Some("m")).await,
+                Some(install_note()),
+                "{manifest} {program}"
+            );
+        }
+    }
+    std::fs::write(&root, r#"{"workspaces": ["m"]}"#).unwrap();
+    assert_eq!(ask("npm", &["ci"], None).await, Some(install_note()));
+    assert_eq!(
+        ask("npm", &["install", "--ignore-scripts"], None).await,
+        None
+    );
+    assert_eq!(ask("pnpm", &["install"], None).await, None);
+    // Only a command that selects workspaces runs their scripts otherwise.
+    package(&w, r#"{"x": "a"}"#);
+    assert_eq!(
+        ask("npm", &["run", "x"], None).await.as_deref(),
+        Some("x: a")
+    );
+    std::fs::write(&root, r#"{"workspaces": ["m"], "scripts": {"x": "a"}}"#).unwrap();
+    let selected = format!(
+        "{}\nx: a",
+        note("workspace: this runs the script of the packages it selects, which is not shown")
+    );
+    assert_eq!(
+        ask("npm", &["run", "x"], None).await.as_deref(),
+        Some("x: a")
+    );
+    for flag in ["--workspaces", "--workspace=m", "-ws", "--work=m"] {
+        assert_eq!(
+            ask("npm", &["run", "x", flag], None).await,
+            Some(selected.clone()),
+            "{flag}"
+        );
+    }
+    // npm drops a byte order mark and unquotes a key.
+    for npmrc in [
+        "workspaces=true\n",
+        "\u{feff}workspaces=true\n",
+        "\"workspaces\"=true\n",
+        "'workspace'=m\n",
+        "Include-Workspace-Root=true\n",
+        "\"work\\u0073paces\"=true\n",
+        "work${X?}spaces=true\n",
+    ] {
+        std::fs::write(w.proj.join(".npmrc"), npmrc).unwrap();
+        assert_eq!(
+            ask("npm", &["run", "x"], None).await,
+            Some(selected.clone()),
+            "{npmrc:?}"
+        );
+    }
+    // pnpm reads its own file.
+    std::fs::write(w.proj.join("pnpm-workspace.yaml"), "packages:\n  - m\n").unwrap();
+    assert_eq!(
+        ask("pnpm", &["install"], Some("m")).await,
+        Some(install_note())
+    );
+    let first = note(
+        "workspace: pnpm may install first, running scripts of the other packages, which are not shown",
+    );
+    assert_eq!(
+        ask("pnpm", &["run", "x"], None).await,
+        Some(format!("{first}\nx: a"))
+    );
+}
+
+// What decides what a manager runs is checked again after the wait.
+#[tokio::test]
+async fn what_a_manager_would_run_may_not_change_while_it_waits() {
+    type Change = fn(&Path);
+    let cases: [(&str, Change); 4] = [
+        ("npm", |manifest| {
+            std::fs::write(manifest, "{\"name\":\"a\"} // c").unwrap()
+        }),
+        ("npm", |manifest| {
+            std::fs::write(manifest.with_file_name("binding.gyp"), "{}").unwrap()
+        }),
+        ("yarn", |manifest| {
+            std::fs::write(manifest, r#"{"name":"a","workspaces":["m"]}"#).unwrap()
+        }),
+        ("pnpm", |manifest| {
+            std::fs::write(manifest.with_file_name("pnpm-workspace.yaml"), "").unwrap()
+        }),
+    ];
+    for (program, change) in cases {
+        assert_eq!(
+            install_after_a_wait(program, change).await,
+            PACKAGE_CHANGED,
+            "{program}"
+        );
+    }
 }
 
 // --- review fixes: the line about an earlier cancelled run ---
@@ -2219,10 +2704,15 @@ async fn an_untouched_folder_runs_after_one_question() {
 /// Runs `npm install` for a project whose `package.json` has no scripts, with
 /// every run slot taken; `change` is done while the approved call waits.
 async fn npm_install_after_a_wait(change: impl FnOnce(&Path)) -> String {
+    install_after_a_wait("npm", change).await
+}
+
+/// [`npm_install_after_a_wait`] for any package manager.
+async fn install_after_a_wait(program: &'static str, change: impl FnOnce(&Path)) -> String {
     let w = runnable(HELPER, RunGate::new(1, Duration::from_secs(30)));
     // A program of the system, which the sandbox rules grant as it is. Linux
     // and macOS both have it at this path.
-    symlink("/usr/bin/true", w.base().join("cargo/bin/npm")).unwrap();
+    symlink("/usr/bin/true", w.base().join("cargo/bin").join(program)).unwrap();
     let manifest = w.proj.join("package.json");
     std::fs::write(&manifest, r#"{"name":"a"}"#).unwrap();
     let held = w
@@ -2234,7 +2724,7 @@ async fn npm_install_after_a_wait(change: impl FnOnce(&Path)) -> String {
         .unwrap();
     let asks = Asks::new(Decision::Sent);
     let (d, _rx) = w.turn(&w.proj, asks.clone(), exec_set());
-    let running = tokio::spawn(async move { d.call(command("npm", &["install"], None)).await });
+    let running = tokio::spawn(async move { d.call(command(program, &["install"], None)).await });
     while !w.host.exec.gate.is_busy(key()) {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
@@ -2263,6 +2753,24 @@ async fn a_package_json_deleted_while_waiting_for_a_slot_is_not_run() {
     })
     .await;
     assert_eq!(text, PACKAGE_CHANGED);
+}
+
+// The wait is checked for bun as for the others, and for what else decides
+// what bun runs.
+#[tokio::test]
+async fn what_bun_would_run_may_not_change_while_it_waits() {
+    type Change = fn(&Path);
+    let changes: [Change; 4] = [
+        |manifest| std::fs::write(manifest, r#"{"scripts":{"preinstall":"true"}}"#).unwrap(),
+        |manifest| std::fs::write(manifest, "{\"name\":\"a\"} // c").unwrap(),
+        |manifest| std::fs::write(manifest.with_file_name("binding.gyp"), "{}").unwrap(),
+        |manifest| std::fs::write(manifest.with_file_name("pnpm-workspace.yaml"), "").unwrap(),
+    ];
+    for change in changes {
+        assert_eq!(install_after_a_wait("bun", change).await, PACKAGE_CHANGED);
+    }
+    let text = install_after_a_wait("bun", |_| ()).await;
+    assert!(text.starts_with("exit code 0 after "), "{text}");
 }
 
 #[tokio::test]
@@ -2326,4 +2834,120 @@ async fn an_empty_cwd_is_the_same_call_as_none() {
         seen.push(asks.asked());
     }
     assert_eq!(seen[0], seen[1]);
+}
+
+// `--loglevel` takes `--ignore-scripts` as its value and the scripts run.
+#[tokio::test]
+async fn a_swallowed_ignore_scripts_still_shows_the_scripts() {
+    let w = world();
+    package(&w, r#"{"postinstall": "a"}"#);
+    for flag in ["--loglevel", "--logl"] {
+        assert_eq!(
+            script_of(&w, "npm", &["ci", flag, "--ignore-scripts"])
+                .await
+                .as_deref(),
+            Some("postinstall: a"),
+            "{flag}"
+        );
+    }
+}
+
+// The refusal names the flag, never its value.
+#[tokio::test]
+async fn a_refused_flag_is_named() {
+    let w = world();
+    package(&w, r#"{"test": "a"}"#);
+    let call = command("npm", &["test", "--cache=AAAAZZZZ"], None);
+    assert_eq!(
+        refused(&w, call).await,
+        (
+            "flag not allowed: `--cache` (a flag meant for the script goes after `--`)".into(),
+            false
+        )
+    );
+}
+
+// Scripts are shown whole or the run is refused: no `y` on a cut one.
+#[tokio::test]
+async fn scripts_too_long_to_show_are_refused() {
+    const TOO_LONG: &str = "the scripts this would run are too long to show whole (over 2000 characters), so they cannot be approved: ask the user to run it in a terminal";
+    let w = world();
+    for program in ["npm", "pnpm", "yarn", "bun"] {
+        let body = "x".repeat(2100);
+        package(&w, &format!(r#"{{"build": "{body}"}}"#));
+        let call = command(program, &["run", "build"], None);
+        assert_eq!(
+            refused(&w, call).await,
+            (TOO_LONG.into(), false),
+            "{program}"
+        );
+        // The sum of several counts.
+        let half = "x".repeat(1100);
+        package(
+            &w,
+            &format!(r#"{{"prebuild": "{half}", "build": "{half}"}}"#),
+        );
+        let call = command(program, &["run", "build"], None);
+        assert_eq!(
+            refused(&w, call).await,
+            (TOO_LONG.into(), false),
+            "{program}"
+        );
+    }
+    let body = "x".repeat(1900);
+    package(&w, &format!(r#"{{"build": "{body}"}}"#));
+    assert_eq!(
+        script_of(&w, "npm", &["run", "build"]).await,
+        Some(format!("build: {body}"))
+    );
+}
+
+// An emoji keeps its marks; the same marks anywhere else hide in the argument.
+#[tokio::test]
+async fn an_emoji_argument_is_asked_and_its_marks_alone_are_not() {
+    let w = world();
+    package(&w, r#"{"test": "a"}"#);
+    let marks = [
+        "a\u{fe0f}",
+        "\u{fe0f}",
+        "a\u{200d}b",
+        "\u{1f468}\u{200d}",
+        "\u{200d}\u{1f468}",
+        "\u{2764}\u{fe0f}\u{fe0f}",
+        "\u{1f468}\u{200d}\u{200d}\u{1f469}",
+    ];
+    for arg in marks {
+        let call = command("npm", &["test", "--", arg], None);
+        assert_eq!(
+            refused(&w, call).await,
+            ("command cannot be shown safely".into(), false),
+            "{arg:?}"
+        );
+    }
+    let asks = Asks::new(Decision::Denied("the user declined"));
+    let (d, _rx) = w.turn(&w.proj, asks.clone(), exec_set());
+    let emoji = "\u{2764}\u{fe0f} \u{1f3f3}\u{fe0f}\u{200d}\u{1f308} \u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+    d.call(command("npm", &["test", "--", emoji], None)).await;
+    assert_eq!(asks.asked().len(), 1);
+}
+
+// An argument that looks blank cannot be told from a space or nothing.
+#[tokio::test]
+async fn an_argument_that_looks_blank_is_refused() {
+    let w = world();
+    package(&w, r#"{"test": "a"}"#);
+    for blank in ['\u{3164}', '\u{2800}', '\u{a0}', '\u{3000}'] {
+        let arg = format!("a{blank}b");
+        let call = command("npm", &["test", "--", &arg], None);
+        assert_eq!(
+            refused(&w, call).await,
+            ("command cannot be shown safely".into(), false),
+            "{blank:?}"
+        );
+    }
+    let asks = Asks::new(Decision::Denied("the user declined"));
+    let (d, _rx) = w.turn(&w.proj, asks.clone(), exec_set());
+    d.call(command("npm", &["test", "--", "café 日本語 Ω"], None))
+        .await;
+    assert_eq!(asks.asked().len(), 1);
 }

@@ -805,17 +805,118 @@ async fn a_repack_killed_by_the_file_size_limit_is_a_too_big_store_not_a_full_di
     tight.setup.fsize = 1024;
     tight.setup.store_max = 2048;
     let r = vet(&tight, &read, &s, RemoteOp::Fetch).await;
-    if !matches!(r, Err(NetFault::StoreTooBig(..))) {
-        // Say what ended the repack (#1094): its status or signal and its
-        // text tell a file size limit from a really full disk.
-        let probe = net_run(&tight, &read, &s, repack_argv(s.safe())).await;
-        let seen = match &probe {
-            Ok(done) => format!("{:?}\nstderr: {}", done.ended, text(done)),
-            Err(fault) => format!("the repack did not run: {fault:?}"),
-        };
-        panic!(
-            "expected StoreTooBig, got {r:?}\nrepack run again: {seen}\nstore bytes: {:?}",
-            tree_bytes(s.path())
+    // On failure, say how every step ended (#1094): a status or signal and
+    // the text tell a file size limit from a really full disk, and the step
+    // that failed need not be the repack.
+    assert!(
+        matches!(r, Err(NetFault::StoreTooBig(..))),
+        "expected StoreTooBig, got {r:?}\nsteps:\n{}\nstore bytes: {:?}",
+        STEPS.with_borrow(|steps| steps.join("\n")),
+        tree_bytes(s.path())
+    );
+}
+
+// --- #1094: every way a repack can end on a limit ---
+
+/// Vets a store that is over its cap with a git that runs `on_repack` first
+/// when it is asked to repack (and is the real git for everything else).
+async fn repack_ending(on_repack: &str, fsize: Option<u64>) -> Result<Vetted, NetFault> {
+    let fx = fx();
+    let (mut net, s, read) = (fx.ctx(), fx.store(), fx.read());
+    bring(&fx, &net, &s, "main").await;
+    let pack_dir = s.path().join("objects/pack");
+    for entry in std::fs::read_dir(&pack_dir)
+        .unwrap()
+        .flatten()
+        .collect::<Vec<_>>()
+    {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let copy = format!("pack-ffff{}", &name["pack-".len() + 4..]);
+        std::fs::copy(entry.path(), pack_dir.join(copy)).unwrap();
+    }
+    let stand_in = fx.sb.path("stand-in-git");
+    let script = format!(
+        "#!/bin/sh\ncase \" $* \" in *\" repack \"*) {on_repack} ;; esac\nexec {} \"$@\"\n",
+        git_path().display()
+    );
+    crate::runtime::test_script::write_executable(&stand_in, script);
+    net.setup.git = stand_in;
+    net.setup.store_max = 2048;
+    if let Some(fsize) = fsize {
+        net.setup.fsize = fsize;
+    }
+    vet(&net, &read, &s, RemoteOp::Fetch).await
+}
+
+// With SIGXFSZ ignored (inherited from whatever started lazarobox) the real
+// git gets EFBIG and dies with its own text and status 128.
+#[tokio::test]
+async fn a_repack_that_gets_efbig_under_the_limit_is_a_too_big_store() {
+    let r = repack_ending("trap '' XFSZ", Some(1024)).await;
+    assert!(matches!(r, Err(NetFault::StoreTooBig(..))), "{r:?}");
+}
+
+#[tokio::test]
+async fn a_repack_that_reports_the_file_size_limit_in_words_is_a_too_big_store() {
+    for end in [
+        "echo 'File size limit exceeded' >&2; exit 1",
+        "echo 'Filesize limit exceeded' >&2; exit 1",
+        "echo 'fatal: unable to write file: File too large' >&2; exit 128",
+    ] {
+        let r = repack_ending(end, None).await;
+        assert!(matches!(r, Err(NetFault::StoreTooBig(..))), "{end}: {r:?}");
+    }
+}
+
+// What git prints for a really full disk: its own words for a pack write, the
+// system's for every other one.
+#[tokio::test]
+async fn a_repack_on_a_full_disk_is_still_no_space() {
+    for end in [
+        "echo \"fatal: sha1 file 'x' write error. Out of diskspace\" >&2; exit 128",
+        "echo 'fatal: write error: No space left on device' >&2; exit 128",
+    ] {
+        let r = repack_ending(end, None).await;
+        assert!(
+            matches!(r, Err(NetFault::Failed(NetFailure::NoSpace))),
+            "{end}: {r:?}"
+        );
+    }
+}
+
+// With the default SIGXFSZ the child that writes dies by the signal and git's
+// parent only says that it failed: the step must still name the limit.
+#[tokio::test]
+async fn a_real_fetch_over_the_file_size_limit_says_so_on_both_unpack_paths() {
+    let fx = fx();
+    let big = fx.sb.repo("big", &["c0"]);
+    let mut bytes = vec![0u8; 200_000];
+    std::io::Read::read_exact(
+        &mut std::fs::File::open("/dev/urandom").unwrap(),
+        &mut bytes,
+    )
+    .unwrap();
+    std::fs::write(big.join("blob"), bytes).unwrap();
+    fx.sb.git(&big, &["add", "blob"]);
+    fx.sb.commit(&big, "c1");
+    let url = format!("ssh://git@scratch.invalid{}", big.display());
+    // 1 keeps the pack (`index-pack`), 1000 unpacks it (`unpack-objects`).
+    for limit in ["1", "1000"] {
+        let (mut net, s) = (fx.ctx(), fx.store());
+        net.setup.fsize = 64 * 1024;
+        let mut argv = net_base(s.safe());
+        for key in ["fetch.unpackLimit", "transfer.unpackLimit"] {
+            argv.extend(["-c".to_owned(), format!("{key}={limit}")]);
+        }
+        argv.extend(["fetch", "-q", url.as_str(), "HEAD"].map(String::from));
+        let done = net_run(&net, &fx.read(), &s, argv).await.unwrap();
+        assert!(!succeeded(&done), "{limit}: {}", text(&done));
+        assert_eq!(
+            failure_of(&done),
+            NetFailure::FileTooBig,
+            "{limit}: {:?} {}",
+            done.ended,
+            text(&done)
         );
     }
 }

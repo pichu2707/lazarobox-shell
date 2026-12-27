@@ -1,0 +1,29 @@
+---
+source: src/app/app_tests/board_plain.rs
+expression: "screen_at(&a, 80, 25)"
+---
+Supervise · 0 tasks · 0 agents · 0 live
+~ is too broad for tasks;  no chat or agent open
+open the board from a
+project folder
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+0 tasks · 0 agents · 0 live · Tab tiles · Esc Esc close                supervise
+ ◐ TASKS  ~ is too broad for tasks; open the board from a project folder  zsh

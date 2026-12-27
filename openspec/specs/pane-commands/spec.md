@@ -37,7 +37,7 @@ A chat pane with the conversation view shown MUST offer an action that opens a p
 - THEN no confirm opens and the notice says tools are off
 
 ### Requirement: Target pane
-The target pane MUST be the last focused shell pane of the chat's tab. When the chat was opened from a shell pane and no other shell pane was focused since, that pane is the target. The prompt MUST name it as `run in pane N (<cwd>)` where N is the pane's app-wide number (the one `list_panes` and `read_pane` give: stable, never reused, not its position in the tab) and `<cwd>` is its effective cwd (see terminal-session), abbreviated with `~` inside `$HOME` and sanitized. The cycle key, plain `p` while the confirm is pending, MUST move the target to the next shell pane of the tab, with wrap, before the user accepts; the prompt updates. With no other shell pane a notice MUST say so. A chat pane, and any pane of another tab, MUST NEVER be a target. With no shell pane in the tab the action MUST be refused with a notice and no confirm opens.
+The target pane MUST be the last focused shell pane of the chat's tab. A terminal-agent pane MUST NOT be a target, neither by default nor with `p`: a command typed there reaches the agent with no prompt of its own. `p` MUST skip a pane that cannot take the command (ended, on the alternate screen, or unable to take a multi-line one). When the chat was opened from a shell pane and no other shell pane was focused since, that pane is the target. The prompt MUST name it as `run in pane N (<cwd>)` where N is the pane's app-wide number (the one `list_panes` and `read_pane` give: stable, never reused, not its position in the tab) and `<cwd>` is its effective cwd (see terminal-session), abbreviated with `~` inside `$HOME` and sanitized. The cycle key, plain `p` while the confirm is pending, MUST move the target to the next shell pane of the tab, with wrap, before the user accepts; the prompt updates. With no other shell pane a notice MUST say so. A chat pane, and any pane of another tab, MUST NEVER be a target. With no shell pane in the tab the action MUST be refused with a notice and no confirm opens.
 
 #### Scenario: Last focused shell pane [auto]
 - GIVEN shell panes 1 and 2 and a chat, with focus order 2, then the chat
@@ -205,6 +205,34 @@ At accept time, before any byte is written, the target MUST be rechecked: the pa
 - GIVEN the target shell has user text on its input line
 - WHEN the confirm is accepted
 - THEN the behaviour pinned by design (refuse, or type after the existing text with the prompt warning about it) applies, and the prompt text says which
+
+### Requirement: A full-screen app in the target pane
+When a model's `run_in_pane` is asked and the pane it is bound for is on the alternate screen, the prompt MUST be aimed at another shell pane of the same tab that is free: not ended, not an update or terminal-agent pane, not on the alternate screen, able to take the command, with no run in progress, no unsent or half-typed line, its line editor reading (the shell has bracketed paste on, which it turns off while a command, a `read` or a loop runs; a shell that never turns it on is never free), and its shell holding the terminal at the reading taken for this ask. The prompt MUST name that pane, show and check its folder and never the old one, and say that the usual pane runs a full-screen app. A moved command MUST wait for `y` in every approval mode. At `y`, when the target of a moved command is on the alternate screen (the prompt MUST then say it cannot run there), or is the pane the move chose and no longer has bracketed paste on, nothing MUST be written, the prompt MUST stay open and a notice MUST say so; this holds too for a prompt asked again after a refused write. When no shell pane is free, the prompt MUST offer a new shell pane; while the task board is open the offer MUST wait, and no shell is opened behind it. Only on `y` a shell MUST open beside the chat (below it when the chat is too narrow) in the chat's folder, with the keys left on the chat. The command MUST be written there only on evidence that the shell's line editor is reading: the shell turned bracketed paste on, holds the terminal and is quiet. Output alone, or echo off, is not evidence. A question an rc file reads with the line editor (`read -e`, `vared`) turns bracketed paste on and cannot be told from the prompt. The checks that decide whether `y` runs or only types (policy, multi-line, locale, unreadable folder) MUST word the offer and MUST be the ones applied in the new shell. Nothing MUST be written, and the call MUST end as denied with the reason, when: the layout has no room for the pane; there is no such evidence within 15 s (the pane stays open; when the shell printed, is quiet, holds the terminal and never turned bracketed paste on, the reason MUST say so and that lazarobox cannot tell it is at its prompt); any key, paste or mouse input of the user reaches that pane first; the shell is in a folder whose real path is not that of the folder the prompt showed (the user is told the folder); folders that read differently cannot be compared within 5 s (the disk MUST be read off the event loop); or the pane closes. While a pane of the chat's own tab opened this way is open, has never turned bracketed paste on and the user has sent it no input, no other shell MUST be offered, the prompt MUST say why, and that pane MUST NOT be the default target while another shell is there. The offer MUST be one stop of the `p` cycle. `p` MUST skip panes that cannot take the command. Every other refusal keeps its behaviour. Workers and the orchestrator's coordinator do not get `run_in_pane`.
+
+#### Scenario: Idle shell beside nvim [auto]
+- GIVEN a chat in `run` mode, nvim in the last used shell and a second shell at its prompt
+- WHEN the model asks to run `ls`
+- THEN a prompt names the second pane and its folder, nothing is written before `y`, and `y` runs it there
+
+#### Scenario: No free shell [auto]
+- GIVEN nvim in the only shell of the tab
+- WHEN the model asks to run a command and the user presses `y`
+- THEN a shell opens in the chat's folder, the chat keeps the keys, and the command runs once that shell's line editor is reading
+
+#### Scenario: Shell that never gets ready [auto]
+- GIVEN an accepted offer of a new shell
+- WHEN its rc file asks with a `read` that does not use the line editor, or it shows no ready prompt within 15 s
+- THEN nothing is written, the pane stays open, the call is denied with the reason and the user sees a notice
+
+#### Scenario: Shell with no bracketed paste [auto]
+- GIVEN a command that was denied because the new shell showed no bracketed paste, its pane still open
+- WHEN the model asks to run a command again with no free shell
+- THEN no new shell is offered and the prompt says why
+
+#### Scenario: The user gets there first [auto]
+- GIVEN an accepted offer of a new shell that is not ready
+- WHEN the user presses Enter or Ctrl+C in it
+- THEN the command is never written there and the call is denied
 
 ### Requirement: Confirm lifecycle
 A chat pane MUST have at most one pending confirm. The confirm MUST be closed (nothing written) when its chat pane is closed, when the stream that requested it is cancelled, when tools are turned off, and when the app quits. Opening a second confirm while one is pending MUST replace nothing: the new request is refused with a notice. A confirm MUST survive mode changes, focus changes and tab switches of its chat pane, and `y` MUST reach it only while that chat pane is focused in TERMINAL.

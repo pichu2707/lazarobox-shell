@@ -127,6 +127,53 @@ A launch MUST run in the task's worktree. If the task has none, the launch MUST 
 - WHEN the launch runs
 - THEN a notice gives a fixed reason and the task state is unchanged
 
+### Requirement: Launch in a folder with no repository
+In a folder with no repository (see task-board) a launch MUST run in the folder the runtime named as the place of the tasks, never in a `worktree` the file records, with no question about one and no git command. The probe and the jail apply as in any launch: when the folder now leads elsewhere, or became a repository since the picker opened, a notice MUST say so and nothing launches (`tasks: this folder is not where it was; no agent opened`). The same notice MUST refuse a launch when, just before its agent opens, the folder turns out to be a wider one than the opened folder that nobody was asked about; the next launch asks. Each task MUST have a tab and a shell of its own. A terminal agent MUST NOT be a program inside the folder; one installed under a HOME that is itself a repository is not inside the project. The task text a chat gets MUST NOT speak of git or a worktree.
+
+When that folder is above the one the board was opened in, the picker MUST start with its path (`in ~/Documents · `) where 45 columns are left for the rest, and the first launch of each opened board MUST ask, before any question about other agents: `agents work in all of ~/Documents; y launches, other keys cancel · not only here`. It follows the rules of the second-agent confirmation; cancelled, the next launch asks again. `o` MUST ask the same before it opens the board's chat (`the chat works in all of ~/Documents; y opens it, other keys cancel · not only here`); either answer holds for both while that board is open. A folder that comes to be above while the board is open (its repository was removed) MUST be said and asked about too. The home folder shows as `~`. The question MUST show the whole path while it fits: when the full words do not leave room it MUST turn into `all of <path>? y launches, else cancels`, and only a path that does not fit in that is cut, at its start.
+
+In these folders, a question that the `y` of another opened MUST take no key for 0.8 s, except `Esc` and `Ctrl+C`, which cancel it. Each key it did not take MUST start that time again and say `Prompt just opened: answer again in a moment`, so that a `y` kept down never answers it, however late its first repeat comes. When the opened folder is the board's own, none of this shows.
+
+Agents of the tasks of one folder change the same files. When every running one, the new one included, is a lazarobox chat, the launch MUST go on and a notice MUST name the others, before what the launch itself says and short, as the bar shares its row with a chat that answers: `tasks: shares files with #1's chat`. The new chat MUST hold the whole of it as a line of its own, never sent to the model: `#1's chat works on these files too: both can change them.` When the new one or a running one is a terminal agent, one question MUST come first: `#1's chat works on these files too; y launches, other keys cancel · they can overwrite each other's files`; it follows the rules of the second-agent confirmation, which it replaces here. At most two agents are named, then `N more`, and only one when `y launches` would not show at 80 columns. An agent of a board in a folder below or above counts too and is named with its folder, cut to 16 columns: `#1's chat (notes)`. No text MAY say that edits cannot be lost: a chat's edit is refused only when its file changed after that chat prepared it; one prepared later, a command and a terminal agent are not covered. An agent that ended, one of a folder that is neither inside this one nor above it, a chat opened by hand and another lazarobox do not count.
+
+#### Scenario: A launch in a plain folder [auto]
+- GIVEN a board on `my-project`, opened from `my-project/src`, whose task #1 records a worktree
+- WHEN the lazarobox chat is chosen
+- THEN the chat and its shell open in `my-project`, the recorded worktree is not used, the task goes to `doing` and no git command is sent
+
+#### Scenario: The board is of a folder above [auto, TestBackend]
+- GIVEN a board opened in `~/Documents/a` whose tasks are those of `~/Documents`
+- WHEN the picker opens and an agent is chosen, at 80 columns
+- THEN the picker starts with `in ~/Documents · ` and the question about all of `~/Documents` shows whole
+- AND after `y` the overlap is asked if there is one, and the next launch of that board does not ask about the folder again
+
+#### Scenario: A held y [auto]
+- GIVEN a task that waits, on the board of a folder above, where a terminal agent runs
+- WHEN `y` is kept down on the first question, its first repeat 250, 400 or 600 ms later
+- THEN the question about the folder stays open and says to answer again in a moment, and nothing is launched
+- AND after the key is let go for 0.8 s one `y` answers it, and the overlap question behaves the same way
+
+#### Scenario: The repository goes while a launch is on its way [auto]
+- GIVEN a repository above the opened folder, whose `.git` goes between the worktree and its save, or a task whose `worktree` was edited to that folder and whose `.git` goes before the read of the launch
+- WHEN the answer arrives
+- THEN no agent opens and the notice says the folder is not where it was
+- AND the next launch asks about all of that folder
+
+#### Scenario: Two chats [auto]
+- GIVEN #1's chat running in the folder
+- WHEN a chat for #2 is launched
+- THEN it opens with no question and the notice names #1's chat
+
+#### Scenario: A terminal agent [auto]
+- GIVEN #1's chat running in the folder
+- WHEN `claude` is chosen for #2
+- THEN the question shows and nothing is spawned; `y` spawns it in the folder and any other key says `tasks: launch cancelled; nothing was started`
+
+#### Scenario: The folder became a repository [auto]
+- GIVEN the picker open in a folder with no repo
+- WHEN a repo is made there and an agent is chosen
+- THEN no agent opens and a notice says so
+
 ### Requirement: Terminal agents are not masked (S4)
 Choosing a terminal agent MUST show, before it starts, a clear notice that lazarobox cannot mask secrets or personal data, and cannot ask for approvals, for what that process sends or does, naming the lazarobox chat as the protected choice. The notice MUST show in the picker when a terminal agent is highlighted AND MUST be shown again on every launch of a terminal agent, never only the first time and never disabled. The launch MUST require the user's `Enter` after the notice is visible. The notice MUST NOT be dropped on small terminals: it MUST be cut with `…` before any other picker text. Tiles of terminal agents MUST be labeled as terminal agents so the user can tell them from chats.
 
@@ -156,7 +203,7 @@ Choosing a terminal agent MUST show, before it starts, a clear notice that lazar
 - THEN the terminal agent tile is labeled as a terminal agent
 
 ### Requirement: Second agent needs a confirmation (S4)
-When a task already has a live agent, launching another MUST ask a confirmation first, warning that both agents share the same branch and files and can overwrite each other's work. It MUST be confirmed with an unmodified `y`; any other key cancels with a notice. It MUST apply to every combination (chat after chat, chat after terminal agent, and so on), and it MUST NOT apply to a task whose earlier agents all ended (an ended terminal agent's pane that is still open does not count as live) or to a task with no live agent after a restart. The confirmation comes after the picker choice and before any spawn or open. A held `y` MUST act once. A launch cancelled here MUST change nothing.
+When a task already has a live agent, launching another MUST, in a repository, ask a confirmation first, warning that both agents share the same branch and files and can overwrite each other's work. It MUST be confirmed with an unmodified `y`; any other key cancels with a notice. It MUST apply to every combination (chat after chat, chat after terminal agent, and so on), and it MUST NOT apply to a task whose earlier agents all ended (an ended terminal agent's pane that is still open does not count as live) or to a task with no live agent after a restart. The confirmation comes after the picker choice and before any spawn or open. A held `y` MUST act once. A launch cancelled here MUST change nothing.
 
 #### Scenario: Confirmation with the warning [auto, TestBackend + insta]
 - GIVEN a task with one live chat agent
@@ -263,7 +310,7 @@ Jump from the board (`g`, or `Enter` on a terminal agent) follows the board's ag
 - THEN a notice says the agent is gone and the board stays open
 
 ### Requirement: A launched chat opens beside the board
-When a launch made from the board is recorded, the new lazarobox chat MUST be drawn beside the board with the keys left on the board, and the board MUST stay open. When a chat beside has the keys, or the board has a field or a question open, the panel MUST NOT change and a notice MUST name the tab of the new agent. In a narrow terminal the board stays and a notice names `Enter`. A terminal agent MUST be shown in its own tab, and the board closes. A chat that gets the task text in its input line MUST show its conversation, not its conversation list, so that `Enter` on the task and then `Enter` in the chat send it, and a notice MUST say those keys.
+When a launch made from the board is recorded, the new lazarobox chat MUST be drawn beside the board with the keys left on the board, and the board MUST stay open. When a chat beside has the keys, or the board has a field or a question open, the panel MUST NOT change and a notice MUST name the tab of the new agent. In a narrow terminal the board stays and a notice names `Enter`. A terminal agent MUST be shown in its own tab, and the board closes; a key still held from the board MUST NOT be typed into it, as long as its repeats come within 500 ms of each other and of the key. A first repeat that comes later than that, once the tab is open, counts as a new key and can still be typed. A chat that gets the task text in its input line MUST show its conversation, not its conversation list, so that `Enter` on the task and then `Enter` in the chat send it, and a notice MUST say those keys.
 
 #### Scenario: On the board with the agent beside [auto]
 - GIVEN 165 columns and a launch approved with `y`
@@ -275,8 +322,13 @@ When a launch made from the board is recorded, the new lazarobox chat MUST be dr
 - WHEN the save arrives
 - THEN #1 is still beside with the keys and the notice names #3 and its tab
 
+#### Scenario: A held key and the tab of a terminal agent [auto]
+- GIVEN `y` or `Enter` kept down on the board since it launched a terminal agent, its first repeat at most 500 ms later or before the tab opens
+- WHEN its tab opens
+- THEN the repeats are not sent to the program, and the same key pressed after it is let go is
+
 ### Requirement: Launching a blocked task needs a confirmation (D2)
-When the task is blocked (see task-dependencies, including `blocked · cycle`), launching an agent MUST ask a confirmation after the picker choice and before the disk warning, the second-agent confirmation, any worktree creation or any spawn. The text MUST name the blockers by id with their `(deleted)` or `(closed)` suffixes (ids only, never titles) and ask for `y`. Only an unmodified lowercase `y` confirms; any other key cancels with a notice and changes nothing. A held `y` MUST act once and never decide the confirmation by repeating. The confirmation MUST apply to the chat and to every terminal agent, and MUST NOT apply to a task that is not blocked. Confirming MUST only continue the normal launch; it MUST NOT change any edge or state beyond what a launch does.
+When the task is blocked (see task-dependencies, including `blocked · cycle`), launching an agent MUST ask a confirmation after the picker choice and before the disk warning, the second-agent confirmation, any worktree creation or any spawn. The text MUST name the blockers by id with their `(deleted)` or `(closed)` suffixes (ids only, never titles) and ask for `y`. Only an unmodified lowercase `y` confirms; any other key cancels with a notice and changes nothing. A held `y` MUST act once and never decide the confirmation by repeating. The confirmation MUST apply to the chat and to every terminal agent, and MUST NOT apply to a task that is not blocked. Confirming MUST only continue the normal launch; it MUST NOT change any edge or state beyond what a launch does. The worktree question that this `y` leads to MUST take no key for 0.8 s but `Esc` and `Ctrl+C`; each key it did not take MUST start that time again and say `Prompt just opened: answer again in a moment`, so that the same `y` kept down never makes the worktree. A worktree question opened with no such `y` keeps its rules. In a repo with no commit the first-commit question comes instead (see task-board): it and the worktree question after that commit wait their 0.8 s once, and a key pressed too soon does not start it again.
 
 #### Scenario: Blocked launch asks [D2 · auto, app test]
 - GIVEN task 7 in `todo` waiting on 5 (`doing`) and the chat chosen in the picker
@@ -297,6 +349,12 @@ When the task is blocked (see task-dependencies, including `blocked · cycle`), 
 - GIVEN `Enter` held as Presses every 50 ms that chose the picker entry, and then `y` held as Presses every 50 ms
 - WHEN the held `Enter` opened the confirmation and the held `y` follows
 - THEN the Enter repeats did not confirm, the first `y` Press confirmed and the next Presses confirm nothing else
+
+#### Scenario: A held y and the worktree question [D2 · auto, app test]
+- GIVEN a blocked task with no worktree
+- WHEN `y` is kept down on the confirmation, its first repeat 250, 400 or 600 ms later
+- THEN the worktree question stays open, says to answer again in a moment and no worktree is made
+- AND after the key is let go for 0.8 s one `y` makes it
 
 #### Scenario: Not blocked, no confirmation [D2 · auto, app test]
 - GIVEN a `todo` task whose blockers are all `done`, and a `doing` task with an unfinished blocker

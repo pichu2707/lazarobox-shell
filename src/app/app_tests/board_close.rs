@@ -231,7 +231,7 @@ fn a_board_with_no_repo_stays_open_and_closes_in_two_steps() {
     let mut a = launched(80, 25);
     press(&mut a, "B");
     let seq = own(&a);
-    a.update(answer(seq, PaneId::FIRST, TasksReply::NoRepo));
+    a.update(answer(seq, PaneId::FIRST, super::tasks::refused()));
     assert_eq!(a.input(), InputMode::Tasks);
     close(&mut a);
     assert_eq!(a.input(), InputMode::Terminal);
@@ -297,6 +297,8 @@ fn another_repository_gets_the_default() {
     press(&mut a, "B");
     let seq = own(&a);
     a.update(AppEvent::LocalMemory(LocalReply::Tasks {
+        plain: false,
+        other: None,
         pane: PaneId::FIRST,
         seq,
         repo: Some("/other".into()),

@@ -324,6 +324,7 @@ fn writable_places(opened: &Opened) -> Vec<PathBuf> {
         Program::Npm,
         Program::Pnpm,
         Program::Yarn,
+        Program::Bun,
         Program::Pytest,
         Program::Go,
         Program::Python3,

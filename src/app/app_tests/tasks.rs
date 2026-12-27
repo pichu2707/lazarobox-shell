@@ -31,12 +31,21 @@ pub(super) fn own(a: &App) -> u64 {
     a.board().map_or(0, |b| b.own_seq())
 }
 
+/// Why a folder takes no tasks, as the runtime says it.
+pub(super) const TOO_BROAD: &str = "~ is too broad for tasks; open the board from a project folder";
+
+pub(super) fn refused() -> TasksReply {
+    TasksReply::Refused(TOO_BROAD.to_owned())
+}
+
 pub(super) fn reply(pane: PaneId, reply: TasksReply) -> AppEvent {
     answer(1, pane, reply)
 }
 
 pub(super) fn answer(seq: u64, pane: PaneId, reply: TasksReply) -> AppEvent {
     AppEvent::LocalMemory(LocalReply::Tasks {
+        plain: false,
+        other: None,
         pane,
         seq,
         repo: Some(REPO.into()),
@@ -110,16 +119,19 @@ fn no_folder_no_board() {
     let effects = press(&mut a, "B");
     assert_eq!(a.input(), InputMode::Terminal);
     assert!(loads(&effects).is_empty());
-    assert!(a.notice().is_some_and(|n| n.contains("git init")));
+    assert_eq!(
+        a.notice(),
+        Some("tasks: there is no folder to open the board in")
+    );
 }
 
 #[test]
-fn a_repo_gone_under_a_loaded_board_closes_it_with_a_notice() {
+fn a_folder_refused_under_a_loaded_board_closes_it_with_a_notice() {
     let mut a = open(&["a"]);
-    a.update(reply(PaneId::FIRST, TasksReply::NoRepo));
+    a.update(reply(PaneId::FIRST, refused()));
     assert_eq!(a.input(), InputMode::Terminal);
     assert!(a.board().is_none());
-    assert!(a.notice().is_some_and(|n| n.contains("git init")));
+    assert_eq!(a.notice(), Some(TOO_BROAD));
 }
 
 #[test]
@@ -484,16 +496,16 @@ fn no_config_change() {
 }
 
 #[test]
-fn a_late_no_repo_reply_leaves_another_modal_alone() {
+fn a_late_refusal_leaves_another_modal_alone() {
     let mut a = launched(80, 25);
     press(&mut a, "B");
     close_board(&mut a);
     press(&mut a, "m");
     assert_eq!(a.input(), InputMode::Menu);
-    a.update(reply(PaneId::FIRST, TasksReply::NoRepo));
+    a.update(reply(PaneId::FIRST, refused()));
     assert!(a.menu().is_some());
     assert_eq!(a.input(), InputMode::Menu);
-    assert!(a.notice().is_some_and(|n| n.contains("git init")));
+    assert_eq!(a.notice(), Some(TOO_BROAD));
 }
 
 #[test]
@@ -1334,6 +1346,8 @@ pub(super) fn reread(a: &mut App, effects: Vec<Effect>) -> Vec<Effect> {
     let store = board.store().cloned().expect("a store");
     let repo = Some(board.own_repo());
     a.update(AppEvent::LocalMemory(LocalReply::Tasks {
+        plain: false,
+        other: None,
         pane: PaneId::FIRST,
         seq,
         repo,
@@ -1845,6 +1859,44 @@ fn a_foreign_conflict_leaves_a_mark_in_flight_alone() {
     assert!(notice.contains("#1 was not marked doing"), "{notice}");
 }
 
+// The folder takes no tasks any more when the mark is saved: the board closes,
+// and the notice says the task was not marked, and why.
+#[test]
+fn a_mark_that_is_refused_is_said_with_its_reason() {
+    let mut a = launchable();
+    choose_chat(&mut a);
+    let pane = a.focused();
+    the_save(&probed(&mut a, pane, Verdict::Concrete));
+    a.update(answer(own(&a), PaneId::FIRST, refused()));
+    let line = format!("tasks: the agent opened but #1 was not marked doing \u{b7} {TOO_BROAD}");
+    assert!(
+        a.notice().is_some_and(|n| n.starts_with(&line)),
+        "{:?}",
+        a.notice()
+    );
+    assert!(a.board().is_none());
+}
+
+// The file cannot be read or written when the mark is saved: said the same way.
+#[test]
+fn a_mark_that_met_a_read_only_file_is_said_with_its_reason() {
+    let mut a = launchable();
+    choose_chat(&mut a);
+    let pane = a.focused();
+    the_save(&probed(&mut a, pane, Verdict::Concrete));
+    let why = ReadOnly::Newer;
+    a.update(answer(own(&a), PaneId::FIRST, TasksReply::ReadOnly(why)));
+    let line = format!(
+        "tasks: the agent opened but #1 was not marked doing \u{b7} {}",
+        why.line()
+    );
+    assert!(
+        a.notice().is_some_and(|n| n.starts_with(&line)),
+        "{:?}",
+        a.notice()
+    );
+}
+
 // A foreign Conflict does not touch the open board, but the board is read
 // again so what it shows is not stale; nothing is saved on the stale store.
 #[test]
@@ -2140,9 +2192,7 @@ pub(super) fn first_output(a: &mut App, pane: PaneId) -> Vec<Effect> {
 
 /// The board opened again after a launch, with `claude` and `codex` found.
 pub(super) fn reopen(a: &mut App) {
-    if a.board().is_some() {
-        close_board(a);
-    }
+    close_board_if_open(a);
     let seq = load_seq(&press(a, "B"));
     a.update(answer(
         seq,
@@ -5377,6 +5427,12 @@ fn esc() -> AppEvent {
 }
 
 /// Closes the board: the two Esc it takes, each a new press.
+pub(super) fn close_board_if_open(a: &mut App) {
+    if a.board().is_some() {
+        close_board(a);
+    }
+}
+
 pub(super) fn close_board(a: &mut App) {
     for _ in 0..2 {
         let_go();
@@ -5657,7 +5713,7 @@ fn shows_whole(screen: &str, text: &str) {
 }
 
 #[test]
-fn no_repo_says_how_to_get_one_on_the_bar() {
+fn a_refused_folder_says_why_on_the_bar() {
     // The bar of a real session: an update mark and a long folder on it.
     let mut a = launched(80, 25)
         .with_update(Some("1.63.0".to_owned()))
@@ -5667,24 +5723,26 @@ fn no_repo_says_how_to_get_one_on_the_bar() {
             "/home/someone/projects/a-long-folder".into(),
         );
     press(&mut a, "B");
-    a.update(reply(PaneId::FIRST, TasksReply::NoRepo));
+    a.update(reply(PaneId::FIRST, refused()));
     let text = a.notice().unwrap().to_owned();
-    assert!(
-        text.contains("git init") && text.contains("no git repo"),
-        "{text}"
-    );
+    assert_eq!(text, TOO_BROAD);
     let bar = |a: &App, cols| {
         let shown = super::orchestra_toggle::screen_at(a, cols, 25);
         shown.lines().last().unwrap().to_owned()
     };
     let wide = bar(&a, 80);
-    assert!(wide.contains(&text), "{wide}");
-    // At 40, with the room the shell name leaves, the action comes first.
+    assert!(
+        wide.contains("~ is too broad for tasks; open the board"),
+        "{wide}"
+    );
+    // What the bar has no room for is in the column, whole.
+    let column = super::orchestra_toggle::screen_at(&a, 80, 25);
+    shows_whole(&column, TOO_BROAD);
     let mut b = launched(40, 25);
     press(&mut b, "B");
-    b.update(reply(PaneId::FIRST, TasksReply::NoRepo));
+    b.update(reply(PaneId::FIRST, refused()));
     let narrow = bar(&b, 40);
-    assert!(narrow.contains("no git repo"), "{narrow}");
+    assert!(narrow.contains("~ is too broad"), "{narrow}");
 }
 
 /// The board after a merge check found `branch` with commits the base lacks
@@ -5961,4 +6019,105 @@ fn a_late_detection_of_another_board_is_not_applied() {
         found: vec!["gemini".to_owned()],
     }));
     assert!(a.board().unwrap().detected().iter().all(|n| n != "gemini"));
+}
+
+/// The chat of #2, which waits on #1 and has no worktree: `y` pressed at the
+/// early question, and the check of its commits answered 20 ms later.
+fn early_y_to_the_worktree_question() -> App {
+    let mut a = blocked_launch(&[(2, 1)]);
+    at(&mut a, 500, key('j'));
+    choose_chat_at(&mut a, 1_000);
+    assert!(prompt(&a).is_some_and(|p| p.contains(EARLY_KEYS)));
+    NOW_MS.with(|n| n.set(3_000));
+    let check = commit_checks(&a.update(key('y')));
+    NOW_MS.with(|n| n.set(3_020));
+    a.update(commits(check[0].0, check[0].1, false));
+    assert!(prompt(&a).is_some_and(|p| p.starts_with("worktree for #2?")));
+    a
+}
+
+fn creates(effects: &[Effect]) -> usize {
+    let cmds = git_cmds(effects).into_iter();
+    cmds.filter(|c| matches!(c, TaskGitCmd::Add { .. })).count()
+}
+
+#[test]
+fn a_held_early_y_never_answers_the_worktree_question() {
+    for (first, every) in [(250, 33), (400, 33), (600, 33), (600, 150)] {
+        let mut a = early_y_to_the_worktree_question();
+        let mut ms = 3_000 + first;
+        for _ in 0..60 {
+            let effects = at(&mut a, ms, key('y'));
+            assert_eq!(creates(&effects), 0, "{first} {every} at {ms}");
+            ms += every;
+        }
+        assert!(prompt(&a).is_some_and(|p| p.starts_with("worktree for #2?")));
+        assert_eq!(a.notice(), Some(crate::app::run::JUST_OPENED));
+        // Let go: one deliberate press answers.
+        assert_eq!(creates(&at(&mut a, ms + 1_000, key('y'))), 1);
+    }
+}
+
+#[test]
+fn a_deliberate_y_or_esc_answers_the_worktree_question_after_the_early_one() {
+    let mut a = early_y_to_the_worktree_question();
+    assert_eq!(creates(&at(&mut a, 3_819, key('y'))), 0, "too soon");
+    let mut a = early_y_to_the_worktree_question();
+    assert_eq!(creates(&at(&mut a, 3_820, key('y'))), 1);
+    let mut a = early_y_to_the_worktree_question();
+    at(&mut a, 3_100, esc());
+    assert_eq!(prompt(&a), None);
+}
+
+#[test]
+fn a_worktree_question_opened_directly_takes_its_key_at_once() {
+    let (mut a, (seq, token)) = asked_to_launch_two();
+    a.update(commits(seq, token, false));
+    assert_eq!(creates(&a.update(key('y'))), 1);
+}
+
+/// A held `y` or Enter that launched a terminal agent goes on as its tab opens:
+/// it could answer what the program asks first.
+#[test]
+fn a_held_key_that_launched_types_nothing_in_the_terminal_agent() {
+    // (first repeat, between repeats, when the tab opens), in ms after the key.
+    for (first, every, lands) in [
+        (250, 33, 100),
+        (400, 33, 100),
+        (250, 33, 900),
+        (600, 33, 900),
+        (600, 150, 900),
+    ] {
+        for early in [true, false] {
+            let edges: &[(u32, u32)] = if early { &[(1, 2)] } else { &[] };
+            let mut a = blocked_launch(edges);
+            choose_row(&mut a, 1, 1_000);
+            let (from, last) = match early {
+                true => (4_000, key('y')),
+                false => (NOW_MS.with(|n| n.get()), enter()),
+            };
+            if early {
+                at(&mut a, from, last.clone());
+            }
+            let pane = a.focused();
+            let mut landed = false;
+            let mut typed = Vec::new();
+            for ms in (0..60).map(|n| first + n * every) {
+                if ms > lands && !landed {
+                    let line = PtyEvent::Output(b"trust this folder?".to_vec());
+                    let effects = at(&mut a, from + lands, AppEvent::Pty(pane, line));
+                    land(&mut a, &effects);
+                    assert!(a.board().is_none(), "its tab has the keys");
+                    landed = true;
+                }
+                typed.extend(at(&mut a, from + ms, last.clone()));
+            }
+            let wrote = |e: &Effect| matches!(e, Effect::WritePty(..));
+            let label = format!("{first} {every} {lands} {early}");
+            assert!(!typed.iter().any(wrote), "{label}: {typed:?}");
+            // Let go: the same key is typed.
+            let ms = from + first + 60 * every + 1_000;
+            assert!(at(&mut a, ms, last).iter().any(wrote), "{label}");
+        }
+    }
 }

@@ -73,6 +73,8 @@ fn chat_mut(a: &mut App) -> &mut ChatState {
 fn open_board(a: &mut App) {
     a.open_board();
     a.update(AppEvent::LocalMemory(LocalReply::Tasks {
+        plain: false,
+        other: None,
         pane: chat_id(),
         seq: 1,
         repo: Some(REPO.into()),
@@ -163,6 +165,8 @@ fn tab_with_no_tile_says_so() {
     let mut a = launched(80, 25);
     press(&mut a, "B");
     a.update(AppEvent::LocalMemory(LocalReply::Tasks {
+        plain: false,
+        other: None,
         pane: PaneId::FIRST,
         seq: 1,
         repo: Some(REPO.into()),
@@ -841,6 +845,8 @@ fn b_on_a_picked_tile_opens_the_picker_of_its_task() {
     }
     store.next_id = 901;
     a.update(AppEvent::LocalMemory(LocalReply::Tasks {
+        plain: false,
+        other: None,
         pane: chat_id(),
         seq: 1,
         repo: Some(REPO.into()),

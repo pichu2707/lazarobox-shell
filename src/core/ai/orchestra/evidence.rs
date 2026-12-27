@@ -67,8 +67,8 @@ pub fn is_test(command: &str) -> bool {
         "pytest" | "py.test" | "jest" | "vitest" | "mocha" | "rspec" | "phpunit" | "ctest"
         | "tox" | "nox" | "unittest" => true,
         "cargo" => matches!(arg, "test" | "nextest"),
-        "go" | "dotnet" | "swift" | "mix" | "deno" | "bun" => arg == "test",
-        "npm" | "pnpm" | "yarn" => {
+        "go" | "dotnet" | "swift" | "mix" | "deno" => arg == "test",
+        "npm" | "pnpm" | "yarn" | "bun" => {
             arg == "test" || (arg == "run" && rest.get(1).is_some_and(|t| t.starts_with("test")))
         }
         "python" | "python3" | "uv" => rest

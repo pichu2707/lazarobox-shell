@@ -38,7 +38,7 @@ fn run(command: &str) -> ApprovalAsk {
 
 /// The shell in the tab of the agent of task `id`, at its prompt.
 fn shell_of(a: &mut App, id: u32) -> PaneId {
-    let shell = a.task_shells[&PathBuf::from(tree_of(id))];
+    let shell = a.task_shells[&(PathBuf::from(tree_of(id)), TaskId(id))];
     let pty = a.panes.get_mut(&shell).and_then(PaneState::pty_mut);
     pty.unwrap().proc_cwd = Some(tree_of(id).into());
     shell
@@ -736,6 +736,10 @@ fn what_needs_the_chat_is_not_answered_in_the_card() {
         earlier: None,
         worker: None,
     };
+    let mut scripted = exec.clone();
+    if let ApprovalAsk::Exec { script, .. } = &mut scripted {
+        *script = Some(format!("test: {}", "x".repeat(1500)));
+    }
     let folder = ApprovalAsk::DriveGrant {
         folder: "/mnt/c/x".into(),
     };
@@ -744,7 +748,15 @@ fn what_needs_the_chat_is_not_answered_in_the_card() {
     };
     let lines = run("cd a\nrm b");
     let resume = ApprovalAsk::ResumeRun;
-    for ask in [run(long.trim()), exec, folder, panes_text, lines, resume] {
+    for ask in [
+        run(long.trim()),
+        exec,
+        scripted,
+        folder,
+        panes_text,
+        lines,
+        resume,
+    ] {
         let (mut a, panes, _) = cards(BIG, &[(1, ask.clone())]);
         look(&mut a, 1, BIG);
         let text = joined(&a, BIG.0, BIG.1);
@@ -1130,6 +1142,8 @@ fn a_terminal_agent_on_the_card_takes_text_and_no_answer() {
     (store.tasks, store.next_id) = (vec![task], 901);
     let reply = TasksReply::Loaded(store);
     a.update(AppEvent::LocalMemory(LocalReply::Tasks {
+        plain: false,
+        other: None,
         pane,
         seq: 1,
         repo: Some(REPO.into()),

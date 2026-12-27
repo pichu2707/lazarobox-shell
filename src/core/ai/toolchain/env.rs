@@ -22,7 +22,7 @@ const PASSED: [&str; 10] = [
 ];
 
 /// Set to these values whatever the parent holds (`TMPDIR` is the run's own).
-const FIXED: [(&str, &str); 7] = [
+const FIXED: [(&str, &str); 8] = [
     ("TERM", "dumb"),
     ("CI", "1"),
     ("NO_COLOR", "1"),
@@ -30,6 +30,9 @@ const FIXED: [(&str, &str); 7] = [
     ("CARGO_TERM_PROGRESS_WHEN", "never"),
     ("PYTHONUNBUFFERED", "1"),
     ("GIT_TERMINAL_PROMPT", "0"),
+    // A project's `.corepack.env` cannot change where corepack gets the
+    // manager that `packageManager` names, or let it be a URL.
+    ("COREPACK_ENV_FILE", "0"),
 ];
 
 /// The environment for the child, in a fixed order. `PATH` keeps only the
@@ -52,6 +55,22 @@ pub fn scrub(
     env.push((OsString::from("TMPDIR"), tmp.as_os_str().to_owned()));
     env.extend(FIXED.map(|(name, value)| (OsString::from(name), OsString::from(value))));
     env
+}
+
+/// What a `bun` run gets on top of [`scrub`]. Its package cache lives in the
+/// run's private folder: bun links `node_modules` to the cache and does not
+/// verify it, so a shared one would let one project change another's
+/// dependencies. The global store is off because it makes `node_modules` point
+/// into the cache, which goes with the run. Both win over `bunfig.toml`,
+/// `.npmrc` and `.env`.
+pub fn bun(tmp: &Path) -> [(OsString, OsString); 2] {
+    [
+        (
+            OsString::from("BUN_INSTALL_CACHE_DIR"),
+            tmp.join("bun-cache").into_os_string(),
+        ),
+        (OsString::from("BUN_INSTALL_GLOBAL_STORE"), "0".into()),
+    ]
 }
 
 /// `raw` without its relative and project entries; `None` when none is left.

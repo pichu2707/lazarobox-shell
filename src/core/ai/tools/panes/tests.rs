@@ -324,6 +324,7 @@ fn panes_lines(count: u32) -> Vec<String> {
 
 fn prompt_of(text: String) -> crate::core::ai::chat::approval::ApprovalPrompt {
     crate::core::ai::chat::approval::ApprovalPrompt {
+        whole_command: false,
         target: "send what your panes run to the engine".into(),
         command: text,
         keys: crate::core::ai::chat::approval::PANES_KEYS,

@@ -21,6 +21,8 @@ use super::{
 pub const VERSION: u64 = 1;
 /// The most bytes read from the file.
 pub const FILE_CAP: u64 = 5 * 1024 * 1024;
+/// The tasks file, in `.lzr/` next to the notes.
+pub const TASKS_FILE: &str = "tasks.json";
 
 /// The keys of the file itself; any other top-level key is kept as it is.
 const FILE_KEYS: [&str; 4] = ["version", "rev", "next_id", "tasks"];

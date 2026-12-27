@@ -98,6 +98,7 @@ mod project_memory;
 mod resume_block;
 mod review;
 mod run;
+mod run_move;
 mod run_resume;
 mod run_store;
 mod run_view;
@@ -114,6 +115,7 @@ mod write;
 
 use auto_run::RunSlot;
 pub use auto_run::{CALL_OVER, PANE_GONE, RunEvent, RunScope};
+pub use run_move::{ShellReading, ShellSearch};
 use tool::ToolEvent;
 pub use tool::{CANCELLED, DECLINED};
 
@@ -308,6 +310,8 @@ pub enum AppEvent {
     MemoryTick,
     /// What the runtime found out about a run in pane `.0` (design D21).
     Run(PaneId, RunEvent),
+    /// The answer to `Effect::ProbeShells` (#1131).
+    ShellsProbed(Box<ShellSearch>, Vec<ShellReading>),
     /// What the run manager said about the orchestrator run of chat `.0`
     /// (agent-orchestrator D1): a worker row, a failure, the run's end.
     Orchestra(PaneId, OrchestraEvent),
@@ -432,6 +436,18 @@ enum Outcome {
 /// Side effects requested by `App::update`, executed by the runtime.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Effect {
+    /// Read which of the candidate shells has the terminal, and its folder.
+    /// The runtime answers with `AppEvent::ShellsProbed` (#1131).
+    ProbeShells(Box<ShellSearch>),
+    /// Read off the loop whether `found`, where the new shell of pane
+    /// `target` is, and `shown`, the folder the question of `call` named, are
+    /// one folder. The runtime answers with `RunEvent::Folders` (#1131).
+    CompareFolders {
+        target: PaneId,
+        call: CallId,
+        found: PathBuf,
+        shown: PathBuf,
+    },
     WritePty(PaneId, Vec<u8>),
     ResizePty(PaneId, PaneSize),
     /// Start a child for a new pane.
@@ -987,6 +1003,10 @@ struct PtyPane {
     /// The user wrote to this pane since its last Enter or Ctrl+C: its line
     /// may hold text a run would join (design D21).
     user_dirty: bool,
+    /// The program turned bracketed paste on at least once.
+    pasted: bool,
+    /// A command waited for this new shell in vain (#1131).
+    unready: bool,
     /// A program had the terminal at the last reading. Read only while a run
     /// settles or a command waits for this pane behind the task board.
     busy: bool,
@@ -1086,6 +1106,8 @@ impl PaneState {
                 line_pending: None,
                 run: None,
                 user_dirty: false,
+                pasted: false,
+                unready: false,
                 busy: false,
                 typed: None,
                 after_menu: false,
@@ -1402,7 +1424,7 @@ pub struct App {
     task_links: HashMap<TaskKey, Vec<Link>>,
     /// The shell opened beside the chat of each task, by the task's worktree:
     /// a task number is only unique within one repository.
-    task_shells: HashMap<PathBuf, PaneId>,
+    task_shells: HashMap<(PathBuf, crate::core::tasks::TaskId), PaneId>,
     /// The chat `o` opened on the board of each repository.
     board_chats: HashMap<PathBuf, PaneId>,
     /// Task chats whose folder probe has not answered yet.
@@ -2657,6 +2679,7 @@ impl App {
                 Vec::new()
             }
             AppEvent::ServerAnswersOthers => Vec::new(),
+            AppEvent::ShellsProbed(search, readings) => self.on_shells_probed(*search, readings),
             AppEvent::PromptReady(id, resolved) => self.on_prompt_ready(id, resolved),
             AppEvent::AnimTick => self.on_anim_tick(),
             AppEvent::MemoryTick => self.on_memory_tick(),
@@ -3810,6 +3833,11 @@ impl App {
 
     /// `split` for any kind of pane; only a shell is spawned.
     fn split_with(&mut self, axis: Axis, kind: NewPane) -> Vec<Effect> {
+        self.split_in(axis, kind, None)
+    }
+
+    /// `split_with` in folder `cwd`, or in the one the new pane inherits.
+    fn split_in(&mut self, axis: Axis, kind: NewPane, cwd: Option<PathBuf>) -> Vec<Effect> {
         self.tab_mut().zoom = false;
         let target = self.tab().focus;
         let new = self.ids.alloc();
@@ -3822,7 +3850,7 @@ impl App {
             }
             Err(SplitError::NotFound) => return self.relayout(),
         }
-        let cwd = self.inherited_cwd();
+        let cwd = cwd.or_else(|| self.inherited_cwd());
         let size = self.layout_sizes()[&new];
         let spec = self.spec_for(&kind, cwd, size);
         let state = self.new_state(kind, size);
@@ -4466,7 +4494,9 @@ impl App {
                                 if let Some(slot) = pty.run.as_mut() {
                                     slot.output(now);
                                 }
-                                pty.emu.feed(&bytes)
+                                let reply = pty.emu.feed(&bytes);
+                                pty.pasted |= pty.emu.modes().bracketed_paste;
+                                reply
                             })
                             .unwrap_or_default();
                         cwd_changed = state.effective_cwd() != before.as_deref();
@@ -10031,6 +10061,8 @@ mod app_tests {
     mod resume_run;
     /// The `run` mode: routing, the check round trip and its cleanup.
     mod tool_run;
+    /// A full-screen app in the target pane: another shell, or a new one.
+    mod tool_run_move;
     mod tool_run_settle;
     /// A model run that waits for input, is cut off or hears the user.
     mod tool_run_wait;
@@ -10148,6 +10180,7 @@ mod app_tests {
     mod board_chat;
     mod board_close;
     mod board_layout;
+    mod board_plain;
     mod board_scroll;
     mod board_usage;
     mod board_zero;

@@ -387,6 +387,29 @@ async fn only_go_gets_an_executable_tmp_under_the_root_and_it_is_removed_after()
     assert_eq!(lines(&done).last().unwrap(), "[]");
 }
 
+// #1131: bun's package cache is the run's own and goes with it; whatever the
+// parent holds, and no link from `node_modules` may point into it.
+#[tokio::test]
+async fn only_bun_gets_a_package_cache_inside_its_private_folder() {
+    let fx = fixture();
+    let script = "echo \"[$BUN_INSTALL_CACHE_DIR][$BUN_INSTALL_GLOBAL_STORE]\"";
+    let parent = |name: &str| match name {
+        "BUN_INSTALL_CACHE_DIR" => Some("/home/someone/.bun/install/cache".into()),
+        "BUN_INSTALL_GLOBAL_STORE" => Some("1".into()),
+        other => parent(other),
+    };
+    let bun = fx.job(Program::Bun, script);
+    let tmp = bun.scratch.path().to_path_buf();
+    let done = run_jailed(bun, &parent).await.unwrap().done;
+    let expected = format!("[{}][0]", tmp.join("bun-cache").display());
+    assert_eq!(lines(&done).last().unwrap(), &expected);
+    assert!(!tmp.exists(), "the cache goes with the run");
+
+    let cargo = fx.job(Program::Cargo, script);
+    let done = run_jailed(cargo, &parent).await.unwrap().done;
+    assert_eq!(lines(&done).last().unwrap(), "[][]");
+}
+
 #[tokio::test]
 async fn the_helper_gets_the_toolchain_profile_and_then_the_program() {
     let fx = fixture();
@@ -894,16 +917,27 @@ async fn spawn_net_fsize_limit() {
     let mut run = script("dd if=/dev/zero of=big bs=1k count=4096 2>/dev/null; echo rc=$?");
     run.cwd = dir.path().canonicalize().unwrap();
     let done = spawn_net(run.clone(), 64 * 1024, None).await.unwrap();
-    // The shell reports a child that SIGXFSZ ended as 128 + 25. The macOS sh
-    // also prints a "Filesize limit exceeded" job line before it.
+    // SIGXFSZ is ignored, so the write fails with EFBIG and `dd` says so
+    // (with stderr kept) and exits 1, instead of dying by the signal.
     let said = done.capture.text();
-    assert_eq!(said.trim().lines().last(), Some("rc=153"), "{said}");
+    assert_eq!(said.trim(), "rc=1", "{said}");
     assert_eq!(
         std::fs::metadata(run.cwd.join("big")).unwrap().len(),
         64 * 1024
     );
     let small = spawn_net(run, 64 * 1024 * 1024, None).await.unwrap();
     assert_eq!(small.capture.text().trim(), "rc=0");
+}
+
+// Only the capped step ignores SIGXFSZ, so that a git whose child writes too
+// much can say why. Every other spawn keeps the default, which ends it.
+#[tokio::test]
+async fn only_spawn_net_ignores_the_file_size_signal() {
+    let raise = "kill -s XFSZ $$; echo alive";
+    let capped = spawn_net(script(raise), FSIZE, None).await.unwrap();
+    assert_eq!(capped.capture.text(), "alive\n");
+    let other = spawn_core(script(raise)).await.unwrap();
+    assert_eq!(other.ended.signal, Some(libc::SIGXFSZ));
 }
 
 // S1i: a data limit bounds what a step can allocate (RLIMIT_DATA counts the

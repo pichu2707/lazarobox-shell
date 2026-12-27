@@ -1181,9 +1181,6 @@ async fn what_the_model_is_told_follows_what_happened_to_the_pane() {
         let (mut a, turn) = live();
         // The policy hook says no: `y` types, and the typed command answers.
         a.run_policy = RunPolicy { y_runs: false };
-        if full_screen {
-            shell_output(&mut a, b"\x1b[?1049h");
-        }
         let waits = Waits::new();
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
         let mut scope = TurnScope::new(tx, Locality::Cloud, PathBuf::from("/"));
@@ -1193,6 +1190,11 @@ async fn what_the_model_is_told_follows_what_happened_to_the_pane() {
             command: "cd x".into(),
         }));
         a.update(AppEvent::Chat(id2(), turn, rx.recv().await.unwrap()));
+        // The app takes the pane while the question waits: one already there
+        // at the ask moves the command elsewhere (#1131).
+        if full_screen {
+            shell_output(&mut a, b"\x1b[?1049h");
+        }
         NOW_MS.with(|n| n.set(1_000));
         let effects = a.update(key('y'));
         let wrote = effects.iter().any(|e| matches!(e, Effect::WritePty(..)));
@@ -1661,6 +1663,84 @@ fn exec(program: &str, args: &[&str], cwd: &str) -> ApprovalAsk {
         earlier: None,
         worker: None,
     }
+}
+
+// A line of the script block that lazarobox wrote is told apart from a script
+// of the project, which cannot forge one.
+#[test]
+fn a_note_in_the_script_block_is_not_a_script_line() {
+    use crate::core::ai::chat::approval::{NOTE_MARK, script_line};
+    let (mut a, turn) = live();
+    let mut ask = exec("npm", &["install"], ".");
+    let forged = script_line(&format!("{NOTE_MARK}workspace"), "x");
+    if let ApprovalAsk::Exec { script, .. } = &mut ask {
+        *script = Some(format!("{NOTE_MARK}workspace: more runs\n{forged}"));
+    }
+    announce(&mut a, turn, 1, ask);
+    let command = a.approval_prompt(id2()).unwrap().command;
+    let lines: Vec<&str> = command.lines().skip(2).collect();
+    assert_eq!(lines[0], "workspace: more runs");
+    assert!(lines[1].starts_with("script "), "{}", lines[1]);
+    assert!(!command.contains(NOTE_MARK));
+}
+
+// `y` answers a command only with all of its scripts on screen, and says what
+// to do when they are not.
+#[test]
+fn y_waits_for_a_pane_that_holds_every_script() {
+    let scripted = |cols, rows| {
+        let (mut a, turn) = live();
+        let mut ask = exec("npm", &["run", "build"], ".");
+        if let ApprovalAsk::Exec { script, .. } = &mut ask {
+            *script = Some(format!("build: {}", "x".repeat(2000)));
+        }
+        announce(&mut a, turn, 1, ask);
+        for state in a.panes.values_mut() {
+            state.size = PaneSize { cols, rows };
+        }
+        (a, turn)
+    };
+    let (mut a, _) = scripted(80, 24);
+    assert_eq!(a.update(key('y')), Vec::new());
+    assert_eq!(
+        a.notice(),
+        Some("Pane too small to show it all: enlarge it or press n")
+    );
+    let (mut a, turn) = scripted(120, 50);
+    assert_eq!(a.update(key('y')), vec![decision(turn, 1, Decision::Sent)]);
+}
+
+// The target of a prompt with a request queued behind it ends in the count, so
+// it must not be what says that the scripts may take the whole pane.
+#[test]
+fn a_queued_command_does_not_cap_the_scripts_of_the_one_shown() {
+    let scripted = |cols, rows| {
+        let (mut a, turn) = live();
+        let mut ask = exec("npm", &["run", "build"], ".");
+        if let ApprovalAsk::Exec { script, .. } = &mut ask {
+            *script = Some(format!("build: {}", "x".repeat(2000)));
+        }
+        announce(&mut a, turn, 1, ask);
+        let mut queued = exec("npm", &["test"], ".");
+        if let ApprovalAsk::Exec { worker, .. } = &mut queued {
+            let key = crate::core::ai::orchestra::WorkerKey::for_test(1, 1);
+            *worker = Some((key, "worker".into()));
+        }
+        super::tool_run::chat_mut(&mut a)
+            .approvals_mut()
+            .request_call(queued, turn, CallId(2), None)
+            .unwrap();
+        for state in a.panes.values_mut() {
+            state.size = PaneSize { cols, rows };
+        }
+        let target = a.approval_prompt(id2()).unwrap().target;
+        assert!(target.ends_with("(1 waiting)"), "{target}");
+        (a, turn)
+    };
+    let (mut a, _) = scripted(80, 24);
+    assert_eq!(a.update(key('y')), Vec::new());
+    let (mut a, turn) = scripted(120, 50);
+    assert_eq!(a.update(key('y')), vec![decision(turn, 1, Decision::Sent)]);
 }
 
 // Spec (command-runner, Approval on every command): a command asks for `y` in

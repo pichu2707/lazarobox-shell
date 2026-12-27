@@ -6,14 +6,13 @@
 use serde_json::Value;
 
 use super::{agents::DrawnAsk, run::Held, *};
-use crate::core::ai::chat::{Phase, composer::COMPOSER_CAP};
+use crate::core::ai::chat::{Phase, approval::ASK_ARM_DELAY, composer::COMPOSER_CAP};
 use crate::core::ai::{
     config::AgentKit,
     memory::local::port::{Failure, LocalCmd, TasksReply},
 };
 use crate::core::config_append::shown;
 use crate::core::keys::encode_paste;
-use crate::core::tasks::launch::NO_REPO;
 use crate::core::tasks::{
     TITLE_MAX, Task, TaskId, TaskState, TitleError, clean_title, deps as graph,
     field::{Field, Outcome},
@@ -26,12 +25,14 @@ use crate::core::tasks::{
     tiles::{self, Chip, Tile},
 };
 use std::{cell::RefCell, collections::VecDeque};
+use unicode_width::UnicodeWidthStr;
 
 mod cleanup;
 mod deps;
 mod launch;
 mod merge;
 pub(in crate::app) mod needs;
+mod plain;
 mod prepare;
 mod reach;
 mod result;
@@ -56,6 +57,7 @@ const KEEPS_CREATING: &str =
 const HAS_ONE: &str = "tasks: this task already has a worktree";
 const NOT_CREATED: &str = "tasks: worktree not created";
 const GONE: &str = "tasks: that task is gone";
+const NO_FOLDER: &str = "tasks: there is no folder to open the board in";
 const NO_IDS: &str = "tasks: no task ids are left in this repo";
 const KEPT: &str = "tasks: not deleted";
 const SAME_STATE: &str = "tasks: the task is already in that state";
@@ -107,8 +109,8 @@ enum View {
     Ready(Store),
     /// The tasks cannot be shown: the line says why.
     Blocked(String),
-    /// The folder has no git repo: the line says how `+` makes one.
-    NoRepo(String),
+    /// The folder takes no tasks: the line says why, and so does every key.
+    Refused(String),
 }
 
 /// A check for a first commit that a worktree question waits for.
@@ -117,6 +119,8 @@ pub(super) struct Committing {
     pub(super) id: TaskId,
     /// The launch the worktree is for, when it is for one.
     pub(super) after: Option<(TaskId, Choice)>,
+    /// Whether the `y` of the early question asked for it.
+    pub(super) after_y: bool,
 }
 
 /// What the keys do now.
@@ -137,7 +141,11 @@ enum Mode {
     /// The picker of the agent to launch for this task, and the row it is on.
     Pick(TaskId, Choice),
     /// The confirmation of a second agent on this task, for picker row `usize`.
-    Shared(TaskId, Choice),
+    /// A time: another question's `y` opened it, and it takes no key until then.
+    Shared(TaskId, Choice, String, Option<Instant>),
+    /// The question about a folder wider than the opened one, before this
+    /// launch or, with none, before the board's chat; the time as in `Shared`.
+    Wide(Option<(TaskId, Choice)>, Option<Instant>),
     /// The confirmation of stopping the live terminal agent of this task.
     /// It names the pane it asked about: only that one is stopped.
     Stop(TaskId, &'static str, PaneId),
@@ -159,10 +167,9 @@ enum Mode {
     /// user's config, for this task's picker, and how many context files it
     /// leaves out.
     Kit(TaskId, AgentKit, usize),
-    /// The confirmation of readying the folder: `git init` and a first commit,
-    /// or the first commit of a launch; with the time before which it takes no
-    /// key, for one that opened by itself.
-    Prepare(prepare::Resume, Option<Instant>),
+    /// The confirmation of the first commit of a launch; with the time before
+    /// which it takes no key, as it opened by itself.
+    Prepare(prepare::Resume, Instant),
 }
 
 /// Why the agent of `tile` takes no text, when it does not.
@@ -212,6 +219,12 @@ pub struct Board {
     /// The repository whose tasks file the board shows; `None` until an answer
     /// names it. Two folders of one repository are the same board.
     repo: Option<PathBuf>,
+    /// The tasks are of a folder with no repository: its agents work in the
+    /// folder itself, and nothing here is asked of git.
+    plain: bool,
+    /// The path of that folder when it is above the opened one, and whether
+    /// the user said that its agents may work in all of it.
+    wide: Option<(String, bool)>,
     /// Which load this board waits for.
     seq: u64,
     view: View,
@@ -246,14 +259,11 @@ pub struct Board {
     committing: Option<Committing>,
     /// The kits of the config, as the picker opened with them.
     kits: Vec<AgentKit>,
-    /// What goes on once the folder git is readying is ready.
+    /// The launch that goes on once the first commit is made.
     preparing: Option<prepare::Resume>,
-    /// The read after a preparation: whether it opens the new-task field.
-    after_prep: Option<bool>,
-    /// Why the folder with no repo cannot be readied, once checked.
-    refused: Option<String>,
-    /// Until when the worktree question that opened by itself takes no key.
-    start_armed: Option<Instant>,
+    /// Until when the worktree question that opened by itself takes no key, and
+    /// whether each key it did not take starts that wait again.
+    start_armed: Option<(Instant, bool)>,
     /// The task a chat is being opened for once its worktree exists.
     after: Option<(TaskId, Choice)>,
     /// A launch that waits for the tasks file to be read again: its task, its
@@ -339,6 +349,8 @@ impl Board {
         Board {
             cwd,
             repo: None,
+            plain: false,
+            wide: None,
             seq,
             view: View::Loading,
             selected: 0,
@@ -357,8 +369,6 @@ impl Board {
             committing: None,
             kits: Vec::new(),
             preparing: None,
-            after_prep: None,
-            refused: None,
             start_armed: None,
             after: None,
             relaunch: None,
@@ -625,22 +635,19 @@ impl Board {
                     .store()
                     .and_then(|s| s.tasks.iter().find(|t| t.id == *id));
                 let segment = pick_segment(task, *choice, &self.kits);
+                let place = self.pick_place(width);
+                let width = width.saturating_sub(UnicodeWidthStr::width(&*place));
                 let line = pick_line(*id, *choice, &self.detected, width, &segment);
-                return Some((line, None));
+                return Some((format!("{place}{line}"), None));
             }
-            Mode::Shared(id, _) => {
-                let line = format!(
-                    "#{} has a live agent; both share its branch and files and can overwrite each other · y launches, other keys cancel",
-                    id.0
-                );
-                return Some((line, None));
-            }
+            Mode::Shared(_, _, line, _) => return Some((line.clone(), None)),
+            Mode::Wide(launch, _) => return Some((self.ask_wide(launch.is_some(), width)?, None)),
             Mode::Stop(id, program, _) => {
                 let line = format!("stop #{}'s {program}? y stops, any other key cancels", id.0);
                 return Some((line, None));
             }
             Mode::Clean(id, _) => return Some((self.clean_prompt(*id), None)),
-            Mode::Prepare(resume, _) => return Some((self.prepare_prompt(*resume), None)),
+            Mode::Prepare(..) => return Some((prepare::PROMPT.to_owned(), None)),
             Mode::Early(id, _) => return Some((self.early_prompt(*id), None)),
             Mode::Result(id) => return Some((self.result_prompt(*id), None)),
             Mode::Deps(id, at, chosen) => {
@@ -706,6 +713,9 @@ impl Board {
     /// What follows a task's title on the board for its worktree: the mark and
     /// its size once known, a pending mark while git creates it.
     pub fn worktree_mark(&self, task: &Task) -> String {
+        if self.plain {
+            return String::new();
+        }
         match (&task.worktree, self.creating == Some(task.id)) {
             (Some(path), _) => {
                 let size = self.sizes.iter().flatten().find(|(p, _)| p == path);
@@ -745,16 +755,15 @@ impl Board {
         matches!(self.view, View::Loading)
     }
 
-    /// Whether the board has not shown tasks yet: loading, or in a folder
-    /// with no repo.
+    /// Whether the board has not shown tasks: loading, or refused.
     fn bare(&self) -> bool {
-        matches!(self.view, View::Loading | View::NoRepo(_))
+        matches!(self.view, View::Loading | View::Refused(_))
     }
 
     /// Why there is nothing to show, when there is a reason.
     pub fn blocked(&self) -> Option<&str> {
         match &self.view {
-            View::Blocked(line) | View::NoRepo(line) => Some(line),
+            View::Blocked(line) | View::Refused(line) => Some(line),
             _ => None,
         }
     }
@@ -886,7 +895,7 @@ impl App {
             return self.board_takes_keys();
         }
         let Some(cwd) = self.inherited_cwd() else {
-            self.notice = Some(NO_REPO.to_owned());
+            self.notice = Some(NO_FOLDER.to_owned());
             return Vec::new();
         };
         self.board_seq += 1;
@@ -900,6 +909,7 @@ impl App {
         vec![Effect::LocalMemory(LocalCmd::TasksLoad {
             pane: self.tab().focus,
             cwd,
+            root: None,
             seq: self.board_seq,
         })]
     }
@@ -1038,7 +1048,7 @@ impl App {
     pub(super) fn on_tasks_reply(
         &mut self,
         seq: u64,
-        repo: Option<&Path>,
+        (repo, plain, other): (Option<&Path>, bool, Option<&Path>),
         reply: &TasksReply,
     ) -> Vec<Effect> {
         self.dirty = true;
@@ -1050,8 +1060,19 @@ impl App {
         // An answer belongs to the board that asked: what an older board
         // saved or read ends no wait of this one and shows no tasks on it.
         let mine = own || self.tasks.as_ref().is_some_and(|b| b.seq == seq);
+        let first = mine && self.tasks.as_ref().is_some_and(|b| b.repo.is_none());
+        let above = repo.zip(other).filter(|_| mine);
+        let wide = above
+            .filter(|_| plain)
+            .map(|(root, _)| self.whole_path(root));
+        // Also when a repository that was there on open is gone.
+        let asked = self.tasks.as_ref().and_then(|b| b.wide.clone());
+        let known = asked.filter(|(path, _)| wide.as_ref() == Some(path));
+        let opened = (above.filter(|_| first || wide.is_some() && known.is_none()))
+            .map(|(root, other)| self.opened_line(root, plain, other));
         if let (true, Some(board), Some(repo)) = (mine, self.tasks.as_mut(), repo) {
-            board.repo = Some(repo.to_path_buf());
+            (board.repo, board.plain) = (Some(repo.to_path_buf()), plain);
+            board.wide = known.or(wide.map(|path| (path, false)));
         }
         // Any answer but a load ends the save that waited for it.
         let ends_wait = mine && !matches!(reply, TasksReply::Loaded(_));
@@ -1076,7 +1097,7 @@ impl App {
         let dropped = (own
             && matches!(
                 reply,
-                TasksReply::Failed(_) | TasksReply::NoRepo | TasksReply::ReadOnly(_)
+                TasksReply::Failed(_) | TasksReply::Refused(_) | TasksReply::ReadOnly(_)
             ))
         .then(|| self.tasks.as_mut().and_then(|b| b.relaunch.take()))
         .flatten()
@@ -1086,10 +1107,6 @@ impl App {
             .then(|| self.marking.take_if(|m| m.seq == seq))
             .flatten();
         let mut effects = Vec::new();
-        // Any answer of the read after a preparation ends what it waited for.
-        let after_prep = (mine && !own)
-            .then(|| self.tasks.as_mut().and_then(|b| b.after_prep.take()))
-            .flatten();
         // A mark that met a changed file is tried once more on what is there.
         let (unmarked, retry) = match (unmarked, reply) {
             (Some(mark), TasksReply::Conflict(disk)) if !mark.retried => (
@@ -1109,33 +1126,22 @@ impl App {
             .then(|| self.tasks.as_mut().and_then(Board::land))
             .flatten();
         let line = match reply {
-            // A board that never had tasks stays open: `+` readies the folder,
-            // once the runtime says it may.
-            TasksReply::NoRepo if mine && !own && self.tasks.as_ref().is_some_and(Board::bare) => {
-                let board = self.tasks.as_mut().expect("checked above");
-                let refused = board.refused.as_deref();
-                board.view = View::NoRepo(prepare::no_repo_line(&board.cwd, refused));
-                let (seq, cwd) = (board.seq, board.cwd.clone());
-                effects.push(Effect::TaskGit(TaskGitCmd::CheckFolder { seq, cwd }));
-                // After a preparation its own notice stays.
-                after_prep
-                    .is_none()
-                    .then(|| prepare::NO_REPO_HERE.to_owned())
-            }
-            TasksReply::NoRepo => {
-                if mine {
-                    self.close_board();
+            // A board that never had tasks stays open and says why.
+            TasksReply::Refused(why) => {
+                match self.tasks.as_mut().filter(|_| mine) {
+                    Some(board) if !own && board.bare() => {
+                        board.view = View::Refused(why.clone());
+                    }
+                    Some(_) => self.close_board(),
+                    None => {}
                 }
-                Some(NO_REPO.to_owned())
+                Some(why.clone())
             }
             TasksReply::Loaded(store) => {
                 let Some(board) = self.tasks.as_mut().filter(|_| mine) else {
                     return Vec::new();
                 };
                 board.show(store, None);
-                if after_prep == Some(true) && matches!(board.mode, Mode::Nav) {
-                    board.mode = Mode::Field(Edit::Create, Field::new(""), true);
-                }
                 // Only the read a launch asked for decides that launch.
                 let mut refused = None;
                 if let Some(r) = board.relaunch.take_if(|r| r.token == seq) {
@@ -1175,6 +1181,7 @@ impl App {
                     effects = vec![Effect::LocalMemory(LocalCmd::TasksLoad {
                         pane: self.tab().focus,
                         cwd: board.cwd.clone(),
+                        root: board.repo.clone(),
                         seq: board.seq,
                     })];
                 }
@@ -1193,6 +1200,8 @@ impl App {
                 self.reload(store, focus.or(kept));
                 let freed =
                     (before.as_ref()).map_or_else(Vec::new, |b| graph::freed_by_done(b, store));
+                // In a plain folder no branch has anything to read.
+                let before = before.filter(|_| !self.on_plain());
                 let finished = before.map_or_else(Vec::new, |b| result::newly_done(&b, store));
                 let unblocked = self.announce_unblocked(store, &freed, summary);
                 // A squash merge of a blocker leaves what is built on it behind.
@@ -1242,11 +1251,13 @@ impl App {
         // that board's number. Said when it did not go through, forgotten
         // when it did.
         let answers_a_save = !matches!(reply, TasksReply::Loaded(_));
+        // A save that did not happen leaves a worktree nobody recorded.
+        let lost = answers_a_save && !matches!(reply, TasksReply::Saved { .. });
         if let Some(at) =
             (self.closed_writing.iter().position(|(s, _)| *s == seq)).filter(|_| answers_a_save)
         {
             let (_, ids) = self.closed_writing.remove(at);
-            if !ids.is_empty() && matches!(reply, TasksReply::Failed(_) | TasksReply::Conflict(_)) {
+            if !ids.is_empty() && lost {
                 let said = result::no_result_line(&ids);
                 line = Some(line.map_or(said.clone(), |l| join_notices(&l, &said)));
             }
@@ -1267,8 +1278,6 @@ impl App {
             }
             effects.extend(sent);
         }
-        // A save that did not happen leaves a worktree nobody recorded.
-        let lost = matches!(reply, TasksReply::Conflict(_) | TasksReply::Failed(_));
         let disk = if matches!(reply, TasksReply::Conflict(_)) {
             " (the file changed on disk)"
         } else {
@@ -1288,12 +1297,14 @@ impl App {
                 )
             })
         });
-        let line = if lost {
+        let line = if let TasksReply::Refused(_) | TasksReply::ReadOnly(_) = reply {
+            join_lines(unrecorded.or(unmarked), line)
+        } else if lost {
             unrecorded.or(unmarked).or(line)
         } else {
             line
         };
-        let line = join_lines(line, dropped);
+        let line = join_lines(opened, join_lines(line, dropped));
         if line.is_some() {
             self.notice = line;
         }
@@ -1365,7 +1376,7 @@ impl App {
         let Some(board) = self.tasks.as_mut() else {
             return Vec::new();
         };
-        let trees = board.store().map_or_else(Vec::new, |store| {
+        let trees = (board.store().filter(|_| !board.plain)).map_or_else(Vec::new, |store| {
             store
                 .tasks
                 .iter()
@@ -1404,9 +1415,8 @@ impl App {
                 self.on_commits((*seq, *token), *unborn);
                 Vec::new()
             }
-            TaskGitReply::Prepared { seq, made } => self.on_prepared(*seq, made),
-            TaskGitReply::FolderChecked { seq, refused } => {
-                self.on_folder_checked(*seq, refused.as_deref());
+            TaskGitReply::Prepared { seq, made } => {
+                self.on_prepared(*seq, made);
                 Vec::new()
             }
             TaskGitReply::Merged { seq, found } => self.on_merged(*seq, found),
@@ -1543,7 +1553,10 @@ impl App {
             Mode::Start(id) => self.on_start_key(id, key, held),
             Mode::Forget(id) => self.on_forget_key(id, key, held),
             Mode::Pick(id, choice) => self.on_pick_key(id, choice, key, held),
-            Mode::Shared(id, choice) => self.on_shared_key(id, choice, key, held),
+            Mode::Shared(id, choice, line, armed) => {
+                self.on_shared_key((id, choice, line, armed), key, held)
+            }
+            Mode::Wide(launch, armed) => self.on_wide_key((launch, armed), key, held),
             Mode::Stop(id, program, pane) => self.on_stop_key((id, program, pane), key, held),
             Mode::Input(aim, field, fresh) => self.on_input_key((aim, field, fresh), key, held),
             Mode::Clean(id, armed) => self.on_clean_key((id, armed), key, held),
@@ -1577,6 +1590,7 @@ impl App {
             KeyCode::Up | KeyCode::Char('k') if plain => self.move_selection(false),
             KeyCode::Down | KeyCode::Char('j') if plain => self.move_selection(true),
             KeyCode::Tab if plain && !held => self.toggle_tiles(),
+            KeyCode::Char('l' | 'v' | 'h' | 'R') if plain && !held && self.refuses_keys() => {}
             KeyCode::Char('l') if plain && !held => self.open_loadout_view(),
             KeyCode::Char('i') if plain && !held => self.begin_input(),
             KeyCode::Char('o') if plain && !held => return self.open_beside(),
@@ -1600,7 +1614,7 @@ impl App {
             KeyCode::Enter if plain && !held => return self.go_to_picked(false),
             KeyCode::Char('g') if plain && !held => return self.go_to_picked(true),
             KeyCode::Enter if plain => {}
-            _ if !held => self.notice = Some(KEYS_LINE.to_owned()),
+            _ if !held => self.notice = Some(self.keys_line()),
             _ => {}
         }
         Vec::new()
@@ -1629,11 +1643,8 @@ impl App {
                 .as_ref()
                 .is_some_and(|w| self.gone_trees.contains(w))
         };
-        if matches!(board.view, View::NoRepo(_)) {
-            match key {
-                '+' => self.plus_without_repo(),
-                _ => self.notice = Some(prepare::NO_REPO_HERE.to_owned()),
-            }
+        if let Some(why) = board.not_here(key) {
+            self.notice = Some(why);
             return Vec::new();
         }
         let task = board.selected().map(|n| board.tasks()[n]);
@@ -1648,7 +1659,9 @@ impl App {
             (Some(store), Some(t)) if key == 'b' && graph::items(store, t.id).len() < 2 => {
                 Some(deps::NO_OTHER)
             }
-            (_, Some(t)) if key == 'd' && t.worktree.is_some() && !gone(t) => Some(HAS_WORKTREE),
+            (_, Some(t)) if key == 'd' && board.tree_of(t).is_some() && !gone(t) => {
+                Some(HAS_WORKTREE)
+            }
             (_, Some(t)) if key == 's' && t.worktree.is_some() && !gone(t) => Some(HAS_ONE),
             (_, Some(t)) if key == 'x' && self.live_term(t.id).is_none() => {
                 Some(if self.running_pane(t.id).is_some() {
@@ -1758,9 +1771,10 @@ impl App {
                 return self.keep(Mode::Field(edit, field, false));
             }
         };
+        let no_ids = [NO_IDS, plain::NO_IDS][usize::from(self.on_plain())];
         match rename {
             None => self.save_with(|store, now| {
-                let id = TaskId::take(&mut store.next_id).map_err(|_| NO_IDS)?;
+                let id = TaskId::take(&mut store.next_id).map_err(|_| no_ids)?;
                 store
                     .tasks
                     .push(Task::new(id, &title, now).map_err(title_line)?);
@@ -1821,10 +1835,12 @@ impl App {
             return self.keep(Mode::Delete(id));
         }
         let gone = self.gone_trees.clone();
+        let plain = self.on_plain();
         self.delete_notice(id);
         self.save_with(move |store, now| {
             let at = store.tasks.iter().position(|t| t.id == id).ok_or(GONE)?;
-            if (store.tasks[at].worktree.as_ref()).is_some_and(|w| !gone.contains(w)) {
+            let tree = store.tasks[at].worktree.as_ref().filter(|_| !plain);
+            if tree.is_some_and(|w| !gone.contains(w)) {
                 return Err(HAS_WORKTREE);
             }
             let done = store.tasks.remove(at).state == TaskState::Done;
@@ -1899,8 +1915,13 @@ impl App {
     /// Only an unmodified `y` that is not a held key asks git for the worktree.
     fn on_start_key(&mut self, id: TaskId, key: &KeyEvent, held: bool) -> Vec<Effect> {
         let armed = self.tasks.as_ref().and_then(|b| b.start_armed);
-        if prepare::too_soon(self.now(), armed, key, held) {
-            if !held {
+        let again = Some((self.now() + ASK_ARM_DELAY, true));
+        if prepare::too_soon(self.now(), armed.map(|(at, _)| at), key, held) {
+            let after_y = armed.is_some_and(|(_, after_y)| after_y);
+            if let Some(board) = self.tasks.as_mut().filter(|_| after_y) {
+                board.start_armed = again;
+            }
+            if !held || after_y {
                 self.notice = Some(crate::app::run::JUST_OPENED.to_owned());
             }
             return self.keep(Mode::Start(id));
@@ -2011,6 +2032,7 @@ impl App {
                 vec![Effect::LocalMemory(LocalCmd::TasksSave {
                     pane,
                     cwd,
+                    root: repo.to_path_buf(),
                     store,
                     seq,
                 })]
@@ -2158,6 +2180,7 @@ impl App {
         let known = self.tasks.as_ref().is_some_and(|b| b.repo.is_some());
         match (self.task_of(pane), known) {
             (None, _) => none,
+            (Some(_), true) if self.on_plain() => plain::ELSEWHERE,
             (Some(_), true) => ELSEWHERE,
             (Some(_), false) => READING,
         }

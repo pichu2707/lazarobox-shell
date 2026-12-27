@@ -97,58 +97,74 @@ The board MUST open covering the tab like `/cost`, from two entries: the chat co
 - THEN one line says there are no tasks and names `+`, the key that creates one, the grid area says no agents, and `Esc` twice closes it
 
 #### Scenario: Not a git repo [auto, TestBackend + insta]
-- GIVEN a folder that is not in a git repo
+- GIVEN a project folder that is not in a git repo
 - WHEN the board is opened
-- THEN the board stays open and empty, its column reads `no git repo in <folder>` and `+ runs git init` on two rows, wrapped at words to the column, and the notice reads `no git repo here: + makes one with git init` (see Starting from zero)
-- AND a board that had shown tasks and then finds no repo closes with `git init first: tasks need a local repo`, as does `Ctrl+Space B` with no folder to open on
+- THEN it opens as in a repository (see A folder with no repository), and nothing is asked
+- AND `Ctrl+Space B` with no folder to open on opens nothing and says `tasks: there is no folder to open the board in`
 
-### Requirement: Starting from zero
-A folder with no git repo, and a repo with no commit, MUST be made ready from the board, and only after the user's `y`. When a board opens in a folder with no repo, the runtime MUST be asked once, with the same check the preparation runs, whether the folder can be readied; a refusal MUST be said up front in the column (its parts on rows of their own) and the notice, and `+` MUST then repeat it and ask nothing. Otherwise `+` MUST ask `git init <folder> with an empty first commit? y runs it, other keys cancel`; the other task keys MUST repeat the notice of the board. In a repo with no commit, a launch that needs a worktree MUST ask `the repo has no commits yet; make an empty first commit? y makes it, other keys cancel` (see task-worktrees). Only a fresh unmodified `y` MUST run git; a held key MUST keep the question and never answer it; a question that opened by itself MUST take no key for a moment, except `Esc` and `Ctrl+C`, which cancel it; any other key MUST cancel with `tasks: nothing was made`. While git runs the notice MUST read `tasks: preparing the repo…`, and a second ask MUST say git is still preparing and send nothing.
+### Requirement: A folder with no repository
+The board MUST work in a folder that is in no git repository, or only in one at HOME. No git command MUST run for it, no `.git` MUST be made, and no text on the board MUST speak of git, a repository, a worktree or a branch. The tasks MUST live in `.lzr/tasks.json` of the nearest folder, from the opened one up, that has that file and that the chat's jail takes as a project folder; else of the opened folder. The header MUST show the name of that folder after `Supervise`. When that folder is not the opened one, the first read of the board MUST say so once with its path, the home folder as `~` and a long path cut at its start: `tasks: this is the board of ~/Documents, above this folder`. Nothing is added to an ignore file there; a repository made in the folder later does not ignore `.lzr/` by itself, and the READMEs MUST say so.
 
-Git MUST run off the UI thread, as the other task commands do: no shell, the git variables of the environment removed, no terminal prompt, the user's own git config, and never a remote. `git init` MUST run only in a folder that is in no repo (by lazarobox's own look and by git's) and that the chat's jail takes as a project folder: never HOME, `/`, `/tmp`, a folder above HOME, outside HOME or holding secrets (`tasks: <folder> is too broad for a git repo; start lazarobox in a project folder`). A folder inside a repo at HOME MUST be refused (`tasks: this folder is inside the git repo of your home folder; tasks need a project repo`). The first commit MUST be `git commit --allow-empty --only -q -m "chore: start"`, with the time limit of git writes (the user's hooks and signing run), so that what the user staged stays staged and out of it, and MUST NOT be made when the repo already has a commit (`tasks: the repo already has a commit`).
+A folder the jail does not take as a project folder (HOME, `/`, `/tmp`, a folder above HOME, outside HOME, a whole drive, a protected folder) MUST keep no tasks, also when a `tasks.json` is in it: the column and the notice read `<folder> is too broad for tasks; open the board from a project folder` (or why else it is refused), every task key repeats it, and the footer offers only the keys that work. A refusal for a board that had shown tasks MUST close it with that line. A launch whose save meets it, or a file that can only be read, MUST say `tasks: the agent opened but #<id> was not marked doing` first, then why.
 
-Every outcome MUST be a notice, the answer of an older board's preparation included: `tasks: made a git repo in <folder> with an empty first commit`, `tasks: empty first commit made`, or what git said after `tasks: git could not make the first commit:` (after `tasks: made a git repo in <folder>;` when `git init` ran). A missing git identity MUST add how to set it (`git config --global user.name` and `user.email`), found with `git var GIT_AUTHOR_IDENT` so that it holds in any language. After a preparation in a folder with no repo the board MUST read its tasks again, keeping that notice; when it succeeded it MUST then open the new-task field, when the board is still in navigation. After a first commit for a launch, the worktree question of that launch MUST open, when the board is still in navigation, and take no key for a moment as it opened by itself; in another question the notice MUST read `tasks: #<id>: the first commit is made; launch it again`. Every answer of the read after a preparation MUST end its wait, so that a later read opens no field.
+The file is untrusted. In such a folder a `.lzr` or a `tasks.json` that is a link when it is looked at MUST be refused (`.lzr is a link; refused`). The read MUST open the file with no link followed below the folder, so that one put there after the check is refused too. A save checks and then writes by path: a link put there between the two is not covered. A `worktree`, `branch` or `base` in the file MUST count for nothing: no size, merge check, cleanup or result read uses it, the task can be deleted, and the field is kept as it is.
 
-#### Scenario: `+` asks before anything runs [auto, TestBackend + insta]
+Every read of an open board and every save MUST name the folder the tasks were read from. When the runtime finds that the tasks of the opened folder are now kept in another one, it MUST read and write nothing and say `the tasks of this folder are kept somewhere else now; close the board and open it again`. This holds for repositories too.
+
+Keys that cannot apply MUST say why and do nothing: `s` `tasks: nothing to set up: agents work in this folder itself; a launches one`, `c` `tasks: nothing to clean up: agents work in this folder itself`, `R` `tasks: nothing to check: what agents change is already here`. The footer MUST NOT offer `s worktree`, and the notice of an unbound key MUST leave those keys out.
+
+#### Scenario: A task in a plain folder [auto, TestBackend + insta]
 - GIVEN a board open in `my-project`, a folder with no repo
-- WHEN `+` is pressed
-- THEN the question `git init my-project with an empty first commit? y runs it, other keys cancel` shows and nothing is sent
-- AND `y` sends one preparation for the board's folder and the notice reads `tasks: preparing the repo…`
+- WHEN `+`, a title and `Enter` are pressed
+- THEN the task is saved in `my-project/.lzr/tasks.json` with no question, no git command is sent and no `.git` is made
 
-#### Scenario: Cancelled or held [auto]
-- GIVEN that question
-- WHEN a held `+` arrives, then another key
-- THEN the held key keeps the question, the other cancels with `tasks: nothing was made`, and nothing runs
+#### Scenario: A subfolder [auto]
+- GIVEN tasks kept in `my-project` and a board opened in `my-project/src`
+- WHEN it is read
+- THEN the tasks of `my-project` show, the header names `my-project` and a notice says once that the board is of `~/my-project`
+- AND nothing is added when the board is opened in `my-project` itself
 
-#### Scenario: Ready, then a new task [auto]
-- GIVEN a preparation that made the repo
-- WHEN its answer arrives
-- THEN the notice says so, the tasks are read again and, once read, `new task:` is open
+#### Scenario: A repository was made above a folder with tasks [auto]
+- GIVEN tasks kept in `site/notes` from when `site` was no repository
+- WHEN a board is opened in `site/notes` or below it
+- THEN the tasks of the repository show, and a notice says once `tasks: older tasks are in ~/site/notes/.lzr/tasks.json`
 
-#### Scenario: Git fails [auto]
-- GIVEN a preparation in a folder with no repo
-- WHEN git answers that it could not make the first commit
-- THEN the notice is git's line, the tasks are read again and no field opens
+#### Scenario: A folder that is too broad [auto, TestBackend + insta]
+- GIVEN a board open in HOME, in no repo or in a repo at HOME
+- WHEN it is read, with or without a `tasks.json` there
+- THEN the column and the notice read `~ is too broad for tasks; open the board from a project folder`, every task key repeats it, and nothing is written
+
+#### Scenario: The place of the tasks changed [auto]
+- GIVEN a board open on the tasks of a folder
+- WHEN a folder above gets a board or a repository, and the board saves
+- THEN nothing is written in either place and the notice says so
+
+#### Scenario: A link [auto]
+- GIVEN a folder whose `.lzr` or `tasks.json` is a link to another place
+- WHEN the board reads or saves
+- THEN it is refused and the other place is neither read nor changed
+
+### Requirement: The first commit of a repository
+In a repo with no commit, a launch that needs a worktree MUST ask `the repo has no commits yet; make an empty first commit? y makes it, other keys cancel` (see task-worktrees). Only a fresh unmodified `y` MUST run git; a held key MUST keep the question and never answer it; the question opened by itself, so it MUST take no key for a moment, except `Esc` and `Ctrl+C`, which cancel it; any other key MUST cancel with `tasks: nothing was made`. While git runs the notice MUST read `tasks: preparing the repo…`, and a second ask MUST say git is still preparing and send nothing.
+
+Git MUST run off the UI thread, as the other task commands do: no shell, the git variables of the environment removed, no terminal prompt, the user's own git config, and never a remote. lazarobox MUST NOT run `git init`. A folder inside a repo at HOME MUST be refused (`tasks: this folder is inside the git repo of your home folder; tasks need a project repo`). The commit MUST be `git commit --allow-empty --only -q -m "chore: start"`, with the time limit of git writes (the user's hooks and signing run), so that what the user staged stays staged and out of it, and MUST NOT be made when the repo already has a commit (`tasks: the repo already has a commit`).
+
+Every outcome MUST be a notice, the answer of an older board's commit included: `tasks: empty first commit made`, or what git said after `tasks: git could not make the first commit:`. A missing git identity MUST add how to set it (`git config --global user.name` and `user.email`), found with `git var GIT_AUTHOR_IDENT` so that it holds in any language. After the commit the worktree question of that launch MUST open, when the board is still in navigation, and take no key for a moment as it opened by itself; in another question the notice MUST read `tasks: #<id>: the first commit is made; launch it again`.
 
 #### Scenario: First commit for a launch [auto]
 - GIVEN a launch whose check found a repo with no commit
 - WHEN `y` is pressed after the moment the question takes no key, and the commit is made
 - THEN the notice reads `tasks: empty first commit made` and the worktree question of that launch opens
 
-#### Scenario: Refused folders [auto]
-- GIVEN HOME, `/`, `/tmp`, a folder outside HOME, a folder inside a repo, a folder inside a repo at HOME
-- WHEN a preparation runs there
-- THEN no repo is made: the broad folders are too broad, the folder inside a repo gets only the first commit of that repo, and the repo at HOME is refused
-
-#### Scenario: A too-broad folder says so up front [auto, TestBackend + insta]
-- GIVEN a board open in HOME, a folder with no repo
-- WHEN the check of the folder answers that it is too broad
-- THEN the column and the notice read `~ is too broad for a git repo; start lazarobox in a project folder`, and `+` repeats the notice and asks nothing
+#### Scenario: A folder with no repo [auto]
+- GIVEN a folder in no repo, or in a repo at HOME
+- WHEN a first commit is asked there
+- THEN it is refused, and no `.git` is made
 
 #### Scenario: No git identity [auto]
-- GIVEN a git with no user name or email
-- WHEN a preparation runs in a project folder
-- THEN the notice says the repo was made, quotes git and says how to set the identity
+- GIVEN a repo with no commit and a git with no user name or email
+- WHEN the first commit is asked
+- THEN the notice quotes git and says how to set the identity
 
 ### Requirement: The chat beside the board
 `o` in navigation mode, from the column or the tiles, MUST give the keys to the board chat: a lazarobox chat for the whole board, linked to no task. There MUST be at most one per repository. When there is none, `o` MUST open it through the normal chat open path, in a tab of its own, with the repository of the board as its folder, no loadout, no shell and an empty conversation, so that the next key typed is text. A chat opened by hand or for a task MUST NOT be used as the board chat, and one whose folder was changed with `/cd` MUST stop being it, and stays beside while it is there. Until the board knows its repository, `o` MUST be refused with a notice. While the folder of a new board chat is being checked, a key or a paste MUST show a notice and not be dropped in silence.

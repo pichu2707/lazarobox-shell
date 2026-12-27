@@ -65,6 +65,7 @@ fn the_fixed_variables_win_over_the_parent() {
         ("CARGO_TERM_COLOR", "never"),
         ("CARGO_TERM_PROGRESS_WHEN", "never"),
         ("PYTHONUNBUFFERED", "1"),
+        ("COREPACK_ENV_FILE", "0"),
         ("GIT_TERMINAL_PROMPT", "0"),
     ];
     for (name, value) in fixed {

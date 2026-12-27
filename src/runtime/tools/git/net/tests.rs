@@ -461,7 +461,7 @@ async fn a16_fsize_error_recognizable() {
     assert_ne!(done.ended.exit, Some(0), "{}", text(&done));
     assert_eq!(
         failure_of(&done),
-        NetFailure::NoSpace,
+        NetFailure::FileTooBig,
         "{:?} {}",
         done.ended,
         text(&done)
@@ -3278,6 +3278,7 @@ fn no_jail_grant_reaches_the_store_root() {
         (Program::Npm, "/usr/bin/npm"),
         (Program::Pnpm, "/usr/bin/pnpm"),
         (Program::Yarn, "/usr/bin/yarn"),
+        (Program::Bun, "/usr/bin/bun"),
         (Program::Go, "/usr/bin/go"),
         (Program::Pytest, "/usr/bin/pytest"),
         (Program::Python3, "/usr/bin/python3"),
