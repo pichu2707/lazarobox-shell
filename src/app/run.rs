@@ -324,6 +324,10 @@ impl App {
             self.notice = Some(gone.to_owned());
             return Vec::new();
         };
+        if let Some(notice) = self.moved_shell_left(id, target) {
+            self.notice = Some(notice);
+            return Vec::new();
+        }
         let blocker = self.run_blocker(id, target);
         if let (Some(why), true) = (blocker, self.tasks.is_some()) {
             self.say_held(id, target, why);

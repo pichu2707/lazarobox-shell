@@ -209,3 +209,28 @@ fn a_terminal_agent_pane_is_never_a_target() {
     a.update(key('p'));
     assert_eq!(chat_of(&a).run_target(), Some(PaneId::FIRST));
 }
+
+// A `read` or a loop started while the question waits would get the command.
+#[test]
+fn y_writes_nothing_once_the_chosen_shell_stopped_reading() {
+    let (mut a, turn, second) = two_shells();
+    let effects = announce(&mut a, turn, 1, run("ls"));
+    probed(&mut a, &effects, true);
+    output(&mut a, second, PASTE_OFF);
+    assert_eq!(a.update(key('y')), vec![]);
+    assert!(pending(&a).is_some(), "the question stays open");
+    let number = a.pane_number(second);
+    assert_eq!(
+        a.notice,
+        Some(format!(
+            "Pane {number} is no longer at its prompt; nothing was written"
+        ))
+    );
+    output(&mut a, second, PASTE_ON);
+    NOW_MS.with(|n| n.set(n.get() + 1_000));
+    let effects = a.update(key('y'));
+    assert!(
+        matches!(effects[..], [Effect::AutoRun { .. }]),
+        "{effects:?}"
+    );
+}
