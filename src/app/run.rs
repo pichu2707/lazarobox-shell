@@ -14,7 +14,7 @@ use crate::core::ai::{
             ISSUE_DRAFT_KEYS, JUDGE_KEYS, LIMIT_KEYS, LimitFile, MULTI_LINE, NO_CWD, NON_UTF8,
             OUTSIDE_KEYS, Origin, PANES_KEYS, Press, READ_KEYS, RUN_CANCELLED, RUN_KEYS, RUNNING,
             Reply, SEARCH_KEYS, TYPE_KEYS, YOURS, drive_grant_prompt, exec_notice, grant_prompt,
-            may_run_on_y, run_sent_line, tool_grant_prompt, without_pane_state,
+            may_run_on_y, resume_prompt, run_sent_line, tool_grant_prompt, without_pane_state,
         },
         approval_rows::fits,
         engine::{CallId, Decision},
@@ -157,6 +157,9 @@ impl App {
         if self.github_ask_pending(id) {
             return self.on_github_key(id, key, repeat);
         }
+        if self.resume_confirm_pending(id) {
+            return self.on_resume_key(id, key, repeat);
+        }
         if self.write_ask_pending(id) {
             return self.on_write_key(id, key, repeat);
         }
@@ -239,6 +242,7 @@ impl App {
                 | ApprovalAsk::Commit(_)
                 | ApprovalAsk::Folder { .. }
                 | ApprovalAsk::GithubGrant { .. }
+                | ApprovalAsk::ResumeRun
                 | ApprovalAsk::ToolGrant { .. }
                 | ApprovalAsk::DriveGrant { .. }
         );
@@ -376,7 +380,7 @@ impl App {
     ) -> Option<&'static str> {
         let pty = self.panes.get(&target).and_then(PaneState::pty);
         let blocked =
-            (self.panes.get(&chat).and_then(PaneState::chat_state)).and_then(ChatState::block_why);
+            (self.panes.get(&chat).and_then(PaneState::chat_state)).and_then(ChatState::run_block);
         if let Err(why) = may_run_on_y(ask, blocked, self.run_policy) {
             return Some(why);
         }
@@ -708,7 +712,7 @@ impl App {
                 let blocker = live_target.and_then(|pane| self.run_blocker(id, pane));
                 // `y` only shows TARGET_GONE when the target is gone: no run.
                 let runs = approval.call().is_some() && blocker.is_none() && live_target.is_some();
-                if let Some(block) = chat.block_why().filter(|_| approval.call().is_some()) {
+                if let Some(block) = chat.run_block().filter(|_| approval.call().is_some()) {
                     // The restored-data line is last in `why`: it stays.
                     let restored = why
                         .as_deref()
@@ -821,6 +825,7 @@ impl App {
                 notice: None,
             }),
             ApprovalAsk::GithubGrant { repo, .. } => Some(grant_prompt(repo, armed)),
+            ApprovalAsk::ResumeRun => Some(resume_prompt(armed)),
             ApprovalAsk::ToolGrant { toggle, folder } => {
                 Some(tool_grant_prompt(*toggle, folder, armed))
             }

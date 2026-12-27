@@ -280,6 +280,7 @@ impl ChatState {
         self.github_granted = false;
         self.tool_grants.clear();
         self.drive_grant = None;
+        self.block_lifted = false;
         self.set_conversation(conversation);
         self.scroll = super::transcript::Scroll::Follow;
         self.generation += 1;

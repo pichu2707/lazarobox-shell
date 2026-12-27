@@ -903,7 +903,7 @@ In **run** mode a read-only command from the list in "Runs on its own" below (se
 
 **With `y` it runs.** The command runs like one that goes on its own: one Enter, the output trimmed to 8 KiB (the first 100 and last 100 lines), and a command that is still running after 30 s is cut from the wait and followed until it ends (see the output rules below). It does not count toward the limit of five unconfirmed commands per turn. `y` only types it, without Enter (the confirmation says so with `y type it (no Enter)` and shows the reason before you press `y`), and the chat line says why (`not run: …`), when one of these applies; with the task board open, where you do not see the pane, it types nothing and the question stays:
 
-- the conversation read GitHub text (`auto-run is off: this conversation read GitHub text`);
+- the conversation read GitHub text and you have not resumed auto-run (`auto-run is off: this conversation read GitHub text`);
 - the command spans several lines (`a multi-line command is typed, not run`);
 - the pane's directory cannot be read, as on macOS (`the pane's directory cannot be read on this system`);
 - the pane is already running another command, or has a half-typed line that Enter would run along with it;
@@ -1379,14 +1379,21 @@ Four **read-only** tools let the model read the issues and pull requests of the 
 - `/github` with text after it (`/github now`) does nothing, warns with `/github takes no arguments` and leaves the text in the composer. To really send a message that starts with `/github`, type `//github`.
 - The permission does **not** give cloud consent: with a cloud engine, the first read of each turn still asks for your `y`. The auto-run lock (below) does not end with any of this either.
 
-**After reading GitHub, commands wait for your Enter for the rest of the conversation.** An issue is text anyone may have written, so as soon as a GitHub tool starts `gh`, that conversation stops running commands on its own, even tests and the safe commands of `run` mode:
+**After reading GitHub, commands wait for your Enter until you resume auto-run.** An issue is text anyone may have written, so as soon as a GitHub tool starts `gh`, that conversation stops running commands on its own, even tests and the safe commands of `run` mode:
 
 - `run_in_pane` only **types** the command into the pane, without pressing Enter; in the notice, `y` also only types it. You run it.
 - The bar shows `RUN OFF` instead of `RUN`, and a system line explains it.
-- The lock survives a mode change, the model's responses and closing and resuming the conversation. A new conversation is not locked.
+- The lock survives the model's responses, mode changes and closing and resuming the conversation. A new conversation is not locked. Only you can lift it (below).
 - With a cloud engine (or an Ollama `*-cloud` model), `read_file` and `grep` also ask every time, even inside the project folder.
 - A conversation with messages of a role this version does not know (written by a newer version) also opens locked, because they may contain GitHub text that is not seen. Since it is not known whether GitHub was read, no text claims it: the system line is `auto-run is off here: messages from a newer version; commands are only typed`, the `y` notice in `run` mode says `auto-run is off: messages from a newer version`, and the mode-change line says `blocked: messages from a newer version`. If that conversation later really reads GitHub, the texts change to say so.
 - It is saved as a marker row in your history. An earlier lazarobox version that opens that conversation will show the notice "saved message(s) from a newer version are not shown" and will not apply the lock.
+
+**Resuming auto-run.** Press `Ctrl+Space` `a`. In a locked conversation whose chat is in `run` this opens `Resume auto-run in this conversation?` at once, and the chat stays in `run`; from `ask`, the press that switches to `run` opens it. It says that GitHub text was read, that it may hold instructions written by others and what resuming allows, auto-apply (edits applied without review) included. Only `y` accepts (`y resume | n or Esc keep blocked`); `n` and `Esc` keep the chat locked in `run`. `Ctrl+Space` `a` while it is open withdraws it and goes to `ask`, so you can always leave `run`. It does not open while a reply is in progress, another question is pending or a view such as `/cost` or `/applied` is open: the press then changes the mode as usual and a notice says to press it again later. While it is open nothing starts a turn on its own: the output of a command you ran, the next turn of an orchestration run and a send that waited for the engine are kept and go once you answer or withdraw it (`Ctrl+C` drops them), and the task board does not send to that chat.
+
+- For that conversation in that pane, `run` then works as usual: read-only commands run on their own, `y` runs any other command, reads inside the chat folder do not ask and auto-apply is offered. Later GitHub reads do not lock it again. The bar shows `RUN+GH` (`RUN+A+GH` with auto-apply).
+- It does not change anything else: calls to your MCP servers still ask at every approval level, workers stay locked, and every command that is not read-only still needs your `y`.
+- It is kept in memory only. It ends when the chat leaves `run`, and a new or resumed conversation starts without it.
+- A conversation with messages from a newer version cannot be resumed this way, because what they hold is not known.
 
 **`/write`: turning on Write for a single chat.** Type `/write` in the composer and press `Enter`. It is a command of yours: it does not create a message, does not reach the model and is not saved in the history. It opens a dialog that names the tool (`Write`) and the chat folder. Only a lowercase `y` grants it, and only if the chat is still in that folder and the pane shows the whole dialog; `n` and `Esc` reject it (`Write stays off`), and `Ctrl+C` also rejects it and cancels the stream in progress. Any other key is discarded with the notice `Answer the pending confirm first`, and a `y` pressed just as it opens does not count (`Prompt just opened: answer again in a moment`).
 

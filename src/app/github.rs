@@ -373,7 +373,10 @@ impl App {
     /// Chat `id` just gained the focus: a key typed for the pane left may
     /// still be on its way, so the dialog waits its delay again.
     pub(super) fn rearm_github_dialog(&mut self, id: PaneId) {
-        if !self.github_ask_pending(id) && !self.write_ask_pending(id) {
+        if !self.github_ask_pending(id)
+            && !self.write_ask_pending(id)
+            && !self.resume_confirm_pending(id)
+        {
             return;
         }
         self.rearm_question(id);

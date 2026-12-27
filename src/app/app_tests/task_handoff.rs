@@ -469,6 +469,28 @@ fn h_writes_nothing_to_the_store() {
     );
 }
 
+// A turn under the resume confirm would let its `y` lift the block in the
+// middle of it, so the board sends nothing while it waits.
+#[test]
+fn h_to_a_chat_with_the_resume_confirm_open_sends_nothing() {
+    use crate::core::ai::chat::BlockWhy;
+    let mut a = ready_app();
+    let chat = a
+        .panes
+        .get_mut(&chat_id())
+        .and_then(PaneState::chat_mut)
+        .unwrap();
+    chat.set_approval_mode(crate::core::ai::config::ApprovalMode::Run);
+    chat.adopt_github_read(BlockWhy::Marker);
+    press(&mut a, "a");
+    assert!(a.resume_confirm_pending(chat_id()));
+    let mut a = chat_tile_of(a, handoff_store());
+    let effects = tap_char(&mut a, 'h');
+    assert_eq!(sends(&effects), 0, "{effects:?}");
+    assert!(a.resume_confirm_pending(chat_id()));
+    assert!(!notice(&a).contains("sent #5"), "{}", notice(&a));
+}
+
 #[test]
 fn h_to_a_chat_that_streams_waits_for_the_turn_and_says_so() {
     let (a, _) = super::tool_approval::live();

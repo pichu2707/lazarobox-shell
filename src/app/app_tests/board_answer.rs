@@ -743,7 +743,8 @@ fn what_needs_the_chat_is_not_answered_in_the_card() {
         text: "pane 1: sh".into(),
     };
     let lines = run("cd a\nrm b");
-    for ask in [run(long.trim()), exec, folder, panes_text, lines] {
+    let resume = ApprovalAsk::ResumeRun;
+    for ask in [run(long.trim()), exec, folder, panes_text, lines, resume] {
         let (mut a, panes, _) = cards(BIG, &[(1, ask.clone())]);
         look(&mut a, 1, BIG);
         let text = joined(&a, BIG.0, BIG.1);
@@ -808,6 +809,19 @@ fn the_agents_panel_still_sends_a_hidden_command_to_its_chat() {
     let effects = tap_char(&mut a, 'y');
     nobody(&a, &effects, &panes[..1], "the panel");
     assert_eq!(notice(&a), IN_CHAT);
+}
+
+// Only the user's `y` in the chat itself lifts the block.
+#[test]
+fn the_agents_panel_never_answers_the_resume_confirm() {
+    let (mut a, panes, _) = cards(BIG, &[(1, ApprovalAsk::ResumeRun)]);
+    close_board(&mut a);
+    a.open_agents();
+    screen(&a, BIG);
+    wait(1_000);
+    let effects = tap_char(&mut a, 'y');
+    nobody(&a, &effects, &panes[..1], "the panel");
+    assert!(!chat_mut(&mut a, panes[0]).block_lifted());
 }
 
 // ---- nothing to answer, and `+` ------------------------------------------------

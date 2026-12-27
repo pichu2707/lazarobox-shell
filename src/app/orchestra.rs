@@ -626,13 +626,14 @@ impl App {
     /// (S4, D8): the next turn starts when the pane is idle, which the turn's
     /// own end may not have made it yet.
     fn on_continue(&mut self, id: PaneId, next: Continuation) -> Vec<Effect> {
+        let waits = self.hold_for_confirm(id);
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
             return Vec::new();
         };
         if chat.run_cancelled(next.run) {
             return Vec::new();
         }
-        if chat.phase() != Phase::Idle {
+        if waits || chat.phase() != Phase::Idle {
             chat.park_continue(next);
             return Vec::new();
         }

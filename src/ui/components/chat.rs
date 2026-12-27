@@ -330,8 +330,16 @@ impl ChatView<'_> {
         let (text, short, colour) = match mode {
             // A blocked conversation never runs a command: the marker must not
             // look like the active one. ASCII, for a Linux console.
-            ApprovalMode::Run if self.chat.github_read() => {
+            ApprovalMode::Run if self.chat.run_block().is_some() => {
                 (" RUN OFF ", "r", self.theme.warning_orange)
+            }
+            // The user lifted the block: GitHub text is still in the chat.
+            ApprovalMode::Run if self.chat.block_lifted() => {
+                if self.chat.auto_apply() == AutoApply::On {
+                    (" RUN+A+GH ", "R", self.theme.error_red)
+                } else {
+                    (" RUN+GH ", "R", self.theme.error_red)
+                }
             }
             // Auto-apply is held: the pane applies its own batches unreviewed.
             ApprovalMode::Run if self.chat.auto_apply() == AutoApply::On => {
