@@ -595,3 +595,4 @@ mod tests {
 
 #[cfg(test)]
 mod ai_tests;
+#[cfg(test)] mod scratch;
