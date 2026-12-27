@@ -502,7 +502,7 @@ pub fn ask_for(call: &Call, locality: Locality) -> Option<ApprovalAsk> {
         // The diff holds file text, so it goes to a cloud provider only after
         // the user's `y`; on a local engine it runs free.
         Call::GitDiff { staged, path } if locality == Locality::Cloud => {
-            let path = flat(path.as_deref().unwrap_or("."), SEARCH_SHOWN).0;
+            let path = flat_said(path.as_deref().unwrap_or("."), SEARCH_SHOWN);
             Some(ApprovalAsk::GitDiff {
                 staged: *staged,
                 path: if path.is_empty() { ".".into() } else { path },
@@ -552,9 +552,9 @@ pub fn ask_for(call: &Call, locality: Locality) -> Option<ApprovalAsk> {
             unasked: None,
         }),
         Call::Grep { pattern, dir } if locality == Locality::Cloud => {
-            let dir = flat(dir.as_deref().unwrap_or("."), SEARCH_SHOWN).0;
+            let dir = flat_said(dir.as_deref().unwrap_or("."), SEARCH_SHOWN);
             Some(ApprovalAsk::Search {
-                pattern: flat(pattern, SEARCH_SHOWN).0,
+                pattern: flat_said(pattern, SEARCH_SHOWN),
                 // A blank folder is the root, as no folder is.
                 dir: if dir.is_empty() { ".".into() } else { dir },
                 reach: Reach::Other,
@@ -667,6 +667,15 @@ fn flat(text: &str, cap: usize) -> (String, usize) {
     (cut, total - cap)
 }
 
+/// [`flat`], a cut one followed by how many characters are hidden.
+fn flat_said(text: &str, cap: usize) -> String {
+    let (mut shown, hidden) = flat(text, cap);
+    if hidden > 0 {
+        shown.push_str(&format!(" ({hidden} chars hidden)"));
+    }
+    shown
+}
+
 /// What a command prompt must say before the user answers: the timeout, that
 /// the network is on and a test can read `.env`, where the output goes, which
 /// project files the program runs (tier B) and, for an install, that the
@@ -760,7 +769,7 @@ fn shown_args(args: &Value) -> String {
         let (shown, cut) = flat(value, cap);
         hidden += cut;
         total += shown.chars().count().saturating_sub(usize::from(cut > 0)) + cut;
-        parts.push(format!("{}: {shown}", shown_name(key)));
+        parts.push(format!("{}: {shown}", flat_said(key, SHOWN_NAME)));
     }
     let mut out = parts.join(", ");
     if hidden > 0 {
@@ -3672,6 +3681,34 @@ mod tests {
             "{}",
             args.len()
         );
+    }
+
+    // A cut says how much it hides: `y` approves what was not drawn too.
+    #[test]
+    fn a_cut_search_or_key_says_how_many_characters_are_hidden() {
+        let long = "x".repeat(SEARCH_SHOWN + 88);
+        let call = Call::Grep {
+            pattern: long.clone(),
+            dir: Some(long.clone()),
+        };
+        let Some(ApprovalAsk::Search { pattern, dir, .. }) = ask_for(&call, Locality::Cloud) else {
+            panic!("a cloud search asks");
+        };
+        let said = format!("{}\u{2026} (88 chars hidden)", "x".repeat(SEARCH_SHOWN));
+        assert_eq!((pattern, dir), (said.clone(), said.clone()));
+        let diff = Call::GitDiff {
+            staged: false,
+            path: Some(long),
+        };
+        let Some(ApprovalAsk::GitDiff { path, .. }) = ask_for(&diff, Locality::Cloud) else {
+            panic!("a cloud diff asks");
+        };
+        assert_eq!(path, said);
+        let key = "k".repeat(SHOWN_NAME + 6);
+        let mut map = serde_json::Map::new();
+        map.insert(key, 1.into());
+        let args = shown(Value::Object(map));
+        assert!(args.contains("\u{2026} (6 chars hidden): 1"), "{args}");
     }
 
     fn shown(args: serde_json::Value) -> String {

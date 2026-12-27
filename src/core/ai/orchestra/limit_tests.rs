@@ -1,5 +1,8 @@
-use super::limit::{LIMIT, Written, count, from_diff};
+use super::WorkerKey;
+use super::limit::{LIMIT, Written, count, from_diff, limit_ask};
+use crate::core::ai::chat::approval::ApprovalAsk;
 use crate::core::ai::tools::diff::{MAX_ROWS, diff_within};
+use crate::core::ai::{sanitize::visible, tools::paths::plain_relative};
 use std::time::Duration;
 
 fn rows(n: usize, line: &str) -> String {
@@ -333,4 +336,27 @@ fn a_drive_path_is_absolute() {
     assert!(!count("C:\\p\\tests\\a.rs", None, "x\n").test);
     assert!(!count("\\\\srv\\tests\\a.rs", None, "x\n").test);
     assert!(count("C:\\p\\a_test.rs", None, "x\n").test);
+}
+
+// A staged path goes through `resolve_write`, so `plain_relative` accepts it
+// (`runtime/tools/host/files.rs`). The limit and consent texts write every such
+// path whole. It holds nothing unseen, but for the Mongolian variation
+// selectors that script needs: those are written out.
+#[test]
+fn every_path_that_can_be_staged_is_written_whole() {
+    let worker = WorkerKey::for_test(1, 1);
+    for c in '\0'..=char::MAX {
+        let path = format!("a{c}b");
+        if plain_relative(&path).is_none() {
+            continue;
+        }
+        let ask = limit_ask(worker, "w", &[], std::slice::from_ref(&path));
+        let ApprovalAsk::Limit { outside, .. } = ask else {
+            panic!("a limit ask");
+        };
+        let code = u32::from(c);
+        assert_eq!(outside, [visible(&path)], "U+{code:04X}");
+        let mongolian = ('\u{180b}'..='\u{180d}').contains(&c);
+        assert_eq!(visible(&path) == path, !mongolian, "U+{code:04X}");
+    }
 }

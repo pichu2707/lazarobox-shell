@@ -27,7 +27,7 @@ use crate::core::ai::{
         secrets_template, snippet,
     },
     mcp_secrets::{BACKUP, CLIENT_FILE, FILE as SECRETS_FILE, PROJECT_NUMBER},
-    sanitize::clean,
+    sanitize::{clean, visible},
 };
 use crate::core::config_append::AppendRefusal;
 
@@ -291,10 +291,10 @@ fn run_rows(heading: String, line: &str, discards: bool, room: usize) -> Vec<Row
 
 /// What a probe spawns, as one line: the command and its arguments.
 fn command_of(server: &McpServer) -> String {
-    let mut line = clean(&server.command);
+    let mut line = visible(&server.command);
     for arg in &server.args {
         line.push(' ');
-        line.push_str(&clean(arg));
+        line.push_str(&visible(arg));
     }
     line
 }

@@ -192,9 +192,10 @@ impl App {
         refused
     }
 
-    /// `path` with the home folder as `~`, clean and whole.
+    /// `path` with the home folder as `~`, whole, with what would not show
+    /// written out: `y` answers a question that names it.
     pub(super) fn whole_path(&self, path: &Path) -> String {
-        sanitize::clean(&self.home_label(path))
+        sanitize::visible(&self.home_label(path))
     }
 
     /// `path` as a notice shows it: cut at its start when it does not fit.

@@ -4,7 +4,10 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use super::{health::Health, port::Reason, reply::ProjectError};
-use crate::core::ai::{config::MemoryConfig, sanitize::clean};
+use crate::core::ai::{
+    config::MemoryConfig,
+    sanitize::{clean, visible},
+};
 
 /// The oldest engram major version that has the HTTP API lazarobox uses.
 const MIN_MAJOR: u32 = 3;
@@ -112,11 +115,10 @@ pub fn usable(binary: &Binary) -> Result<&str, Reason> {
     }
 }
 
-/// Whether a path can be put on screen unchanged: the sanitizer leaves it
-/// alone and it holds no control character (the sanitizer keeps newlines and
-/// tabs, which would still break the one-line prompt).
+/// Whether a path can be put on screen unchanged: it holds nothing that would
+/// not show, no control character included.
 fn shown_as_is(path: &str) -> bool {
-    clean(path) == path && !path.chars().any(char::is_control)
+    visible(path) == path
 }
 
 /// The major version in a version line such as `engram 3.4.0` or `v3.4`: the
@@ -344,6 +346,16 @@ mod tests {
                 "{binary:?}"
             );
         }
+    }
+
+    // The question names the path that `y` would run, so all of it must show.
+    #[test]
+    fn a_path_with_a_character_that_draws_nothing_is_not_offered() {
+        let binary = Binary::Found {
+            path: "/usr/bin/eng\u{3164}ram".into(),
+            version: Some("engram 3.4.0".into()),
+        };
+        assert_eq!(usable(&binary), Err(Reason::NoBinary));
     }
 
     #[test]

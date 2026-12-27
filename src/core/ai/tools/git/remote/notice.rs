@@ -6,7 +6,7 @@ use std::time::Duration;
 use super::RemoteOp;
 use super::url::RemoteUrl;
 use crate::core::ai::memory::redact::redact;
-use crate::core::ai::sanitize::{clean, is_filler};
+use crate::core::ai::sanitize::{clean, is_filler, visible};
 use crate::core::ai::tools::hint::{Cond, Hint};
 use crate::core::ai::tools::label;
 
@@ -60,24 +60,38 @@ fn drop_fillers(text: &str) -> String {
     out
 }
 
+/// `text` with what would not show written out, except the presentation
+/// selector of an emoji (as [`drop_fillers`] keeps it).
+fn marked(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let (mut start, mut prev) = (0, None::<char>);
+    for (at, c) in text.char_indices() {
+        let presentation = matches!(c, '\u{fe0e}' | '\u{fe0f}')
+            && prev.is_some_and(|p| !p.is_ascii() && !is_filler(p));
+        if presentation {
+            out.push_str(&visible(&text[start..at]));
+            out.push(c);
+            start = at + c.len_utf8();
+        }
+        prev = Some(c);
+    }
+    out.push_str(&visible(&text[start..]));
+    out
+}
+
 /// A path or value from outside (a worker can influence it) as it may go into a
-/// notice: controls, bidi characters and invisible fillers removed, secrets
+/// notice: one line, controls, bidi characters and invisible fillers written
+/// out as `⟨U+202E⟩` so a name never reads as one without them, secrets
 /// redacted, at most 120 characters. An empty one reads `(empty)`.
 pub fn shown(text: &str) -> String {
     const MAX: usize = 120;
-    // `clean` keeps line breaks and tabs: they are written out, one line.
-    let body: String = redact(&drop_fillers(&clean(text)))
-        .text
-        .chars()
-        .flat_map(|c| {
-            let out: String = if c.is_control() {
-                c.escape_default().collect()
-            } else {
-                c.to_string()
-            };
-            out.chars().collect::<Vec<_>>()
-        })
-        .collect();
+    // The secret is looked for without the characters that could split it.
+    let stripped = redact(&drop_fillers(&clean(text)));
+    let body = if stripped.hits > 0 {
+        visible(&stripped.text)
+    } else {
+        marked(text)
+    };
     if body.is_empty() {
         return "(empty)".to_owned();
     }
@@ -819,40 +833,42 @@ mod tests {
         assert!(short.contains("remote: all good") && !short.contains("[truncated]"));
     }
 
-    // #1058: invisible characters that clean keeps must not ride into a notice.
-    fn assert_stripped(range: &[char]) {
+    // #1058, #1131: an invisible character is written out in a notice, never
+    // dropped: the name must not read as one without it.
+    fn assert_marked(range: &[char]) {
         for &c in range {
             let text = format!("ho{c}st");
-            assert_eq!(shown(&text), "host", "U+{:04X} survived", c as u32);
+            let marked = format!("ho⟨U+{:04X}⟩st", u32::from(c));
+            assert_eq!(shown(&text), marked);
         }
     }
 
     #[test]
-    fn shown_strips_variation_selectors() {
+    fn shown_writes_out_variation_selectors() {
         let bmp: Vec<char> = ('\u{fe00}'..='\u{fe0f}').collect();
-        assert_stripped(&bmp);
+        assert_marked(&bmp);
         let supp: Vec<char> = ('\u{e0100}'..='\u{e01ef}').collect();
-        assert_stripped(&supp);
+        assert_marked(&supp);
     }
 
     #[test]
-    fn shown_strips_the_mongolian_vowel_separator_and_the_grapheme_joiner() {
-        assert_stripped(&['\u{180e}', '\u{034f}']);
+    fn shown_writes_out_the_mongolian_vowel_separator_and_the_grapheme_joiner() {
+        assert_marked(&['\u{180e}', '\u{034f}']);
     }
 
     #[test]
-    fn shown_strips_the_hangul_fillers() {
-        assert_stripped(&['\u{115f}', '\u{1160}', '\u{3164}', '\u{ffa0}']);
+    fn shown_writes_out_the_hangul_fillers() {
+        assert_marked(&['\u{115f}', '\u{1160}', '\u{3164}', '\u{ffa0}']);
     }
 
     #[test]
-    fn shown_strips_the_interlinear_annotation_marks() {
-        assert_stripped(&['\u{fff9}', '\u{fffa}', '\u{fffb}']);
+    fn shown_writes_out_the_interlinear_annotation_marks() {
+        assert_marked(&['\u{fff9}', '\u{fffa}', '\u{fffb}']);
     }
 
     #[test]
-    fn shown_strips_the_braille_blank() {
-        assert_stripped(&['\u{2800}']);
+    fn shown_writes_out_the_braille_blank() {
+        assert_marked(&['\u{2800}']);
     }
 
     // The one legitimate use: U+FE0F after an emoji picks its presentation.
@@ -861,12 +877,28 @@ mod tests {
         assert_eq!(shown("\u{2764}\u{fe0f}"), "\u{2764}\u{fe0f}");
         assert_eq!(shown("ok \u{1f44d}\u{fe0f}"), "ok \u{1f44d}\u{fe0f}");
         assert_eq!(shown("\u{1f600}"), "\u{1f600}");
-        // After ASCII, or stacked, it hides something: it goes.
-        assert_eq!(shown("a\u{fe0f}"), "a");
+        // After ASCII, or stacked, it hides something: it is written out.
+        assert_eq!(shown("a\u{fe0f}"), "a⟨U+FE0F⟩");
         assert_eq!(
             shown("\u{2764}\u{fe0f}\u{fe0f}\u{e0100}"),
-            "\u{2764}\u{fe0f}"
+            "\u{2764}\u{fe0f}⟨U+FE0F⟩⟨U+E0100⟩"
         );
+    }
+
+    // Git takes such a branch name, so the notice has to tell it apart.
+    #[test]
+    fn shown_writes_out_bidi_and_zero_width_characters() {
+        assert_eq!(shown("main\u{202e}txt"), "main⟨U+202E⟩txt");
+        assert_eq!(shown("ma\u{200b}in"), "ma⟨U+200B⟩in");
+        assert_eq!(shown("a\u{1b}b\nc"), "a⟨U+001B⟩b⟨newline⟩c");
+    }
+
+    // A mark inside a secret must not keep the redaction from finding it.
+    #[test]
+    fn shown_redacts_a_secret_split_by_an_invisible_character() {
+        let token = format!("ghp_{}\u{200b}{}", "A".repeat(18), "Z".repeat(18));
+        let out = shown(&token);
+        assert!(!out.contains("AAAA") && !out.contains("ZZZZ"), "{out}");
     }
 
     // Spec "Every precondition refusal names a fix" for the net causes: each

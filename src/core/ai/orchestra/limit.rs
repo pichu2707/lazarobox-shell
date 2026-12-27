@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use super::WorkerKey;
 use super::ledger::one_line;
 use crate::core::ai::chat::approval::{ApprovalAsk, LimitFile};
+use crate::core::ai::sanitize::visible;
 use crate::core::ai::tools::diff::{Diff, Kind, diff};
 
 /// The most counted lines one brief may write to one file without an ask.
@@ -44,12 +45,15 @@ pub fn limit_ask(
         label: one_line(label),
         over: (over.iter())
             .map(|(path, count)| LimitFile {
-                path: one_line(path),
+                path: one_line(&visible(path)),
                 lines: count.lines,
                 every_line: count.every_line,
             })
             .collect(),
-        outside: outside.iter().map(|path| one_line(path)).collect(),
+        outside: outside
+            .iter()
+            .map(|path| one_line(&visible(path)))
+            .collect(),
     }
 }
 

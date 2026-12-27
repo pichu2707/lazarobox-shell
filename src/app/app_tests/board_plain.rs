@@ -1095,3 +1095,15 @@ fn a_worktree_edited_to_the_folder_above_opens_no_agent_there() {
     assert!(launched_in_docs(&mut a, &effects), "{effects:?}");
     refused_then_asked(&mut a, panes);
 }
+
+// The board's folder question is answered with `y`: a folder whose name holds a
+// character that draws nothing must not read as another one.
+#[test]
+fn the_wider_folder_question_writes_out_what_would_not_show() {
+    let dir = "Doc\u{202e}s/a";
+    let a = opened(dir, "Doc\u{202e}s", true, Some(dir));
+    let mut a = super::tasks::found(a, &["claude"]);
+    a.update_settled(key('o'));
+    let asked = prompt(&a).unwrap_or_default();
+    assert!(asked.contains("Doc⟨U+202E⟩s"), "{asked}");
+}

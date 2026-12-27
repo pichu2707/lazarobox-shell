@@ -648,6 +648,16 @@ fn the_probe_prompt_shows_the_command_and_its_arguments() {
     assert_eq!(command_rows(&m), "clarity-mcp-server --flag a b");
 }
 
+#[test]
+fn the_probe_prompt_writes_out_what_would_not_show() {
+    let mut server = declared("clarity", true);
+    server.command = "clarity\u{200b}mcp".to_owned();
+    server.args = vec!["a\u{202e}b".to_owned()];
+    let mut m = entry(vec![server], 0);
+    press(&mut m, 'p');
+    assert_eq!(command_rows(&m), "clarity⟨U+200B⟩mcp a⟨U+202E⟩b");
+}
+
 // Spec (Probe from the area): `probe <name>? (y/n)`, then footer and Esc.
 #[test]
 fn the_probe_asks_then_runs_then_esc_stops_it() {
