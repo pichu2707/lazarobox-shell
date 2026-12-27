@@ -2377,6 +2377,7 @@ fn net_hints() -> Vec<Hint> {
         NetFailure::Unreachable(Some("other.invalid".into())),
         NetFailure::Fsck,
         NetFailure::NoSpace,
+        NetFailure::FileTooBig,
         NetFailure::Timeout,
         NetFailure::TimeoutUnsent,
         NetFailure::ProxySet,

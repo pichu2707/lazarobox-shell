@@ -27,6 +27,7 @@ baseline.
 
 - **A `y` kept down no longer creates a worktree.** After `launch anyway?` on a task that waits, the worktree question that follows takes no key for 0.8 s, and each key pressed too soon starts that time again and is said. A worktree question opened in any other way works as before, and so does the question about an empty first commit, whose wait does not start again.
 - **A key kept down on the board is not typed into a terminal agent.** The rest of the `y` or `Enter` that launched it used to reach its tab as it opened, where it could answer what the program asks first. One limit: if the system sends the first repeat later than 500 ms after the key, and the tab is already open, it can still be typed.
+- **A history over the size limit is reported as such (#1094).** When a fetch (`git_fetch`, `git_pull`) or the packing of the local copy writes a file past the size limit lazarobox sets on its network steps, the message says that the history is too big, not `not enough space for the download` or an unexplained failure. So that git can say why, those steps now ignore SIGXFSZ, and so do the programs they start (ssh, your credential helpers): a write past the limit fails with `File too large` instead of ending the program. A disk that really is full still says `not enough space`, now also when git words it `Out of diskspace`. The server can no longer choose either message through its `remote:` or `fatal: remote error:` lines, and only lines worded as git or a shell words them count.
 
 ## [1.66.0] - 2026-12-27
 

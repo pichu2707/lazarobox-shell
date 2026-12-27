@@ -105,7 +105,11 @@ pub enum NetFailure {
     /// the host of the URL, as the error text of the step says).
     Unreachable(Option<String>),
     Fsck,
+    /// The disk is full.
     NoSpace,
+    /// A file of the step went past the file size limit lazarobox sets on
+    /// it: the history is too big, the disk is not full.
+    FileTooBig,
     Timeout,
     /// A timeout in a step that runs before anything is sent (the listing of
     /// the remote's branches, the fetch of its tip): nothing reached it.
@@ -124,15 +128,47 @@ pub enum NetFailure {
     Other,
 }
 
-/// `stderr` in lower case without the remote's own words (`remote:` lines),
-/// which never decide a cause.
+/// How git words the error a server sends it (an `ERR` packet).
+const SERVER_ERROR: &str = "fatal: remote error:";
+
+/// `stderr` in lower case without the remote's own words (`remote:` lines and
+/// the server's error), which never decide a cause.
 fn own_words(stderr: &str) -> String {
     stderr
         .lines()
-        .filter(|l| !l.trim_start().to_ascii_lowercase().starts_with("remote:"))
+        .map(str::to_ascii_lowercase)
+        .filter(|l| {
+            let l = l.trim_start();
+            !l.starts_with("remote:") && !l.starts_with(SERVER_ERROR)
+        })
         .collect::<Vec<_>>()
         .join("\n")
-        .to_ascii_lowercase()
+}
+
+/// A full disk or the file size limit, only as git (or a shell) words them: a
+/// server's stderr over ssh has no prefix, so loose words are not trusted.
+/// Nothing from a server error on is read: its line breaks start lines with
+/// no prefix. A full disk wins over the limit when both show up.
+fn disk_or_size(stderr: &str) -> Option<NetFailure> {
+    let lines: Vec<String> = stderr
+        .lines()
+        .map(|l| l.trim().to_ascii_lowercase())
+        .take_while(|l| !l.starts_with(SERVER_ERROR))
+        .collect();
+    let by_git = |end: &str| {
+        lines
+            .iter()
+            .any(|l| (l.starts_with("fatal: ") || l.starts_with("error: ")) && l.ends_with(end))
+    };
+    // Git words ENOSPC on a pack write its own way.
+    if by_git(": no space left on device") || by_git(" write error. out of diskspace") {
+        return Some(NetFailure::NoSpace);
+    }
+    // EFBIG, and SIGXFSZ as a shell words it (Linux, macOS).
+    let by_shell = |l: &String| {
+        l.starts_with("file size limit exceeded") || l.starts_with("filesize limit exceeded")
+    };
+    (by_git(": file too large") || lines.iter().any(by_shell)).then_some(NetFailure::FileTooBig)
 }
 
 /// Maps the stderr of a network step (run with `LC_ALL=C`), its exit status
@@ -144,7 +180,7 @@ pub fn classify(stderr: &str, exit: Option<i32>, timed_out: bool) -> NetFailure 
     }
     let text = own_words(stderr);
     let any = |signs: &[&str]| signs.iter().any(|s| text.contains(s));
-    let table: [(&[&str], NetFailure); 12] = [
+    let table: [(&[&str], NetFailure); 11] = [
         (
             &["returned error: 30", "redirecting to"],
             NetFailure::Redirect,
@@ -185,16 +221,14 @@ pub fn classify(stderr: &str, exit: Option<i32>, timed_out: bool) -> NetFailure 
             NetFailure::Unreachable(None),
         ),
         (&["fsck"], NetFailure::Fsck),
-        (
-            &["no space left", "file size limit exceeded"],
-            NetFailure::NoSpace,
-        ),
     ];
-    if exit == Some(EXIT_SIGXFSZ) {
-        return NetFailure::NoSpace;
+    if hit_fsize(exit, None) {
+        return NetFailure::FileTooBig;
     }
     let hit = table.iter().find(|(signs, _)| any(signs));
-    hit.map_or(NetFailure::Other, |(_, failure)| failure.clone())
+    let hit = hit.map(|(_, failure)| failure.clone());
+    hit.or_else(|| disk_or_size(stderr))
+        .unwrap_or(NetFailure::Other)
 }
 
 impl NetFailure {
@@ -317,6 +351,11 @@ impl NetFailure {
                 Cond::RemoteReadable,
                 "not enough space for the download",
                 "tell the user to free disk space",
+            ),
+            Self::FileTooBig => Hint::user(
+                Cond::RemoteReadable,
+                "a file of this git step went over the size limit lazarobox sets on it: the history is too big (the disk is not full)",
+                "fetch or push this repo by hand, outside lazarobox",
             ),
             Self::Timeout if op == RemoteOp::Push => {
                 push_answered(no_answer(&host, limit), branch, None)
@@ -669,17 +708,62 @@ mod tests {
             false,
         );
         assert_eq!(by_text, NetFailure::NoSpace);
-        assert_eq!(classify("", Some(153), false), NetFailure::NoSpace);
-        assert_eq!(
-            classify("File size limit exceeded", None, false),
-            NetFailure::NoSpace
-        );
+        let by_git = "fatal: sha1 file 'x' write error. Out of diskspace";
+        assert_eq!(classify(by_git, Some(128), false), NetFailure::NoSpace);
         assert!(
             say(NetFailure::NoSpace).starts_with("not enough space for the download. Fix: "),
             "{}",
             say(NetFailure::NoSpace)
         );
         assert_eq!(classify("something odd", Some(1), false), NetFailure::Other);
+    }
+
+    #[test]
+    fn a_server_cannot_word_a_full_disk_or_the_size_limit() {
+        for theirs in [
+            "remote: fatal: write error: File too large",
+            "fatal: remote error: file too large",
+            "fatal: remote error: out of diskspace",
+            "fatal: remote error: write error: No space left on device",
+            // An `ERR` packet with line breaks: only the first has a prefix.
+            "fatal: remote error: no\nfatal: write error: File too large",
+            "fatal: remote error: no\nfatal: sha1 file 'x' write error. Out of diskspace",
+            // A server's stderr over ssh has no prefix: loose words are not git's.
+            "file too large",
+            "out of diskspace",
+            "no space left on device",
+            "your upload is a file too large for us",
+            "fatal: file too large for this server, see the docs",
+        ] {
+            let got = classify(theirs, Some(128), false);
+            assert_eq!(got, NetFailure::Other, "{theirs}");
+        }
+        // What git said before the server's error still counts.
+        let ours = "fatal: write error: File too large\nfatal: remote error: x";
+        assert_eq!(classify(ours, Some(128), false), NetFailure::FileTooBig);
+    }
+
+    #[test]
+    fn classify_over_the_file_size_limit_is_not_a_full_disk() {
+        assert_eq!(classify("", Some(153), false), NetFailure::FileTooBig);
+        for text in [
+            "File size limit exceeded",
+            "Filesize limit exceeded: 25",
+            "fatal: sha1 file 'x' write error: File too large",
+            "fatal: write error: File too large\nfatal: fetch-pack: invalid index-pack output",
+        ] {
+            let got = classify(text, Some(128), false);
+            assert_eq!(got, NetFailure::FileTooBig, "{text}");
+        }
+        let both = "error: File too large\nfatal: write error: No space left on device";
+        assert_eq!(classify(both, Some(128), false), NetFailure::NoSpace);
+        let theirs = "remote: fatal: unable to write file: File too large";
+        assert_eq!(classify(theirs, Some(128), false), NetFailure::Other);
+        let text = say(NetFailure::FileTooBig);
+        assert!(
+            text.contains("size limit") && !text.contains("free disk"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -1001,6 +1085,7 @@ mod tests {
             NetFailure::Unreachable(None),
             NetFailure::Fsck,
             NetFailure::NoSpace,
+            NetFailure::FileTooBig,
             NetFailure::Timeout,
             NetFailure::TimeoutUnsent,
             NetFailure::ProxySet,
