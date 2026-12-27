@@ -22,7 +22,7 @@ const PASSED: [&str; 10] = [
 ];
 
 /// Set to these values whatever the parent holds (`TMPDIR` is the run's own).
-const FIXED: [(&str, &str); 7] = [
+const FIXED: [(&str, &str); 8] = [
     ("TERM", "dumb"),
     ("CI", "1"),
     ("NO_COLOR", "1"),
@@ -30,6 +30,9 @@ const FIXED: [(&str, &str); 7] = [
     ("CARGO_TERM_PROGRESS_WHEN", "never"),
     ("PYTHONUNBUFFERED", "1"),
     ("GIT_TERMINAL_PROMPT", "0"),
+    // A project's `.corepack.env` cannot change where corepack gets the
+    // manager that `packageManager` names, or let it be a URL.
+    ("COREPACK_ENV_FILE", "0"),
 ];
 
 /// The environment for the child, in a fixed order. `PATH` keeps only the
