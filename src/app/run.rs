@@ -34,6 +34,9 @@ const NO_COMMAND: &str = "No runnable command in the last answer";
 const NO_SHELL: &str = "No shell pane in this tab";
 const TARGET_GONE: &str = "That pane is gone: press p to pick another";
 const ONLY_SHELL: &str = "No other shell pane in this tab";
+const NO_OTHER_TAKES: &str = "No other shell pane can take this command";
+/// Why the board holds a question that offers a new shell.
+const NEW_SHELL_HELD: &str = "open the chat to open a new shell";
 /// What a shell with no bracketed paste cannot take, and why.
 const NO_PASTE: [(char, &str); 2] = [
     ('\n', "the shell cannot take a multi-line command safely"),
@@ -323,12 +326,19 @@ impl App {
     /// why not; then, and for a command the user opened, it is typed into the
     /// target pane when that pane is in sight, and stays asked when it is not.
     fn approve_run(&mut self, id: PaneId) -> Vec<Effect> {
+        if self.offers_shell(id) {
+            return self.open_shell_for_run(id);
+        }
         let Some(target) = self.own_target(id) else {
             // The target is gone: the confirm stays so `p` can pick another.
             let gone = [TARGET_GONE, NO_SHELL][usize::from(self.own_shells(id).is_empty())];
             self.notice = Some(gone.to_owned());
             return Vec::new();
         };
+        if let Some(notice) = self.moved_held(id, target) {
+            self.notice = Some(notice);
+            return Vec::new();
+        }
         let blocker = self.run_blocker(id, target);
         if let (Some(why), true) = (blocker, self.tasks.is_some()) {
             self.say_held(id, target, why);
@@ -361,9 +371,8 @@ impl App {
         }
         let busy = hidden && pty.is_some_and(|pty| pty.busy);
         match approval.call() {
-            Some(_) => {
-                (self.y_run_blocker(chat, target, approval.ask(), command)).or(busy.then_some(BUSY))
-            }
+            Some(_) => (self.y_run_blocker(chat, Some(target), approval.ask(), command))
+                .or(busy.then_some(BUSY)),
             None => hidden.then_some(YOURS),
         }
     }
@@ -371,23 +380,25 @@ impl App {
     /// Why `y` cannot run `command` in `target` and types it instead: the
     /// policy hook, what the write step or the settle could not handle, and
     /// the user's own line, which the Enter would run with it. The turn's
-    /// limit, the focus and the shown tab are for runs nobody approved.
-    fn y_run_blocker(
+    /// limit, the focus and the shown tab are for runs nobody approved. With
+    /// no `target`, a shell that is not open yet: what holds for any shell.
+    pub(super) fn y_run_blocker(
         &self,
         chat: PaneId,
-        target: PaneId,
+        target: Option<PaneId>,
         ask: &ApprovalAsk,
         command: &str,
     ) -> Option<&'static str> {
-        let pty = self.panes.get(&target).and_then(PaneState::pty);
+        let pty = (target.and_then(|id| self.panes.get(&id))).and_then(PaneState::pty);
         let blocked =
             (self.panes.get(&chat).and_then(PaneState::chat_state)).and_then(ChatState::run_block);
         if let Err(why) = may_run_on_y(ask, blocked, self.run_policy) {
             return Some(why);
         }
+        let no_cwd = target.is_some() && pty.is_none_or(|pty| pty.proc_cwd.is_none());
         Some(if command.contains('\n') {
             MULTI_LINE
-        } else if !self.cwd_readable || pty.is_none_or(|pty| pty.proc_cwd.is_none()) {
+        } else if !self.cwd_readable || no_cwd {
             NO_CWD
         } else if pty.is_some_and(|pty| pty.run.is_some()) {
             RUNNING
@@ -468,7 +479,7 @@ impl App {
 
     /// Every check of [`typed_bytes`](Self::typed_bytes), which writes nothing:
     /// a prompt asks it too, so what it offers is never refused after `y`.
-    fn writable(&self, target: PaneId, command: &str) -> Result<Command, Refused> {
+    pub(super) fn writable(&self, target: PaneId, command: &str) -> Result<Command, Refused> {
         let command = validate(command).map_err(|refusal| Refused {
             notice: format!("Command refused: {}", refusal.reason()),
             reason: if CONTINUATION.contains(&refusal.reason()) {
@@ -527,32 +538,53 @@ impl App {
         }
     }
 
-    /// `p`: the next shell pane of the tab becomes the target, with wrap.
+    /// The shell panes of the tab of chat `id` that can take `command` now.
+    pub(super) fn takers(&self, id: PaneId, command: &str) -> Vec<PaneId> {
+        let mut shells = self.own_shells(id);
+        shells.retain(|pane| self.writable(*pane, command).is_ok());
+        shells
+    }
+
+    /// `p`: the next stop becomes the target, with wrap: the shell panes of
+    /// the tab that can take the command, and the offer of a new shell where
+    /// the question has one.
     fn cycle_run_target(&mut self, id: PaneId) {
-        let shells = self.own_shells(id);
-        let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
+        let Some(chat) = self.panes.get(&id).and_then(PaneState::chat_state) else {
             return;
         };
         // Only a command has a target pane to pick.
-        if !matches!(
-            chat.approvals().pending().map(Approval::ask),
-            Some(ApprovalAsk::Run { .. })
-        ) {
+        let Some(approval) = chat.approvals().pending() else {
             return;
+        };
+        let ApprovalAsk::Run { command } = approval.ask() else {
+            return;
+        };
+        let offer = chat.run_offer() == Some(approval.id());
+        let current = chat.run_target();
+        let shells = self.own_shells(id);
+        let takers = self.takers(id, command);
+        // Every stop in order, `None` for the offer.
+        let mut stops: Vec<Option<PaneId>> = shells.iter().copied().map(Some).collect();
+        stops.extend(offer.then_some(None));
+        if let Some(at) = stops.iter().position(|stop| *stop == current) {
+            stops.rotate_left(at + 1);
         }
-        let next = match chat
-            .run_target()
-            .and_then(|t| shells.iter().position(|p| *p == t))
-        {
-            Some(at) => shells.get((at + 1) % shells.len()),
-            None => shells.first(),
+        let next = (stops.into_iter())
+            .filter(|stop| *stop != current)
+            .find(|stop| stop.is_none_or(|pane| takers.contains(&pane)));
+        let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
+            return;
         };
         match next {
-            Some(_) if shells.len() == 1 && chat.run_target() == next.copied() => {
-                self.notice = Some(ONLY_SHELL.to_owned());
+            Some(next) => chat.set_run_target(next),
+            None => {
+                let why = match shells.len() {
+                    0 if !offer => NO_SHELL,
+                    1 if current == shells.first().copied() => ONLY_SHELL,
+                    _ => NO_OTHER_TAKES,
+                };
+                self.notice = Some(why.to_owned());
             }
-            Some(next) => chat.set_run_target(Some(*next)),
-            None => self.notice = Some(NO_SHELL.to_owned()),
         }
     }
 
@@ -629,15 +661,28 @@ impl App {
     pub(super) fn held_runs(&self) -> Vec<Held> {
         let held = |(id, ask)| {
             let blocker = |target| self.run_blocker(id, target);
-            let why = (self.own_target(id)).map_or(Some(TARGET_GONE), blocker)?;
+            let gone = [TARGET_GONE, NEW_SHELL_HELD][usize::from(self.offers_shell(id))];
+            let why = (self.own_target(id)).map_or(Some(gone), blocker)?;
             Some((id, ask, why))
         };
         self.asked_runs().filter_map(held).collect()
     }
 
-    /// The shell panes of the tab of chat `id`, in layout order.
+    /// The shell panes of the tab of chat `id` that may take a command, in
+    /// layout order.
     fn own_shells(&self, id: PaneId) -> Vec<PaneId> {
-        (self.tab_of(id)).map_or_else(Vec::new, |tab| self.shell_panes_in(tab))
+        (self.tab_of(id)).map_or_else(Vec::new, |tab| self.command_panes_in(tab))
+    }
+
+    /// [`shell_panes_in`](Self::shell_panes_in) without the terminal agents:
+    /// a command typed into one would reach the agent, with no prompt.
+    pub(super) fn command_panes_in(&self, tab: &Tab) -> Vec<PaneId> {
+        let agent = |pane: &PaneId| {
+            (self.panes.get(pane).and_then(PaneState::pty)).is_some_and(|pty| pty.agent.is_some())
+        };
+        let mut shells = self.shell_panes_in(tab);
+        shells.retain(|pane| !agent(pane));
+        shells
     }
 
     /// Where the pending command of chat `id` runs: a shell of its own tab,
@@ -676,9 +721,13 @@ impl App {
     /// `default_run_target` for any tab: a chat that is not on screen types
     /// into the shells of its own tab.
     pub(super) fn default_run_target_in(&self, tab: &Tab) -> Option<PaneId> {
-        let shells = self.shell_panes_in(tab);
+        // A new shell that never showed a prompt is not where a command goes by
+        // itself (it may hold a question), unless it is the only one.
+        let shells = self.command_panes_in(tab);
+        let ready = |pane: &PaneId| shells.contains(pane) && !self.is_unready(*pane);
         tab.last_shell
-            .filter(|pane| shells.contains(pane))
+            .filter(|pane| ready(pane))
+            .or_else(|| shells.iter().copied().find(|pane| ready(pane)))
             .or_else(|| shells.first().copied())
     }
 
@@ -699,6 +748,9 @@ impl App {
         let approval = chat.approvals().pending()?;
         let mut why = approval.why().map(str::to_owned);
         match approval.ask() {
+            ApprovalAsk::Run { command } if self.offers_shell(id) => {
+                self.offer_prompt(id, command, why, armed)
+            }
             ApprovalAsk::Run { command } => {
                 // Only a model's command runs on `y`, and only when nothing
                 // would make `y` type it instead; the reason is on screen
@@ -712,6 +764,7 @@ impl App {
                 let others = (self.own_shells(id).iter()).any(|pane| Some(*pane) != live_target);
                 let blocker = live_target.and_then(|pane| self.run_blocker(id, pane));
                 // `y` only shows TARGET_GONE when the target is gone: no run.
+                let full = live_target.is_some_and(|pane| self.moved_on_full_screen(id, pane));
                 let runs = approval.call().is_some() && blocker.is_none() && live_target.is_some();
                 if let Some(block) = chat.run_block().filter(|_| approval.call().is_some()) {
                     // The restored-data line is last in `why`: it stays.
@@ -731,7 +784,8 @@ impl App {
                         None => blocker.to_owned(),
                     });
                 }
-                let (verb, keys) = match (runs, self.tasks.is_some()) {
+                let held = self.tasks.is_some() || full;
+                let (verb, keys) = match (runs && !full, held) {
                     (true, _) => ("run", RUN_KEYS),
                     (_, true) if others => ("cannot run", HELD_KEYS),
                     (_, true) => ("cannot run", HELD_ALONE_KEYS),

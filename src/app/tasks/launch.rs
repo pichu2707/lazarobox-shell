@@ -2,6 +2,7 @@
 //! the worktree it needs first, the chat in its own tab, the in-memory link
 //! and the jump back to it. A refusal is always a notice.
 
+use super::super::run_move::SHELL_MIN_COLS;
 use super::*;
 use crate::core::ai::chat::approval::ASK_ARM_DELAY;
 use crate::core::ai::chat::folder::{Probed, Refusal, Verdict};
@@ -49,10 +50,6 @@ const KEEP_ENDED: usize = 8;
 const AGENT_GONE: &str = "tasks: that agent is gone";
 const NO_ROOM: &str = "tasks: no room to open the agent here";
 const NO_SHELL_ROOM: &str = "tasks: no room for a shell beside the chat; it opened alone";
-
-/// The columns a tab needs for a shell beside its chat: below them the chat
-/// would be left under 49 and the question of a command would be cut.
-const SHELL_MIN_COLS: u16 = 100;
 
 /// A chat opening for a task, with what marking the task needs once its
 /// folder is probed: the board may be closed by then.
@@ -895,12 +892,12 @@ impl App {
         let mut effects = effects;
         let room = self.screen.body.width >= SHELL_MIN_COLS;
         let shell = (program.is_none() && live.is_none()).then(|| {
-            if room {
-                effects.extend(self.split_with(Axis::X, NewPane::Shell));
-            }
-            let shell = self.tab().focus;
-            self.set_focus(pane);
-            (room && shell != pane).then_some(shell)
+            room.then(|| {
+                let (shell, spawn) = self.shell_beside(Axis::X, None);
+                effects.extend(spawn);
+                shell
+            })
+            .flatten()
         });
         match shell {
             Some(Some(shell)) => drop(self.task_shells.insert((path.clone(), id), shell)),

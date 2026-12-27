@@ -2361,6 +2361,19 @@ impl Panes {
                         },
                     ));
                 }
+                // The same reading as a run's probe: one syscall and one link
+                // read for each candidate, answered at once.
+                Effect::ProbeShells(search) => {
+                    let readings = (search.candidates.iter())
+                        .filter_map(|id| Some((*id, self.handles.get(id)?)))
+                        .map(|(pane, handle)| crate::app::ShellReading {
+                            pane,
+                            foreground: handle.shell_in_foreground(),
+                            cwd: handle.cwd(),
+                        })
+                        .collect();
+                    feedback.push(AppEvent::ShellsProbed(search, readings));
+                }
                 // The pane's real directory is read here (the kernel resolves the
                 // link, no disk is touched); the paths are checked on the
                 // blocking pool and the answer comes back on the run channel.
@@ -2385,6 +2398,17 @@ impl Panes {
                                 reason: approval::NO_CWD,
                             },
                         )),
+                    }
+                }
+                // With no checker there is no answer, and the app stops waiting.
+                Effect::CompareFolders {
+                    target,
+                    call,
+                    found,
+                    shown,
+                } => {
+                    if let Some(checks) = self.run_checks.as_ref() {
+                        checks.compare_folders(target, call, found, shown);
                     }
                 }
                 Effect::ProbeFolder {
@@ -6383,6 +6407,45 @@ mod tests {
                 }
             ))
         );
+    }
+
+    // #1131: whether two folders are one is read from the disk off the loop,
+    // links followed, and answered on the run channel.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn folders_are_compared_off_the_loop_by_their_real_paths() {
+        use crate::app::RunEvent;
+        use crate::core::ai::chat::engine::CallId;
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().canonicalize().unwrap().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = real.with_file_name("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let (tx, mut rx) = mpsc::channel(4);
+        let (panes, _rx, _rec) = fake_panes(None);
+        let env = run_check::process_env();
+        let mut panes = panes.with_run_checks(run_check::Checker::new(env, tx));
+        let other = real.with_file_name("other");
+        for (shown, same) in [(link, true), (other, false)] {
+            let (_, feedback) = panes.apply(vec![Effect::CompareFolders {
+                target: id(1),
+                call: CallId(7),
+                found: real.clone(),
+                shown,
+            }]);
+            assert_eq!(feedback, Vec::new(), "the answer is not synchronous");
+            assert_eq!(
+                rx.recv().await,
+                Some((
+                    id(1),
+                    RunEvent::Folders {
+                        call: CallId(7),
+                        found: real.clone(),
+                        same,
+                    }
+                ))
+            );
+        }
     }
 
     // L22: the chat's root travels with the effect: the same `ls` that runs

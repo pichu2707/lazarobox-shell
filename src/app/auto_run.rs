@@ -15,10 +15,16 @@
 //! the check's `canonicalize` and the shell's `chdir` is not seen (it needs a
 //! local attacker who can write a path component).
 
+use super::run_move::{
+    FOLDER_WAIT, MOVED_FOLDER, NO_PASTE_SEEN, NO_PROMPT, SHELL_USED, SHELL_WAIT, UNCHECKED_FOLDER,
+    UNREADABLE_FOLDER,
+};
 use super::{
     typed_run::{NOT_SENT, Typed, closed_line, interrupted_line},
     *,
 };
+use crate::core::ai::sanitize;
+use crate::core::ai::tools::settle::QUIET;
 use crate::core::ai::{
     chat::{
         approval::{ApprovalAsk, BUSY, NO_CWD, NOT_ALLOWED, Route},
@@ -66,9 +72,31 @@ pub(super) struct RunSlot {
     pub(super) resume: bool,
 }
 
+/// A folder comparison the runtime was asked for.
+struct Compared {
+    found: PathBuf,
+    asked: Instant,
+    /// `None` until the answer.
+    same: Option<bool>,
+}
+
 /// Where a run is: waiting for its check, or written and being settled.
 enum Stage {
     Checking,
+    /// Approved for a shell just opened beside the chat, which has not
+    /// reached its prompt (#1131).
+    Starting {
+        since: Instant,
+        /// Its last output; `None` while it has said nothing.
+        heard: Option<Instant>,
+        /// The user sent it something: the command will not run there.
+        used: bool,
+        /// The folder the question showed.
+        folder: Option<PathBuf>,
+        /// The comparison of that folder with the shell's, when they read
+        /// differently.
+        compared: Option<Compared>,
+    },
     Running(Running),
 }
 
@@ -111,7 +139,34 @@ impl RunSlot {
         }
     }
 
-    /// The pane's number when the run was written (0 while it is checked).
+    /// The `y` of a command for a new shell, waiting for its prompt.
+    pub(super) fn starting(
+        (chat, turn, call): (PaneId, u64, CallId),
+        command: &str,
+        why: Option<&str>,
+        since: Instant,
+        folder: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            chat,
+            turn,
+            call,
+            command: command.to_owned(),
+            stage: Stage::Starting {
+                since,
+                heard: None,
+                used: false,
+                folder,
+                compared: None,
+            },
+            by_user: true,
+            unseen: false,
+            why: why.map(str::to_owned),
+            resume: false,
+        }
+    }
+
+    /// The pane's number when the run was written (0 before).
     pub(super) fn number(&self) -> usize {
         let Stage::Running(run) = &self.stage else {
             return 0;
@@ -121,13 +176,24 @@ impl RunSlot {
 
     /// Pty output reached the pane: the quiet starts again.
     pub(super) fn output(&mut self, now: Instant) {
-        if let Stage::Running(run) = &mut self.stage {
-            run.settle.output(now);
+        match &mut self.stage {
+            Stage::Running(run) => run.settle.output(now),
+            Stage::Starting { heard, .. } => *heard = Some(now),
+            Stage::Checking => {}
+        }
+    }
+
+    /// The user sent something to the pane: a command still waiting for this
+    /// new shell is not written into it any more.
+    pub(super) fn touched(&mut self) {
+        if let Stage::Starting { used, .. } = &mut self.stage {
+            *used = true;
         }
     }
 
     /// The user wrote to the pane: the run is no longer the only thing in it.
     pub(super) fn user_key(&mut self, key: Key) {
+        self.touched();
         if let Stage::Running(run) = &mut self.stage {
             if run.settle.rules() == Limits::Continue && key.interrupt {
                 // A Ctrl+C or Ctrl+D with the shell already in the foreground
@@ -195,6 +261,13 @@ pub enum RunEvent {
     /// The write step found the pane moved or busy, and wrote nothing: the
     /// prompt opens with `reason`.
     NotRun { call: CallId, reason: &'static str },
+    /// Whether `found`, the folder of a new shell, and the one the question
+    /// showed are one folder (#1131).
+    Folders {
+        call: CallId,
+        found: PathBuf,
+        same: bool,
+    },
     /// The runtime read the pane on its tick while a run settles (design
     /// D22): whether the shell owns the terminal and the shell's real
     /// directory, each `None` when the system cannot say.
@@ -214,9 +287,10 @@ impl RunEvent {
     /// The call an answer is about; a probe is about the pane.
     fn call(&self) -> Option<CallId> {
         match self {
-            Self::Checked { call, .. } | Self::Refused { call, .. } | Self::NotRun { call, .. } => {
-                Some(*call)
-            }
+            Self::Checked { call, .. }
+            | Self::Refused { call, .. }
+            | Self::NotRun { call, .. }
+            | Self::Folders { call, .. } => Some(*call),
             Self::Probe { .. } | Self::Resume { .. } => None,
         }
     }
@@ -288,6 +362,9 @@ impl App {
         let Some(pty) = self.panes.get_mut(&target).and_then(PaneState::pty_mut) else {
             return Vec::new();
         };
+        if let RunEvent::Folders { found, same, .. } = event {
+            return self.on_folders_compared(target, call, &found, same);
+        }
         // A check's answer is for a run still checking: a written one is
         // never written twice.
         let any_stage = matches!(event, RunEvent::NotRun { .. });
@@ -343,7 +420,9 @@ impl App {
                 Some(why) => format!("{reason}; {why}"),
                 None => reason.to_owned(),
             }),
-            RunEvent::Probe { .. } | RunEvent::Resume { .. } => return Vec::new(),
+            RunEvent::Probe { .. } | RunEvent::Resume { .. } | RunEvent::Folders { .. } => {
+                return Vec::new();
+            }
             RunEvent::Checked { cwd, cd_target, .. } => {
                 match self.auto_route(slot.chat, target, &ask, true) {
                     Route::AutoRun(safe) => {
@@ -476,7 +555,7 @@ impl App {
                 asked.contains(id)
                     || (state.pty()).is_some_and(|pty| {
                         (pty.run.as_ref())
-                            .is_some_and(|slot| matches!(slot.stage, Stage::Running(_)))
+                            .is_some_and(|slot| !matches!(slot.stage, Stage::Checking))
                     })
             })
             .map(|(id, _)| *id)
@@ -530,6 +609,9 @@ impl App {
             self.say_card_run(chat, target, None);
             return self.on_probe(target, foreground, cwd, echo_off);
         }
+        if matches!(slot.stage, Stage::Starting { .. }) {
+            return self.on_starting(target, foreground, cwd);
+        }
         let (chat, Stage::Running(run)) = (slot.chat, &mut slot.stage) else {
             return Vec::new();
         };
@@ -557,6 +639,144 @@ impl App {
             Some(end) => self.end_run(target, end, cwd),
             None => Vec::new(),
         }
+    }
+
+    /// One reading of a new shell that a command waits for. The command is
+    /// written only on evidence that the shell's line editor is reading: it
+    /// turned bracketed paste on, holds the terminal and is quiet. A shell
+    /// that only printed something may be asking a question of its own.
+    fn on_starting(
+        &mut self,
+        target: PaneId,
+        foreground: Option<bool>,
+        cwd: Option<PathBuf>,
+    ) -> Vec<Effect> {
+        let now = (self.clock)();
+        let Some(pty) = self.panes.get_mut(&target).and_then(PaneState::pty_mut) else {
+            return Vec::new();
+        };
+        let (reading, pasted) = (pty.emu.modes().bracketed_paste, pty.pasted);
+        let Some(mut slot) = pty.run.take() else {
+            return Vec::new();
+        };
+        let call = (slot.chat, slot.turn, slot.call);
+        let Stage::Starting {
+            since,
+            heard,
+            used,
+            folder,
+            compared,
+        } = &mut slot.stage
+        else {
+            return Vec::new();
+        };
+        if *used {
+            return self.run_not_made(call, SHELL_USED);
+        }
+        let unanswered = |c: &Compared| {
+            c.same.is_none() && now.saturating_duration_since(c.asked) >= FOLDER_WAIT
+        };
+        if compared.as_ref().is_some_and(unanswered) {
+            return self.run_not_made(call, UNCHECKED_FOLDER);
+        }
+        let quiet = foreground == Some(true)
+            && heard.is_some_and(|at| now.saturating_duration_since(at) >= QUIET);
+        if !(reading && quiet) {
+            if now.saturating_duration_since(*since) < SHELL_WAIT {
+                pty.run = Some(slot);
+                return Vec::new();
+            }
+            // With none ever on, the pane is remembered. A shell with no
+            // bracketed paste and a question of its rc file read by `read`
+            // look the same from here.
+            pty.unready = !pasted;
+            let reason = [NO_PROMPT, NO_PASTE_SEEN][usize::from(quiet && !pasted)];
+            return self.run_not_made(call, reason);
+        }
+        // Where no folder can be read the question only offered to type.
+        if let Some(shown) = folder.as_deref().filter(|_| self.cwd_readable) {
+            let Some(found) = cwd.as_deref() else {
+                return self.run_not_made(call, UNREADABLE_FOLDER);
+            };
+            // Two names may be one folder: the disk says, off the loop.
+            if found != shown {
+                match compared.as_ref().filter(|c| c.found == found) {
+                    Some(c) if c.same == Some(true) => {}
+                    Some(_) => {
+                        pty.run = Some(slot);
+                        return Vec::new();
+                    }
+                    None => {
+                        let effect = Effect::CompareFolders {
+                            target,
+                            call: slot.call,
+                            found: found.to_path_buf(),
+                            shown: shown.to_path_buf(),
+                        };
+                        *compared = Some(Compared {
+                            found: found.to_path_buf(),
+                            asked: now,
+                            same: None,
+                        });
+                        pty.run = Some(slot);
+                        return vec![effect];
+                    }
+                }
+            }
+        }
+        if cwd.is_some() {
+            pty.proc_cwd = cwd;
+        }
+        // The checks the question was worded with, on the shell that is there.
+        let ask = ApprovalAsk::Run {
+            command: slot.command.clone(),
+        };
+        let (key, command) = ((slot.turn, slot.call), slot.command.as_str());
+        // A question asked again for this call rechecks this shell.
+        let chat = self.panes.get_mut(&slot.chat).and_then(PaneState::chat_mut);
+        if let Some(chat) = chat {
+            chat.set_run_moved(Some((key.0, key.1, Some(target))));
+        }
+        match self.y_run_blocker(slot.chat, Some(target), &ask, command) {
+            Some(why) => self.type_run(slot.chat, Some(key), target, command, Some(why)),
+            None => self.run_approved(slot.chat, key, target, (command, slot.why.as_deref())),
+        }
+    }
+
+    /// The answer to `Effect::CompareFolders`. A different folder ends the
+    /// call; the same one lets the next reading write.
+    fn on_folders_compared(
+        &mut self,
+        target: PaneId,
+        call: CallId,
+        found: &Path,
+        same: bool,
+    ) -> Vec<Effect> {
+        let Some(pty) = self.panes.get_mut(&target).and_then(PaneState::pty_mut) else {
+            return Vec::new();
+        };
+        let Some(slot) = pty.run.as_mut().filter(|slot| slot.call == call) else {
+            return Vec::new();
+        };
+        let Stage::Starting {
+            compared: Some(compared),
+            ..
+        } = &mut slot.stage
+        else {
+            return Vec::new();
+        };
+        if compared.found != found {
+            return Vec::new();
+        }
+        compared.same = Some(same);
+        if same {
+            return Vec::new();
+        }
+        let call = (slot.chat, slot.turn, slot.call);
+        pty.run = None;
+        let found = sanitize::clean(&self.home_label(found));
+        let line = format!("the new shell is in {found}, not in the folder shown");
+        self.run_not_made_saying(call, MOVED_FOLDER, &line)
     }
 
     /// The run in `target` ended: its slot is freed (the `executing` mark with
@@ -679,7 +899,9 @@ impl App {
             (slots.into_iter())
                 .filter(|slot| !ids.contains(&slot.chat) && !slot.resume)
                 .flat_map(|slot| match slot.stage {
-                    Stage::Checking => Self::deny(slot.chat, slot.turn, slot.call, PANE_GONE),
+                    Stage::Checking | Stage::Starting { .. } => {
+                        Self::deny(slot.chat, slot.turn, slot.call, PANE_GONE)
+                    }
                     Stage::Running(run) => vec![Effect::RunDone {
                         chat: slot.chat,
                         turn: slot.turn,

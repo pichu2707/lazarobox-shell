@@ -45,7 +45,7 @@ const APPROVAL_ASK_LINE: &str =
 /// The system line of a switch to `run`.
 const APPROVAL_RUN_LINE: &str = "approval: run (read-only commands run at once; every other command asks for y; y runs it and the chat reads the output)";
 const APPROVAL_TOOLS_OFF: &str = "Tools are off: there is no approval mode to change";
-const TURN_OVER: &str = "the turn is over";
+pub(super) const TURN_OVER: &str = "the turn is over";
 const NO_SHELL: &str = "there is no shell pane in this tab";
 const CHAT_GONE: &str = "the chat is gone";
 /// Why a draft is refused while a Feedback form holds the user's own text.
@@ -366,6 +366,12 @@ impl App {
             let line = format!("{RESTORED_LINE}: {}", restored.join(", "));
             why = Some(why.map_or(line.clone(), |first| format!("{first}; {line}")));
         }
+        // A full-screen app has the pane: another shell, or a new one (#1131).
+        if let (ApprovalAsk::Run { command }, Some(target)) = (&ask, target)
+            && let Some(effects) = self.move_run(id, (turn, call), target, command, restored)
+        {
+            return effects;
+        }
         if let (ApprovalAsk::Run { command }, Some(target)) = (&ask, target)
             && restored.is_empty()
         {
@@ -652,6 +658,8 @@ impl App {
         );
         let mut followed = None;
         if let Some(pty) = self.focused_state_mut().pty_mut() {
+            // Whatever it asked, the user has seen it now.
+            pty.unready = false;
             // The typed line is followed only when this Enter is the first key
             // of the pane since the typing (#819).
             let exact = enter && !pty.after_menu && !pty.user_dirty;
@@ -685,6 +693,10 @@ impl App {
     pub(super) fn mark_dirty(&mut self, id: PaneId) {
         if let Some(pty) = self.panes.get_mut(&id).and_then(PaneState::pty_mut) {
             pty.user_dirty = true;
+            pty.unready = false;
+            if let Some(slot) = pty.run.as_mut() {
+                slot.touched();
+            }
         }
     }
 

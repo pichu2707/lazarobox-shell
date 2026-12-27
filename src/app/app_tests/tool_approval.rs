@@ -1181,9 +1181,6 @@ async fn what_the_model_is_told_follows_what_happened_to_the_pane() {
         let (mut a, turn) = live();
         // The policy hook says no: `y` types, and the typed command answers.
         a.run_policy = RunPolicy { y_runs: false };
-        if full_screen {
-            shell_output(&mut a, b"\x1b[?1049h");
-        }
         let waits = Waits::new();
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
         let mut scope = TurnScope::new(tx, Locality::Cloud, PathBuf::from("/"));
@@ -1193,6 +1190,11 @@ async fn what_the_model_is_told_follows_what_happened_to_the_pane() {
             command: "cd x".into(),
         }));
         a.update(AppEvent::Chat(id2(), turn, rx.recv().await.unwrap()));
+        // The app takes the pane while the question waits: one already there
+        // at the ask moves the command elsewhere (#1131).
+        if full_screen {
+            shell_output(&mut a, b"\x1b[?1049h");
+        }
         NOW_MS.with(|n| n.set(1_000));
         let effects = a.update(key('y'));
         let wrote = effects.iter().any(|e| matches!(e, Effect::WritePty(..)));
