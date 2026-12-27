@@ -578,9 +578,10 @@ pub struct ChatState {
     /// The pending `Run` approval that can offer a new shell pane, which it
     /// does while it has no target (#1131).
     run_offer: Option<u64>,
-    /// The pending `Run` approval that was moved off a full-screen app, and
-    /// the idle shell chosen for it (#1131).
-    run_moved: Option<(u64, PaneId)>,
+    /// The turn and call whose command was moved off a full-screen app, and
+    /// the idle shell chosen for it, if any (#1131). It holds for every
+    /// question of that call, one asked again too.
+    run_moved: Option<(u64, CallId, Option<PaneId>)>,
     /// Draw the `run in pane` hint under the last shell block (tools are on).
     run_hint: bool,
     /// The turn last sent offered tools, so the runtime may hold a tool
@@ -1724,11 +1725,11 @@ impl ChatState {
         self.run_target
     }
 
-    pub fn run_moved(&self) -> Option<(u64, PaneId)> {
+    pub fn run_moved(&self) -> Option<(u64, CallId, Option<PaneId>)> {
         self.run_moved
     }
 
-    pub fn set_run_moved(&mut self, moved: Option<(u64, PaneId)>) {
+    pub fn set_run_moved(&mut self, moved: Option<(u64, CallId, Option<PaneId>)>) {
         self.run_moved = moved;
     }
 

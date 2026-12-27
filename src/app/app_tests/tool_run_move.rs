@@ -3,6 +3,7 @@
 
 use super::chat_live::{ctrl, plain};
 use super::tasks::close_board;
+use super::tile_input::{on_chat_sized, tap, tap_char};
 use super::tool_approval::{announce, decision, live, pending, run, shell_output};
 use super::tool_run::{chat_of, run_live};
 use super::*;
@@ -10,7 +11,10 @@ use crate::app::run_move::{MOVED_FOLDER, NO_PASTE_SEEN, NO_PROMPT, SHELL_USED, U
 use crate::app::{RunEvent, ShellReading};
 use crate::core::ai::{
     chat::{
-        approval::{MULTI_LINE, NEW_SHELL_ALONE_KEYS, NEW_SHELL_KEYS, NO_CWD, NON_UTF8, RUN_KEYS},
+        approval::{
+            BUSY, HELD_KEYS, MULTI_LINE, NEW_SHELL_ALONE_KEYS, NEW_SHELL_KEYS, NO_CWD, NON_UTF8,
+            RUN_KEYS,
+        },
         engine::{CallId, Decision},
     },
     config::ApprovalMode,
@@ -184,6 +188,81 @@ fn a_busy_second_shell_is_not_used_and_a_new_one_is_offered() {
         why(&a),
         "pane 1 runs a full-screen app and no shell is free"
     );
+}
+
+// The "no new shell" question stays on the editor's pane: `y` cannot run
+// there, and must not lose the call.
+#[test]
+fn y_keeps_the_question_while_the_editor_has_the_pane() {
+    let (mut a, turn, _) = unready_shell();
+    announce(&mut a, turn, 2, run("ls"));
+    NOW_MS.with(|n| n.set(n.get() + 1_000));
+    let prompt = a.approval_prompt(id2()).unwrap();
+    assert!(
+        prompt.target.starts_with("cannot run in pane 1"),
+        "{prompt:?}"
+    );
+    assert_eq!(prompt.keys, HELD_KEYS);
+    assert_eq!(a.update(key('y')), vec![]);
+    assert!(pending(&a).is_some());
+    assert_eq!(
+        a.notice.as_deref(),
+        Some("Pane 1 runs a full-screen app; nothing was written")
+    );
+    // The user quit the editor.
+    output(&mut a, PaneId::FIRST, b"\x1b[?1049l");
+    let prompt = a.approval_prompt(id2()).unwrap();
+    assert!(prompt.target.starts_with("run in pane 1"), "{prompt:?}");
+    NOW_MS.with(|n| n.set(n.get() + 1_000));
+    let effects = a.update(key('y'));
+    assert!(
+        matches!(effects[..], [Effect::AutoRun { .. }]),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn y_keeps_the_question_when_the_chosen_shell_opened_a_full_screen_app() {
+    let (mut a, turn, second) = two_shells();
+    let effects = announce(&mut a, turn, 1, run("ls"));
+    probed(&mut a, &effects, true);
+    output(&mut a, second, ALT_SCREEN);
+    assert_eq!(a.update(key('y')), vec![]);
+    assert!(pending(&a).is_some());
+}
+
+// Behind the board a refused write asks again instead of typing.
+#[test]
+fn a_question_reopened_after_a_refused_write_keeps_its_recheck() {
+    let (mut a, turn, second) = two_shells();
+    let effects = announce(&mut a, turn, 1, run("ls"));
+    probed(&mut a, &effects, true);
+    let mut a = on_chat_sized(a, (200, 40));
+    // The chat opens beside the board, where a moved command is answered.
+    tap(&mut a, KeyCode::Enter);
+    NOW_MS.with(|n| n.set(n.get() + 1_000));
+    let effects = tap_char(&mut a, 'y');
+    assert!(
+        matches!(effects[..], [Effect::AutoRun { .. }]),
+        "{effects:?} {:?}",
+        a.notice
+    );
+    a.update(AppEvent::Run(
+        second,
+        RunEvent::NotRun {
+            call: CallId(1),
+            reason: BUSY,
+        },
+    ));
+    assert!(pending(&a).is_some(), "asked again");
+    // Back in the chat; `Esc` would answer the question.
+    a.tasks = None;
+    a.input = InputMode::Terminal;
+    a.set_focus(id2());
+    output(&mut a, second, PASTE_OFF);
+    NOW_MS.with(|n| n.set(n.get() + 5_000));
+    assert_eq!(a.update(key('y')), vec![]);
+    assert!(pending(&a).is_some());
 }
 
 // A half-typed line, an unsent command, an app on the alternate screen or a
