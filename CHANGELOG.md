@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Fixed
+
+- **The `y` prompt of `npm`, `pnpm` and `yarn` no longer hides scripts of the project.** A `package.json` with a byte order mark showed no script while npm and pnpm ran them; one that cannot be read or parsed (bad UTF-8, a link, over 256 KiB) is now refused with the reason instead of being read as no scripts. The prompt now also shows `prepublish` and the `dependencies` hooks of `npm install`, pnpm's `pnpm:devPreinstall` and the install pnpm does before `run` and `test`, the `node-gyp rebuild` of a `binding.gyp`, and says when scripts of other workspace packages run too. npm's shortened spellings of `--no-ignore-scripts` no longer make the prompt say scripts are skipped. pnpm's prompt names `.pnpmfile.cjs` among the project code it runs.
+
 ### Added
 
 - **`run_command` accepts `bun` (#1131).** `test`, `run <script declared in package.json>`, `install` and `add <package...>`. `bun add` takes registry names only (optional scope and version or tag), always asks for `y` and warns about install scripts like an install. `test`, `install` and `add` accept a short list of flags, so none can change the folder, config or registry, load code, install globally or trust scripts. In the sandbox bun gets nothing under `~/.bun/install`: its package cache lives in the run's private temporary folder and is removed with it, so what a run downloads is shared with no other run and each install downloads again. A run can still edit the project's existing `node_modules`, including files your own `bun install` hardlinked to your cache. The prompt shows what bun will run or nothing is asked: a `package.json` that is not strict JSON or repeats a key is refused, only a script with a command counts as declared, and `bun install` and `add` in a workspace need `--ignore-scripts`.

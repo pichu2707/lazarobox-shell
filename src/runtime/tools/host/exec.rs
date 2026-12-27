@@ -25,6 +25,7 @@ use super::{
     files::lock,
     gate::{CHAT_BUSY, RunGate},
 };
+use crate::core::ai::chat::approval::NOTE_MARK;
 use crate::core::width::cut;
 use crate::{
     core::ai::{
@@ -78,16 +79,34 @@ const NO_PACKAGE: &str = "run it from the folder that has package.json";
 const PACKAGE_CHANGED: &str = "package.json changed after the question; ask again";
 /// The most bytes of `package.json` read to find its scripts.
 const PACKAGE_MAX: u64 = 256 * 1024;
-// Why a `package.json` cannot be shown as bun would read it.
+// Why the scripts of a `package.json` cannot be shown as they will run.
+const NOT_JSON: &str =
+    "package.json cannot be parsed as JSON in UTF-8, so its scripts cannot be shown: nothing ran";
 const NOT_STRICT: &str =
     "package.json is not strict JSON (comment, trailing comma, BOM or bad UTF-8): nothing ran";
 const REPEATED: &str = "package.json repeats a key at the top level or in scripts, so what bun would run cannot be shown: nothing ran";
-const NOT_PLAIN: &str = "package.json is a link or not a regular file, so what bun would run cannot be shown: nothing ran";
-const TOO_BIG: &str =
-    "package.json is over 256 KiB, so what bun would run cannot be shown: nothing ran";
-const UNREADABLE: &str =
-    "package.json cannot be read, so what bun would run cannot be shown: nothing ran";
+const NOT_PLAIN: &str =
+    "package.json is a link or not a regular file, so its scripts cannot be shown: nothing ran";
+const TOO_BIG: &str = "package.json is over 256 KiB, so its scripts cannot be shown: nothing ran";
+const UNREADABLE: &str = "package.json cannot be read, so its scripts cannot be shown: nothing ran";
 const WORKSPACE: &str = "bun install and add in a workspace run scripts of its packages without showing them: add --ignore-scripts";
+// What the script block of an ask says when more runs than it can show.
+const INSTALL_NOTE: &str = "workspace: any scripts of its root and other packages run too and are not shown; --ignore-scripts skips them";
+const PNPM_NOTE: &str =
+    "workspace: pnpm may install first, running scripts of the other packages, which are not shown";
+const SELECTED_NOTE: &str =
+    "workspace: this runs the script of the packages it selects, which is not shown";
+const PNPM_FIRST: &str = "pnpm installs first if dependencies are out of date, running:";
+/// What pnpm runs on the project when it installs, in its order.
+const PNPM_INSTALL: [&str; 7] = [
+    "pnpm:devPreinstall",
+    "preinstall",
+    "install",
+    "postinstall",
+    "preprepare",
+    "prepare",
+    "postprepare",
+];
 
 /// The parent's environment, by name.
 pub(super) type Reader = Arc<dyn Fn(&str) -> Option<OsString> + Send + Sync>;
@@ -415,23 +434,28 @@ fn inspect(
         .ok()
         .filter(|cwd| cwd.starts_with(&root) && cwd.is_dir() && roots.judge_real(cwd))
         .ok_or_else(|| not_a_folder(env, &roots, &root.join(&rel), &rel, pending, staged_paths))?;
-    let bun = args["program"].as_str().and_then(Program::parse) == Some(Program::Bun);
-    let package = if bun {
-        Package::read_bun(&cwd)?
-    } else {
-        Package::read(&cwd)
+    // Only a package manager reads `package.json`.
+    let manager = (args["program"].as_str())
+        .and_then(Program::parse)
+        .filter(|_| runs_scripts(args));
+    let package = match manager {
+        Some(program) => Package::read(program, &cwd)?,
+        None => Package::none(),
     };
     // A manager walks up to a parent `package.json` that nothing here would
     // show or pin, so a script runs only from the folder that has its own.
     if package.missing && runs_scripts(args) {
         return Err(NO_PACKAGE.into());
     }
-    let request = parse_run(args, &package.names()).map_err(|why| match why {
-        RunError::Shape(shape) => refusal_text(shape),
-        // A program off the list may still run in a pane, with the user's yes.
-        RunError::Refused(allow::Refusal::Program) if pane => PROGRAM_PANE,
-        RunError::Refused(refusal) => refusal.text(),
-    })?;
+    let request =
+        parse_run(args, &manager.map_or_else(Vec::new, |p| package.names(p))).map_err(|why| {
+            match why {
+                RunError::Shape(shape) => refusal_text(shape),
+                // A program off the list may still run in a pane, with the user's yes.
+                RunError::Refused(allow::Refusal::Program) if pane => PROGRAM_PANE,
+                RunError::Refused(refusal) => refusal.text(),
+            }
+        })?;
     if request
         .args
         .iter()
@@ -443,8 +467,8 @@ fn inspect(
     if shown_folder(&root, &cwd).is_none() {
         return Err(UNSHOWABLE.into());
     }
-    workspace(&request, &package, &root, &cwd)?;
-    let pin = pin(&request, &package);
+    bun_workspace(&request, &package, &root, &cwd)?;
+    let pin = pin(&request, &package, &root, &cwd);
     Ok((request, root, cwd, pin))
 }
 
@@ -498,17 +522,17 @@ pub(super) fn staged(
     }
 }
 
-/// The `scripts` of the `package.json` in a folder: none when it is missing,
-/// not a plain file, too big or not JSON. For bun each of those but the first
-/// is a refusal (see [`Package::read_bun`]).
+/// The `scripts` of the `package.json` in a folder.
 struct Package {
     scripts: serde_json::Map<String, Value>,
-    /// There is no plain `package.json` in the folder.
+    /// There is no `package.json` in the folder.
     missing: bool,
-    /// bun only: the folder declares workspaces.
+    /// It declares workspaces; for bun, so may `pnpm-workspace.yaml`.
     workspaces: bool,
-    /// bun only: there is a `binding.gyp` next to it.
+    /// There is a `binding.gyp` next to it.
     gyp: bool,
+    /// `"gypfile": false`, which keeps npm from building it.
+    no_gypfile: bool,
 }
 
 /// Whether `args` is a `npm`, `yarn`, `pnpm` or `bun` call. Any of them walks up to a
@@ -526,38 +550,21 @@ fn runs_scripts(args: &Value) -> bool {
 }
 
 impl Package {
-    fn read(dir: &Path) -> Self {
-        let path = dir.join("package.json");
-        let none = || Self::none();
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            return none();
-        };
-        if !meta.is_file() || meta.len() > PACKAGE_MAX {
-            return none();
-        }
-        let text = fs::read_to_string(&path).unwrap_or_default();
-        let scripts = serde_json::from_str::<Value>(&text)
-            .ok()
-            .and_then(|json| json["scripts"].as_object().cloned());
-        Self {
-            scripts: scripts.unwrap_or_default(),
-            missing: false,
-            ..Self::none()
-        }
-    }
-
     fn none() -> Self {
         Self {
             scripts: Default::default(),
             missing: true,
             workspaces: false,
             gyp: false,
+            no_gypfile: false,
         }
     }
 
-    /// [`Self::read`] for bun, which parses the file its own way: what is not
-    /// strict JSON with unique keys is refused, never read as no scripts.
-    fn read_bun(dir: &Path) -> Result<Self, &'static str> {
+    /// Reads `dir/package.json` the way `program` will, and refuses what it
+    /// cannot show: a file is never taken to have no scripts because it could
+    /// not be read or parsed. bun parses its own way, so it needs strict JSON
+    /// with unique keys; the others drop a byte order mark and parse JSON.
+    fn read(program: Program, dir: &Path) -> Result<Self, &'static str> {
         let path = dir.join("package.json");
         let meta = match fs::symlink_metadata(&path) {
             Ok(meta) => meta,
@@ -571,25 +578,58 @@ impl Package {
             return Err(TOO_BIG);
         }
         let text = fs::read(&path).map_err(|_| UNREADABLE)?;
-        let manifest = manifest::strict(&text).map_err(|fault| match fault {
-            Fault::NotStrict => NOT_STRICT,
-            Fault::Repeated => REPEATED,
-        })?;
-        Ok(Self {
-            scripts: manifest.scripts,
+        let mut package = Self {
             missing: false,
-            // bun makes workspaces out of pnpm's file when it installs.
-            workspaces: manifest.workspaces || exists(&dir.join("pnpm-workspace.yaml")),
             gyp: exists(&dir.join("binding.gyp")),
-        })
+            ..Self::none()
+        };
+        if program == Program::Bun {
+            let manifest = manifest::strict(&text).map_err(|fault| match fault {
+                Fault::NotStrict => NOT_STRICT,
+                Fault::Repeated => REPEATED,
+            })?;
+            // bun makes workspaces out of pnpm's file when it installs.
+            package.workspaces = manifest.workspaces || exists(&dir.join("pnpm-workspace.yaml"));
+            package.scripts = manifest.scripts;
+            return Ok(package);
+        }
+        let text = text.strip_prefix("\u{feff}".as_bytes()).unwrap_or(&text);
+        let mut json: Value = serde_json::from_slice(text).map_err(|_| NOT_JSON)?;
+        package.workspaces = json.get("workspaces").is_some();
+        package.no_gypfile = json.get("gypfile") == Some(&Value::Bool(false));
+        if let Some(Value::Object(scripts)) = json.get_mut("scripts").map(Value::take) {
+            package.scripts = scripts;
+        }
+        Ok(package)
     }
 
-    fn names(&self) -> Vec<String> {
-        self.scripts.keys().cloned().collect()
+    /// The scripts `run` accepts. yarn, like bun, may run a binary of the name
+    /// when the key holds no command.
+    fn names(&self, program: Program) -> Vec<String> {
+        (self.scripts.iter())
+            .filter(|(_, body)| {
+                program != Program::Yarn
+                    || body.as_str().is_some_and(|body| !body.trim().is_empty())
+            })
+            .map(|(name, _)| name.clone())
+            .collect()
     }
 
     fn body(&self, name: &str) -> Option<&str> {
         self.scripts.get(name).and_then(Value::as_str)
+    }
+
+    /// Whether installing builds the `binding.gyp` on its own.
+    fn builds_gyp(&self, program: Program) -> bool {
+        let unset = |name| self.body(name).is_none_or(str::is_empty);
+        self.gyp
+            && unset("install")
+            && match program {
+                // yarn adds its `install` whatever `preinstall` says.
+                Program::Yarn => true,
+                Program::Npm => !self.no_gypfile && unset("preinstall"),
+                _ => unset("preinstall"),
+            }
     }
 }
 
@@ -598,10 +638,50 @@ fn exists(path: &Path) -> bool {
     !matches!(fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
 }
 
+/// The folders above `cwd` up to `root`, which a manager in the jail may read.
+fn parents<'a>(root: &'a Path, cwd: &'a Path) -> impl Iterator<Item = &'a Path> {
+    cwd.ancestors()
+        .skip(1)
+        .take_while(move |p| p.starts_with(root))
+}
+
+/// Whether `cwd` may belong to a workspace of `program`. A parent whose
+/// `package.json` cannot be read may declare one.
+fn in_workspace(program: Program, package: &Package, root: &Path, cwd: &Path) -> bool {
+    let mut folders = std::iter::once(cwd).chain(parents(root, cwd));
+    match program {
+        Program::Pnpm => folders.any(|dir| exists(&dir.join("pnpm-workspace.yaml"))),
+        _ => {
+            package.workspaces
+                || (folders.skip(1))
+                    .any(|dir| Package::read(program, dir).map_or(true, |p| p.workspaces))
+        }
+    }
+}
+
+/// Whether an `npm run` or `test` picks workspaces to run in: a flag (npm
+/// takes it shortened) or an `.npmrc` of the project.
+fn selects_workspaces(args: &[String], root: &Path, cwd: &Path) -> bool {
+    let flag = args.iter().any(|arg| {
+        arg.strip_prefix('-')
+            .map(|rest| rest.trim_start_matches('-'))
+            .is_some_and(|name| name.starts_with('w') || name.starts_with("include-workspace"))
+    });
+    flag || std::iter::once(cwd).chain(parents(root, cwd)).any(|dir| {
+        let path = dir.join(".npmrc");
+        exists(&path)
+            && fs::read_to_string(&path).map_or(true, |text| {
+                text.lines().any(|line| {
+                    let line = line.trim_start();
+                    line.starts_with("workspace") || line.starts_with("include-workspace")
+                })
+            })
+    })
+}
+
 /// Why `bun install` or `add` in `cwd` cannot run its scripts: in a workspace
-/// bun also runs those of its packages, without a word. A parent folder up to
-/// `root`, which the jail lets bun read, can make `cwd` part of one.
-fn workspace(
+/// bun also runs those of its packages, without a word.
+fn bun_workspace(
     request: &RunRequest,
     package: &Package,
     root: &Path,
@@ -619,8 +699,8 @@ fn workspace(
     if package.workspaces {
         return Err(WORKSPACE);
     }
-    for parent in cwd.ancestors().skip(1).take_while(|p| p.starts_with(root)) {
-        if Package::read_bun(parent)?.workspaces {
+    for parent in parents(root, cwd) {
+        if Package::read(Program::Bun, parent)?.workspaces {
             return Err(WORKSPACE);
         }
     }
@@ -629,61 +709,93 @@ fn workspace(
 
 /// What the user must see, and what must still hold after the `y`, for a
 /// package manager. `None` for any other program.
-fn pin(request: &RunRequest, package: &Package) -> Option<Pin> {
+fn pin(request: &RunRequest, package: &Package, root: &Path, cwd: &Path) -> Option<Pin> {
+    let program = request.program;
     if !matches!(
-        request.program,
+        program,
         Program::Npm | Program::Pnpm | Program::Yarn | Program::Bun
     ) {
         return None;
     }
+    let own = |names: &[&str]| -> Vec<String> { names.iter().map(|n| (*n).to_owned()).collect() };
+    // What installing runs on the project, besides what each manager runs on
+    // its dependencies (which the prompt says in general terms).
+    let install: &[&str] = match program {
+        Program::Npm => &[
+            "preinstall",
+            "install",
+            "postinstall",
+            "prepublish",
+            "preprepare",
+            "prepare",
+            "postprepare",
+            "predependencies",
+            "dependencies",
+            "postdependencies",
+        ],
+        Program::Pnpm => &PNPM_INSTALL,
+        Program::Yarn => &[
+            "preinstall",
+            "install",
+            "postinstall",
+            "prepublish",
+            "prepare",
+        ],
+        _ => &[
+            "preinstall",
+            "install",
+            "postinstall",
+            "preprepare",
+            "prepare",
+            "postprepare",
+        ],
+    };
+    let verb = request.args.first().map(String::as_str);
+    let workspace = || program != Program::Bun && in_workspace(program, package, root, cwd);
     // `bun test` is bun's own test runner, not the `test` script.
-    let bun = request.program == Program::Bun;
-    // `install`, `ci` and `bun add` run the lifecycle scripts of the project (and, for
-    // some managers, of its dependencies, which the prompt says in general
-    // terms); `--ignore-scripts` runs none, so there is no body to show.
-    let keys: Vec<String> = match request.args.first().map(String::as_str) {
-        Some("test") if !bun => vec!["pretest".into(), "test".into(), "posttest".into()],
+    let runs: Vec<String> = match verb {
+        Some("test") if program != Program::Bun => own(&["pretest", "test", "posttest"]),
         Some("run") => request
             .args
             .get(1)
             .into_iter()
             .flat_map(|name| [format!("pre{name}"), name.clone(), format!("post{name}")])
             .collect(),
-        Some("install" | "ci" | "add") if allow::skips_scripts(&request.args) => Vec::new(),
-        Some("install" | "ci" | "add") => {
-            let (npm, yarn) = (
-                request.program == Program::Npm,
-                request.program == Program::Yarn,
-            );
-            [
-                (true, "preinstall"),
-                (true, "install"),
-                (true, "postinstall"),
-                (yarn, "prepublish"),
-                (npm || bun, "preprepare"),
-                (true, "prepare"),
-                (npm || bun, "postprepare"),
-            ]
-            .into_iter()
-            .filter(|(used, _)| *used)
-            .map(|(_, name)| name.to_owned())
-            .collect()
-        }
         _ => Vec::new(),
     };
-    // bun builds a `binding.gyp` when no script of the project does.
-    let gyp = package.gyp
-        && keys.iter().any(|key| key == "install")
-        && package.body("preinstall").is_none()
-        && package.body("install").is_none();
-    let lines: Vec<String> = keys
-        .into_iter()
-        .filter_map(|key| match package.body(&key) {
-            Some(body) => Some(script_line(&key, body)),
-            None => (gyp && key == "install")
-                .then(|| script_line(&key, "node-gyp rebuild (binding.gyp)")),
-        })
-        .collect();
+    let mut note = None;
+    let mut before: Vec<String> = Vec::new();
+    match verb {
+        Some("install" | "ci" | "add") if !allow::skips_scripts(&request.args) => {
+            before = own(install);
+            note = workspace().then_some(INSTALL_NOTE);
+        }
+        // pnpm installs first when `node_modules` is out of date.
+        Some("test" | "run") if program == Program::Pnpm => {
+            before = own(install);
+            note = workspace().then_some(PNPM_NOTE);
+        }
+        Some("test" | "run") if program == Program::Npm => {
+            note = (workspace() && selects_workspaces(&request.args, root, cwd))
+                .then_some(SELECTED_NOTE);
+        }
+        _ => {}
+    }
+    let gyp = package.builds_gyp(program);
+    let line = |key: &String| {
+        if gyp && key == "install" && before.contains(key) {
+            return Some(script_line(key, "node-gyp rebuild (binding.gyp)"));
+        }
+        package.body(key).map(|body| script_line(key, body))
+    };
+    let mut lines: Vec<String> = before.iter().filter_map(line).collect();
+    if program == Program::Pnpm && !runs.is_empty() && !lines.is_empty() {
+        lines.insert(0, format!("{NOTE_MARK}{PNPM_FIRST}"));
+    }
+    lines.extend(runs.iter().filter_map(line));
+    if let Some(note) = note {
+        lines.insert(0, format!("{NOTE_MARK}{note}"));
+    }
     Some(Pin {
         shown: (!lines.is_empty()).then(|| lines.join("\n")),
         scripts: Value::Object(package.scripts.clone()).to_string(),
@@ -757,21 +869,19 @@ async fn attempt(host: &ToolHost, scope: &TurnScope, call: &Call, asked: Option<
     }
     // So may the scripts. A manager with no `package.json` of its own walks
     // up to a parent's, which nobody was shown.
-    let package = if plan.request.program == Program::Bun {
-        let Ok(package) = Package::read_bun(&plan.folder.cwd) else {
+    // Only a package manager is held to its `package.json`.
+    if asked.pin.is_some() {
+        let (root, cwd) = (&plan.folder.root, &plan.folder.cwd);
+        let Ok(package) = Package::read(plan.request.program, cwd) else {
             return fail(PACKAGE_CHANGED);
         };
-        let (root, cwd) = (&plan.folder.root, &plan.folder.cwd);
-        if workspace(&plan.request, &package, root, cwd).is_err() {
+        let now = pin(&plan.request, &package, root, cwd);
+        if package.missing
+            || now != asked.pin
+            || bun_workspace(&plan.request, &package, root, cwd).is_err()
+        {
             return fail(PACKAGE_CHANGED);
         }
-        package
-    } else {
-        Package::read(&plan.folder.cwd)
-    };
-    let now = pin(&plan.request, &package);
-    if (now.is_some() && package.missing) || now != asked.pin {
-        return fail(PACKAGE_CHANGED);
     }
     plan.folder = asked.folder;
     let done = go(host, plan, &nonce).await;

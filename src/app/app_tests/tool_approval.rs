@@ -1663,6 +1663,25 @@ fn exec(program: &str, args: &[&str], cwd: &str) -> ApprovalAsk {
     }
 }
 
+// A line of the script block that lazarobox wrote is told apart from a script
+// of the project, which cannot forge one.
+#[test]
+fn a_note_in_the_script_block_is_not_a_script_line() {
+    use crate::core::ai::chat::approval::{NOTE_MARK, script_line};
+    let (mut a, turn) = live();
+    let mut ask = exec("npm", &["install"], ".");
+    let forged = script_line(&format!("{NOTE_MARK}workspace"), "x");
+    if let ApprovalAsk::Exec { script, .. } = &mut ask {
+        *script = Some(format!("{NOTE_MARK}workspace: more runs\n{forged}"));
+    }
+    announce(&mut a, turn, 1, ask);
+    let command = a.approval_prompt(id2()).unwrap().command;
+    let lines: Vec<&str> = command.lines().skip(2).collect();
+    assert_eq!(lines[0], "workspace: more runs");
+    assert!(lines[1].starts_with("script "), "{}", lines[1]);
+    assert!(!command.contains(NOTE_MARK));
+}
+
 // Spec (command-runner, Approval on every command): a command asks for `y` in
 // every mode, shows what will run and where, and nothing is typed.
 #[test]

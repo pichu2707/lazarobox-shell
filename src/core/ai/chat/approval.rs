@@ -706,6 +706,10 @@ pub fn exec_notice(
 /// The most characters of one script body an ask shows.
 pub const SCRIPT_SHOWN: usize = 200;
 
+/// Leads a line of an ask's script block that lazarobox wrote itself. No
+/// script name or body can carry it: they are cleaned of control characters.
+pub const NOTE_MARK: char = '\u{1}';
+
 /// `name: body` of a `package.json` script, as one sanitized line with the
 /// body cut (visibly) at [`SCRIPT_SHOWN`] characters. The body is the
 /// project's text, so it is cleaned like any text from outside.

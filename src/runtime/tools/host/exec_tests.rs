@@ -1535,7 +1535,7 @@ async fn the_ask_for_an_install_also_shows_the_hooks_of_each_manager() {
     );
     assert_eq!(
         script_of(&w, "npm", &["install"]).await.as_deref(),
-        Some("preprepare: a\nprepare: b\npostprepare: c")
+        Some("prepublish: d\npreprepare: a\nprepare: b\npostprepare: c")
     );
     assert_eq!(
         script_of(&w, "yarn", &["install"]).await.as_deref(),
@@ -1580,11 +1580,10 @@ async fn bun_shows_the_scripts_it_will_run_and_needs_the_package_json() {
 const NOT_STRICT: &str =
     "package.json is not strict JSON (comment, trailing comma, BOM or bad UTF-8): nothing ran";
 const REPEATED: &str = "package.json repeats a key at the top level or in scripts, so what bun would run cannot be shown: nothing ran";
-const NOT_PLAIN: &str = "package.json is a link or not a regular file, so what bun would run cannot be shown: nothing ran";
-const TOO_BIG: &str =
-    "package.json is over 256 KiB, so what bun would run cannot be shown: nothing ran";
-const UNREADABLE: &str =
-    "package.json cannot be read, so what bun would run cannot be shown: nothing ran";
+const NOT_PLAIN: &str =
+    "package.json is a link or not a regular file, so its scripts cannot be shown: nothing ran";
+const TOO_BIG: &str = "package.json is over 256 KiB, so its scripts cannot be shown: nothing ran";
+const UNREADABLE: &str = "package.json cannot be read, so its scripts cannot be shown: nothing ran";
 const WORKSPACE: &str = "bun install and add in a workspace run scripts of its packages without showing them: add --ignore-scripts";
 
 const BUN_CALLS: [&[&str]; 4] = [&["test"], &["run", "a"], &["install"], &["add", "zod"]];
@@ -1736,6 +1735,284 @@ async fn bun_shows_the_build_it_runs_for_a_binding_gyp() {
         script_of(&w, "bun", &["install"]).await.as_deref(),
         Some("preinstall: a")
     );
+}
+
+// --- npm, pnpm and yarn: no script the program runs is hidden ---
+
+const MANAGERS: [&str; 3] = ["npm", "pnpm", "yarn"];
+const NOT_JSON: &str =
+    "package.json cannot be parsed as JSON in UTF-8, so its scripts cannot be shown: nothing ran";
+const NOTE: char = crate::core::ai::chat::approval::NOTE_MARK;
+
+fn note(text: &str) -> String {
+    format!("{NOTE}{text}")
+}
+
+fn install_note() -> String {
+    note(
+        "workspace: any scripts of its root and other packages run too and are not shown; --ignore-scripts skips them",
+    )
+}
+
+// npm and pnpm drop a byte order mark and run what follows.
+#[tokio::test]
+async fn a_byte_order_mark_hides_no_script() {
+    let w = world();
+    std::fs::write(
+        w.proj.join("package.json"),
+        "\u{feff}{\"scripts\": {\"postinstall\": \"a\"}}",
+    )
+    .unwrap();
+    for program in MANAGERS {
+        assert!(
+            script_of(&w, program, &["install"])
+                .await
+                .unwrap()
+                .contains("postinstall: a"),
+            "{program}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_manager_refuses_a_package_json_it_cannot_show() {
+    let w = world();
+    let manifest = w.proj.join("package.json");
+    let refuses = async |why: &str, case: &str| {
+        for program in MANAGERS {
+            for args in [&["install"][..], &["test"]] {
+                assert_eq!(
+                    refused(&w, command(program, args, None)).await,
+                    (why.into(), false),
+                    "{case} {program} {args:?}"
+                );
+            }
+        }
+    };
+    std::fs::write(&manifest, b"{\"d\": \"\xff\", \"scripts\": {}}").unwrap();
+    refuses(NOT_JSON, "utf8").await;
+    std::fs::write(&manifest, "// c\n{}").unwrap();
+    refuses(NOT_JSON, "comment").await;
+    std::fs::write(
+        &manifest,
+        format!(r#"{{"d": "{}"}}"#, "x".repeat(256 * 1024)),
+    )
+    .unwrap();
+    refuses(TOO_BIG, "big").await;
+    std::fs::remove_file(&manifest).unwrap();
+    std::fs::write(w.proj.join("real.json"), "{}").unwrap();
+    std::os::unix::fs::symlink("real.json", &manifest).unwrap();
+    refuses(NOT_PLAIN, "link").await;
+}
+
+#[tokio::test]
+async fn each_manager_shows_every_script_its_install_runs() {
+    let w = world();
+    let names = [
+        "preinstall",
+        "install",
+        "postinstall",
+        "prepublish",
+        "preprepare",
+        "prepare",
+        "postprepare",
+        "predependencies",
+        "dependencies",
+        "postdependencies",
+        "pnpm:devPreinstall",
+    ];
+    let scripts: serde_json::Map<String, Value> = names
+        .iter()
+        .map(|name| ((*name).to_owned(), Value::from("x")))
+        .collect();
+    package(&w, &Value::Object(scripts).to_string());
+    let lines = |names: &[&str]| {
+        names
+            .iter()
+            .map(|name| format!("{name}: x"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let npm = lines(&names[..10]);
+    for verb in ["install", "ci"] {
+        assert_eq!(script_of(&w, "npm", &[verb]).await, Some(npm.clone()));
+    }
+    let pnpm = [
+        "pnpm:devPreinstall",
+        "preinstall",
+        "install",
+        "postinstall",
+        "preprepare",
+        "prepare",
+        "postprepare",
+    ];
+    assert_eq!(
+        script_of(&w, "pnpm", &["install"]).await,
+        Some(lines(&pnpm))
+    );
+    let yarn = [
+        "preinstall",
+        "install",
+        "postinstall",
+        "prepublish",
+        "prepare",
+    ];
+    assert_eq!(
+        script_of(&w, "yarn", &["install"]).await,
+        Some(lines(&yarn))
+    );
+}
+
+// pnpm installs before `run` and `test` when dependencies are out of date.
+#[tokio::test]
+async fn pnpm_run_and_test_show_the_install_that_may_come_first() {
+    let w = world();
+    package(&w, r#"{"postinstall": "a", "x": "b", "test": "c"}"#);
+    let first = note("pnpm installs first if dependencies are out of date, running:");
+    assert_eq!(
+        script_of(&w, "pnpm", &["run", "x"]).await,
+        Some(format!("{first}\npostinstall: a\nx: b"))
+    );
+    assert_eq!(
+        script_of(&w, "pnpm", &["test"]).await,
+        Some(format!("{first}\npostinstall: a\ntest: c"))
+    );
+    assert_eq!(
+        script_of(&w, "npm", &["run", "x"]).await.as_deref(),
+        Some("x: b")
+    );
+}
+
+#[tokio::test]
+async fn each_manager_shows_the_build_of_a_binding_gyp() {
+    let w = world();
+    std::fs::write(w.proj.join("binding.gyp"), "{}").unwrap();
+    let gyp = "install: node-gyp rebuild (binding.gyp)";
+    let shown = async |program: &str| script_of(&w, program, &["install"]).await;
+    package(&w, r#"{"install": ""}"#);
+    for program in MANAGERS {
+        assert_eq!(shown(program).await.as_deref(), Some(gyp), "{program}");
+    }
+    // yarn builds whatever `preinstall` says; npm obeys `gypfile: false`.
+    package(&w, r#"{"preinstall": "a"}"#);
+    assert_eq!(shown("npm").await.as_deref(), Some("preinstall: a"));
+    assert_eq!(shown("pnpm").await.as_deref(), Some("preinstall: a"));
+    assert_eq!(shown("yarn").await, Some(format!("preinstall: a\n{gyp}")));
+    std::fs::write(w.proj.join("package.json"), r#"{"gypfile": false}"#).unwrap();
+    assert_eq!(shown("npm").await, None);
+    assert_eq!(shown("pnpm").await.as_deref(), Some(gyp));
+}
+
+#[tokio::test]
+async fn yarn_run_needs_a_script_with_a_command() {
+    let w = world();
+    for value in [r#""""#, "1", "null"] {
+        package(&w, &format!(r#"{{"x": {value}}}"#));
+        assert_eq!(
+            refused(&w, command("yarn", &["run", "x"], None)).await,
+            ("subcommand not allowed".into(), false),
+            "{value}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_install_in_a_workspace_says_more_runs_than_it_shows() {
+    let w = world();
+    std::fs::create_dir(w.proj.join("m")).unwrap();
+    std::fs::write(w.proj.join("m/package.json"), "{}").unwrap();
+    let ask = async |program: &str, args: &[&str], cwd: Option<&str>| {
+        let asks = Asks::new(Decision::Denied("the user declined"));
+        let (d, _rx) = w.turn(&w.proj, asks.clone(), exec_set());
+        d.call(command(program, args, cwd)).await;
+        let [ApprovalAsk::Exec { script, .. }] = &asks.asked()[..] else {
+            panic!("{:?}", asks.asked());
+        };
+        script.clone()
+    };
+    // npm and yarn read `workspaces`, from the folder or a parent.
+    let root = w.proj.join("package.json");
+    for manifest in [r#"{"workspaces": ["m"]}"#, "{,}"] {
+        std::fs::write(&root, manifest).unwrap();
+        for program in ["npm", "yarn"] {
+            assert_eq!(
+                ask(program, &["install"], Some("m")).await,
+                Some(install_note()),
+                "{manifest} {program}"
+            );
+        }
+    }
+    std::fs::write(&root, r#"{"workspaces": ["m"]}"#).unwrap();
+    assert_eq!(ask("npm", &["ci"], None).await, Some(install_note()));
+    assert_eq!(
+        ask("npm", &["install", "--ignore-scripts"], None).await,
+        None
+    );
+    assert_eq!(ask("pnpm", &["install"], None).await, None);
+    // Only a command that selects workspaces runs their scripts otherwise.
+    package(&w, r#"{"x": "a"}"#);
+    assert_eq!(
+        ask("npm", &["run", "x"], None).await.as_deref(),
+        Some("x: a")
+    );
+    std::fs::write(&root, r#"{"workspaces": ["m"], "scripts": {"x": "a"}}"#).unwrap();
+    let selected = format!(
+        "{}\nx: a",
+        note("workspace: this runs the script of the packages it selects, which is not shown")
+    );
+    assert_eq!(
+        ask("npm", &["run", "x"], None).await.as_deref(),
+        Some("x: a")
+    );
+    for flag in ["--workspaces", "--workspace=m", "-ws", "--work=m"] {
+        assert_eq!(
+            ask("npm", &["run", "x", flag], None).await,
+            Some(selected.clone()),
+            "{flag}"
+        );
+    }
+    std::fs::write(w.proj.join(".npmrc"), "workspaces=true\n").unwrap();
+    assert_eq!(ask("npm", &["run", "x"], None).await, Some(selected));
+    // pnpm reads its own file.
+    std::fs::write(w.proj.join("pnpm-workspace.yaml"), "packages:\n  - m\n").unwrap();
+    assert_eq!(
+        ask("pnpm", &["install"], Some("m")).await,
+        Some(install_note())
+    );
+    let first = note(
+        "workspace: pnpm may install first, running scripts of the other packages, which are not shown",
+    );
+    assert_eq!(
+        ask("pnpm", &["run", "x"], None).await,
+        Some(format!("{first}\nx: a"))
+    );
+}
+
+// What decides what a manager runs is checked again after the wait.
+#[tokio::test]
+async fn what_a_manager_would_run_may_not_change_while_it_waits() {
+    type Change = fn(&Path);
+    let cases: [(&str, Change); 4] = [
+        ("npm", |manifest| {
+            std::fs::write(manifest, "{\"name\":\"a\"} // c").unwrap()
+        }),
+        ("npm", |manifest| {
+            std::fs::write(manifest.with_file_name("binding.gyp"), "{}").unwrap()
+        }),
+        ("yarn", |manifest| {
+            std::fs::write(manifest, r#"{"name":"a","workspaces":["m"]}"#).unwrap()
+        }),
+        ("pnpm", |manifest| {
+            std::fs::write(manifest.with_file_name("pnpm-workspace.yaml"), "").unwrap()
+        }),
+    ];
+    for (program, change) in cases {
+        assert_eq!(
+            install_after_a_wait(program, change).await,
+            PACKAGE_CHANGED,
+            "{program}"
+        );
+    }
 }
 
 // --- review fixes: the line about an earlier cancelled run ---

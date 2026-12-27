@@ -12,9 +12,9 @@ use crate::core::ai::{
             Approval, ApprovalAsk, ApprovalPrompt, BUSY, CONSENT_KEYS, EXTERNAL_KEYS,
             FOLDER_CHECKING_KEYS, FOLDER_KEYS, FULL_SCREEN, HALF_TYPED, HELD_ALONE_KEYS, HELD_KEYS,
             ISSUE_DRAFT_KEYS, JUDGE_KEYS, LIMIT_KEYS, LimitFile, MULTI_LINE, NO_CWD, NON_UTF8,
-            OUTSIDE_KEYS, Origin, PANES_KEYS, Press, READ_KEYS, RUN_CANCELLED, RUN_KEYS, RUNNING,
-            Reply, SEARCH_KEYS, TYPE_KEYS, YOURS, drive_grant_prompt, exec_notice, grant_prompt,
-            may_run_on_y, run_sent_line, tool_grant_prompt, without_pane_state,
+            NOTE_MARK, OUTSIDE_KEYS, Origin, PANES_KEYS, Press, READ_KEYS, RUN_CANCELLED, RUN_KEYS,
+            RUNNING, Reply, SEARCH_KEYS, TYPE_KEYS, YOURS, drive_grant_prompt, exec_notice,
+            grant_prompt, may_run_on_y, run_sent_line, tool_grant_prompt, without_pane_state,
         },
         approval_rows::fits,
         engine::{CallId, Decision},
@@ -946,8 +946,18 @@ impl App {
                     .collect();
                 let mut command = format!("{}\nin {}", words.join(" "), display_word(cwd));
                 for line in script.iter().flat_map(|text| text.split('\n')) {
-                    command.push_str("\nscript ");
-                    command.push_str(line);
+                    // A line lazarobox wrote itself is not one of the
+                    // project's scripts.
+                    match line.strip_prefix(NOTE_MARK) {
+                        Some(note) => {
+                            command.push('\n');
+                            command.push_str(note);
+                        }
+                        None => {
+                            command.push_str("\nscript ");
+                            command.push_str(line);
+                        }
+                    }
                 }
                 Some(ApprovalPrompt {
                     // A worker's names the worker first (D19); a chat's is as it was.
