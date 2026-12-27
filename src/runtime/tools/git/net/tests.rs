@@ -461,7 +461,7 @@ async fn a16_fsize_error_recognizable() {
     assert_ne!(done.ended.exit, Some(0), "{}", text(&done));
     assert_eq!(
         failure_of(&done),
-        NetFailure::NoSpace,
+        NetFailure::FileTooBig,
         "{:?} {}",
         done.ended,
         text(&done)

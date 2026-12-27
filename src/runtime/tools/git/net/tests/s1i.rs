@@ -816,6 +816,74 @@ async fn a_repack_killed_by_the_file_size_limit_is_a_too_big_store_not_a_full_di
     );
 }
 
+// --- #1094: every way a repack can end on a limit ---
+
+/// Vets a store that is over its cap with a git that runs `on_repack` first
+/// when it is asked to repack (and is the real git for everything else).
+async fn repack_ending(on_repack: &str, fsize: Option<u64>) -> Result<Vetted, NetFault> {
+    let fx = fx();
+    let (mut net, s, read) = (fx.ctx(), fx.store(), fx.read());
+    bring(&fx, &net, &s, "main").await;
+    let pack_dir = s.path().join("objects/pack");
+    for entry in std::fs::read_dir(&pack_dir)
+        .unwrap()
+        .flatten()
+        .collect::<Vec<_>>()
+    {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let copy = format!("pack-ffff{}", &name["pack-".len() + 4..]);
+        std::fs::copy(entry.path(), pack_dir.join(copy)).unwrap();
+    }
+    let stand_in = fx.sb.path("stand-in-git");
+    let script = format!(
+        "#!/bin/sh\ncase \" $* \" in *\" repack \"*) {on_repack} ;; esac\nexec {} \"$@\"\n",
+        git_path().display()
+    );
+    crate::runtime::test_script::write_executable(&stand_in, script);
+    net.setup.git = stand_in;
+    net.setup.store_max = 2048;
+    if let Some(fsize) = fsize {
+        net.setup.fsize = fsize;
+    }
+    vet(&net, &read, &s, RemoteOp::Fetch).await
+}
+
+// With SIGXFSZ ignored (inherited from whatever started lazarobox) the real
+// git gets EFBIG and dies with its own text and status 128.
+#[tokio::test]
+async fn a_repack_that_gets_efbig_under_the_limit_is_a_too_big_store() {
+    let r = repack_ending("trap '' XFSZ", Some(1024)).await;
+    assert!(matches!(r, Err(NetFault::StoreTooBig(..))), "{r:?}");
+}
+
+#[tokio::test]
+async fn a_repack_that_reports_the_file_size_limit_in_words_is_a_too_big_store() {
+    for end in [
+        "echo 'File size limit exceeded' >&2; exit 1",
+        "echo 'Filesize limit exceeded' >&2; exit 1",
+        "echo 'fatal: unable to write file: File too large' >&2; exit 128",
+    ] {
+        let r = repack_ending(end, None).await;
+        assert!(matches!(r, Err(NetFault::StoreTooBig(..))), "{end}: {r:?}");
+    }
+}
+
+// What git prints for a really full disk: its own words for a pack write, the
+// system's for every other one.
+#[tokio::test]
+async fn a_repack_on_a_full_disk_is_still_no_space() {
+    for end in [
+        "echo \"fatal: sha1 file 'x' write error. Out of diskspace\" >&2; exit 128",
+        "echo 'fatal: write error: No space left on device' >&2; exit 128",
+    ] {
+        let r = repack_ending(end, None).await;
+        assert!(
+            matches!(r, Err(NetFault::Failed(NetFailure::NoSpace))),
+            "{end}: {r:?}"
+        );
+    }
+}
+
 // --- round 7: every cause has its own text ---
 
 #[test]

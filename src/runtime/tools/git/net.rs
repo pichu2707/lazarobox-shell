@@ -23,7 +23,7 @@ use crate::core::ai::tools::git::remote::env::{
     Ssh, SshPin, check_net_env, net_env, ssh_g_args, supports_known_hosts_command,
 };
 use crate::core::ai::tools::git::remote::notice::{
-    NetFailure, PushResult, classify, exit_of, hit_fsize, parse_push_porcelain, shown,
+    NetFailure, PushResult, classify, exit_of, parse_push_porcelain, shown,
 };
 use crate::core::ai::tools::git::remote::resolve::{Ip, Resolver, is_local};
 use crate::core::ai::tools::git::remote::url::{RemoteUrl, Scheme, UrlError, check_url, host_ok};
@@ -538,7 +538,8 @@ pub fn raw(done: &Done) -> String {
 }
 
 /// Why a step that did not end well ended: its stderr, its status (a signal
-/// counts as `128 + n`, so SIGXFSZ reads as a full disk) and the timeout.
+/// counts as `128 + n`, so SIGXFSZ reads as over the file size limit) and the
+/// timeout.
 pub fn failure_of(done: &Done) -> NetFailure {
     let ended = &done.ended;
     let exit = exit_of(ended.exit, ended.signal);
@@ -841,7 +842,7 @@ async fn check_size(ctx: &NetCtx, read: Read<'_>, store: &NetStore) -> Result<()
     let done = net_run(ctx, read, store, repack_argv(store.safe())).await?;
     // A repack that hit the file size limit: the history does not fit.
     let too_big = || NetFault::StoreTooBig(store.path().to_path_buf(), ctx.store_max);
-    if hit_fsize(done.ended.exit, done.ended.signal) {
+    if !succeeded(&done) && failure_of(&done) == NetFailure::FileTooBig {
         return Err(too_big());
     }
     output(&done)?;

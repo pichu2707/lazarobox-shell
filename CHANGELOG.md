@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A history over the size limit is no longer reported as a full disk (#1094).** When a step of `git_fetch`, `git_pull` or `git_push` goes over the file size limit lazarobox sets on it, the message now says that the history is too big, not `not enough space for the download`. The same holds when SIGXFSZ is ignored and git answers `File too large`. A disk that really is full still says `not enough space`, now also when git words it `Out of diskspace`.
+
 ## [1.65.2] - 2026-12-27
 
 ### Changed
