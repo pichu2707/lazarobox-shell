@@ -700,7 +700,7 @@ fn paths_and_values_in_notices_are_cleaned_and_cut() {
     for fault in faults(&long) {
         let text = say(&fault);
         assert!(text.len() < 400, "{} bytes", text.len());
-        assert!(text.contains('…'), "{text}");
+        assert!(text.contains("(5000 characters hidden)"), "{text}");
     }
     // A secret in a value is redacted.
     let secret = "/w/ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";

@@ -59,12 +59,9 @@ fn marked(text: &str) -> String {
     out
 }
 
-/// The most characters of a text that are read for secrets, and so shown.
+/// The longest text that is read for secrets, in characters. None of a longer
+/// one is shown.
 const SCAN_CAP: usize = 4096;
-
-/// What a word that the cap cuts loses at its end: more than any token that is
-/// found by how it starts needs to be found.
-const CUT_MARGIN: usize = 128;
 
 /// The most places a text may hide a character and still be read for secrets
 /// from each of them.
@@ -157,36 +154,17 @@ fn covered(text: &str, secrets: &[(usize, usize)], keep: impl Fn(usize) -> bool)
     redact(&out).text
 }
 
-/// The part of `text` that is read, and how many characters it leaves out. A
-/// longer text than [`SCAN_CAP`] ends before the cap, where the cap cuts no
-/// secret short of being found: its last word goes whole when it is short, or
-/// may hold one that only its end gives away (a URL's password, a JWT).
-/// Else only the last [`CUT_MARGIN`] characters of that word go.
-fn head(text: &str) -> (&str, usize) {
-    let Some((cap, _)) = text.char_indices().nth(SCAN_CAP) else {
-        return (text, 0);
-    };
-    let blank = text[..cap].rfind([' ', '\n', '\t']);
-    let word = &text[blank.map_or(0, |at| at + 1)..cap];
-    let unseen = |c: char| c.is_control() || is_format(c) || is_filler(c);
-    let closed_later = word.contains(':') || word.contains("eyJ") || word.contains(unseen);
-    let margin = word.char_indices().nth_back(CUT_MARGIN - 1);
-    let end = match margin {
-        Some((at, _)) if !closed_later => cap - word.len() + at,
-        _ => blank.unwrap_or(0),
-    };
-    (&text[..end], text[end..].chars().count())
-}
-
 /// A path or value from outside (a worker can influence it) as it may go into a
 /// notice: one line, controls, bidi characters and invisible fillers written
 /// out as `⟨U+202E⟩` so a name never reads as one without them, secrets
 /// redacted, at most 120 characters. An empty one reads `(empty)`. When an
 /// escape sequence hides text, what [`clean`] leaves is shown, with the count.
-/// What [`head`] leaves out of a long text is counted the same way.
+/// A text over [`SCAN_CAP`] characters is only counted.
 pub fn shown(text: &str) -> String {
     const MAX: usize = 120;
-    let (text, over) = head(text);
+    if text.chars().nth(SCAN_CAP).is_some() {
+        return format!("({} characters hidden)", text.chars().count());
+    }
     let kept = kept_by_clean(text);
     let secrets = secrets(text, &kept);
     let chars = || text.char_indices();
@@ -197,9 +175,9 @@ pub fn shown(text: &str) -> String {
         body = body.chars().take(MAX).collect();
         body.push('…');
     }
-    if swallowed || over > 0 {
-        let taken = chars().filter(|(at, _)| swallowed && !kept[*at]).count();
-        body.push_str(&format!(" ({} characters hidden)", over + taken));
+    if swallowed {
+        let count = chars().filter(|(at, _)| !kept[*at]).count();
+        body.push_str(&format!(" ({count} characters hidden)"));
         body = body.trim_start().to_owned();
     }
     if body.is_empty() {
@@ -1044,31 +1022,21 @@ mod tests {
         }
     }
 
-    // Past the cap nothing is scanned, so nothing of it is shown, and a secret
-    // the cap would cut is left out whole.
+    // A text over the cap is not read, so none of it is shown: a cut anywhere
+    // in it can show part of a secret.
     #[test]
     fn shown_counts_what_is_over_the_cap_and_never_cuts_a_secret_there() {
-        let word = "b".repeat(1 << 20);
-        let over = (1 << 20) - (SCAN_CAP - CUT_MARGIN);
-        let said = format!("{}… ({over} characters hidden)", "b".repeat(120));
-        assert_eq!(shown(&word), said);
-        // A word only its end gives away is left out whole.
-        let url = format!("name https://u:{word}");
-        assert_eq!(shown(&url), "name (1048587 characters hidden)");
-        let secret = "A".repeat(40);
-        for lead in [
-            format!("ghp_{secret}"),
-            format!("Bearer {secret}"),
-            format!("https://u:{secret}@h.example/r"),
+        let fits = "b".repeat(SCAN_CAP);
+        assert_eq!(shown(&fits), format!("{}…", "b".repeat(120)));
+        for (text, chars) in [
+            ("b".repeat(SCAN_CAP + 1), SCAN_CAP + 1),
+            (format!("name {}", "b".repeat(1 << 20)), (1 << 20) + 5),
+            (
+                format!("m AIza{} {}", "A".repeat(200), "c ".repeat(SCAN_CAP)),
+                2 * SCAN_CAP + 207,
+            ),
         ] {
-            // Fillers bring the end of what is scanned into the shown part.
-            for short in 1..lead.len() {
-                let pad = "\u{1b}]".to_owned() + &"b".repeat(SCAN_CAP - short - 4);
-                let out = shown(&format!("{pad}\u{7} {lead}"));
-                assert!(!out.contains("AAAA"), "{short} {out}");
-                let out = shown(&format!("{} {lead}", "c ".repeat((SCAN_CAP - short) / 2)));
-                assert!(!out.contains("AAAA"), "{short} {out}");
-            }
+            assert_eq!(shown(&text), format!("({chars} characters hidden)"));
         }
     }
 
