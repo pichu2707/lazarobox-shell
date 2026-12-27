@@ -8,11 +8,7 @@ use super::{
     *,
 };
 use crate::core::ai::{
-    chat::{
-        Phase,
-        approval::{Approval, ApprovalAsk},
-        engine::CallId,
-    },
+    chat::{Phase, approval::ApprovalAsk, engine::CallId},
     tools::command::validate,
 };
 
@@ -124,8 +120,8 @@ impl App {
     }
 
     /// Opens the question of a moved command, aimed at `pane`. With none
-    /// free it stays on the pane it was bound for, where `y` is refused and
-    /// `p` picks another.
+    /// free it stays on the pane it was bound for, where `y` writes nothing
+    /// while the app is there and `p` picks another.
     fn ask_moved(&mut self, search: ShellSearch, pane: Option<PaneId>) -> Vec<Effect> {
         let taken = self.pane_number(search.taken);
         let mut why = format!("pane {taken} runs a full-screen app");
@@ -142,26 +138,42 @@ impl App {
             .panes
             .get_mut(&search.chat)
             .and_then(PaneState::chat_mut);
-        if let (Some(chat), Some(pane)) = (chat, pane) {
-            let shown = chat.approvals().pending().filter(|p| p.call() == Some(key));
-            if let Some(id) = shown.map(Approval::id) {
-                chat.set_run_moved(Some((id, pane)));
-            }
+        if let Some(chat) = chat {
+            chat.set_run_moved(Some((key.0, key.1, pane)));
         }
         effects
     }
 
-    /// The notice for a `y` that must write nothing: the shell the move chose
-    /// for the pending command of chat `id` is its `target` still, and it
-    /// stopped reading since (a `read`, a loop, a program).
-    pub(super) fn moved_shell_left(&self, id: PaneId, target: PaneId) -> Option<String> {
+    /// The shell chosen for the pending question of chat `id` when it belongs
+    /// to a moved command: `Some(None)` when none was free.
+    fn moved(&self, id: PaneId) -> Option<Option<PaneId>> {
         let chat = self.panes.get(&id)?.chat_state()?;
-        let moved = (chat.approvals().pending()?.id(), target);
+        let (turn, call, chosen) = chat.run_moved()?;
+        (chat.approvals().pending()?.call() == Some((turn, call))).then_some(chosen)
+    }
+
+    /// Whether the moved command of chat `id` is aimed at a pane that runs a
+    /// full-screen app, where it cannot run now.
+    pub(super) fn moved_on_full_screen(&self, id: PaneId, target: PaneId) -> bool {
+        self.moved(id).is_some()
+            && (self.panes.get(&target).and_then(PaneState::pty))
+                .is_some_and(|pty| pty.emu.mouse_facts().alt_screen)
+    }
+
+    /// The notice for a `y` on a moved command that must write nothing and
+    /// keep the question: `target` runs a full-screen app, or it is the shell
+    /// the move chose and it stopped reading since (a `read`, a loop).
+    pub(super) fn moved_held(&self, id: PaneId, target: PaneId) -> Option<String> {
+        let chosen = self.moved(id)?;
+        let number = self.pane_number(target);
+        if self.moved_on_full_screen(id, target) {
+            return Some(format!(
+                "Pane {number} runs a full-screen app; nothing was written"
+            ));
+        }
         let reading = (self.panes.get(&target).and_then(PaneState::pty))
             .is_some_and(|pty| pty.emu.modes().bracketed_paste);
-        (chat.run_moved() == Some(moved) && !reading).then(|| {
-            let number = self.pane_number(target);
-            format!("Pane {number} is no longer at its prompt; nothing was written")
-        })
+        (chosen == Some(target) && !reading)
+            .then(|| format!("Pane {number} is no longer at its prompt; nothing was written"))
     }
 }

@@ -324,7 +324,7 @@ impl App {
             self.notice = Some(gone.to_owned());
             return Vec::new();
         };
-        if let Some(notice) = self.moved_shell_left(id, target) {
+        if let Some(notice) = self.moved_held(id, target) {
             self.notice = Some(notice);
             return Vec::new();
         }
@@ -723,6 +723,7 @@ impl App {
                 let others = (self.own_shells(id).iter()).any(|pane| Some(*pane) != live_target);
                 let blocker = live_target.and_then(|pane| self.run_blocker(id, pane));
                 // `y` only shows TARGET_GONE when the target is gone: no run.
+                let full = live_target.is_some_and(|pane| self.moved_on_full_screen(id, pane));
                 let runs = approval.call().is_some() && blocker.is_none() && live_target.is_some();
                 if let Some(block) = chat.block_why().filter(|_| approval.call().is_some()) {
                     // The restored-data line is last in `why`: it stays.
@@ -742,7 +743,8 @@ impl App {
                         None => blocker.to_owned(),
                     });
                 }
-                let (verb, keys) = match (runs, self.tasks.is_some()) {
+                let held = self.tasks.is_some() || full;
+                let (verb, keys) = match (runs && !full, held) {
                     (true, _) => ("run", RUN_KEYS),
                     (_, true) if others => ("cannot run", HELD_KEYS),
                     (_, true) => ("cannot run", HELD_ALONE_KEYS),
