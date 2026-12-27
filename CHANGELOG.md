@@ -10,6 +10,8 @@ baseline.
 
 ## [Unreleased]
 
+## [1.67.0] - 2026-12-27
+
 ### Added
 
 - **The task board works in a folder with no git repository.** Open it in any project folder and `+` creates a task: no question, no `git init`. The tasks are kept in the folder's own `.lzr/tasks.json`, a subfolder shows the board of the nearest folder above that has one, and the header names the folder and a notice its path. Your home folder, `/`, `/tmp` and other folders that are too broad still take no tasks, and the board says why. In these folders a `.lzr` or `tasks.json` that is a link is refused.
@@ -3718,7 +3720,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.66.0...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.67.0...HEAD
+[1.67.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.66.0...v1.67.0
 [1.66.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.65.2...v1.66.0
 [1.65.2]: https://github.com/pichu2707/lazarobox-shell/compare/v1.65.1...v1.65.2
 [1.65.1]: https://github.com/pichu2707/lazarobox-shell/compare/v1.65.0...v1.65.1
