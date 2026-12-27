@@ -10,16 +10,16 @@ baseline.
 
 ## [Unreleased]
 
+### Removed
+
+- **The task board no longer offers `git init`.** `+` in a folder with no git repo does not ask about making one. In a repo with no commit, a launch still offers the empty first commit its worktree needs.
+
 ## [1.65.2] - 2026-12-27
 
 ### Changed
 
 - **A new chat no longer talks about GitHub or git.** The `Type /github to let this chat read ...` hint is gone, and no chat reads the folder's `origin` until you type `/github`. The command is listed in the chat keys of the README and on the **GitHub** row of the menu.
 - **A folder with no git opens quietly.** The lines `memory: no git repository here; ...` and `memory needs a git project` no longer appear in the chat. `/memory` still says that nothing is remembered there, as do the memory keys when engram memory is on, and a note or an approved summary that cannot be saved still says so. An engram error status is now reported as such instead of reading as a folder with no git.
-
-### Removed
-
-- **The task board no longer offers `git init`.** `+` in a folder with no git repo does not ask about making one. In a repo with no commit, a launch still offers the empty first commit its worktree needs.
 
 ### Fixed
 
