@@ -216,7 +216,7 @@ async fn without_the_exec_family_the_call_is_an_unknown_tool() {
     assert!(asks.asked().is_empty());
 }
 
-const PROGRAM_REFUSAL: &str = "program not allowed: use cargo, npm, pnpm, yarn, pytest, go or python3 -m pytest; to run another command, ask the user with run_in_pane";
+const PROGRAM_REFUSAL: &str = "program not allowed: use cargo, npm, pnpm, yarn, bun, pytest, go or python3 -m pytest; to run another command, ask the user with run_in_pane";
 
 // The way out is named only to a turn that holds `run_in_pane`, and only for a
 // program that is not on the list: the other refusals name no pane.
@@ -228,7 +228,7 @@ async fn the_program_refusal_names_run_in_pane_only_when_the_turn_has_it() {
     let out = d.call(command("make", &[], None)).await;
     assert_eq!(
         out.text,
-        "program not allowed: use cargo, npm, pnpm, yarn, pytest, go or python3 -m pytest"
+        "program not allowed: use cargo, npm, pnpm, yarn, bun, pytest, go or python3 -m pytest"
     );
     for (call, why) in [
         (
@@ -1541,6 +1541,37 @@ async fn the_ask_for_an_install_also_shows_the_hooks_of_each_manager() {
         script_of(&w, "yarn", &["install"]).await.as_deref(),
         Some("prepublish: d\nprepare: b")
     );
+}
+
+// #1131: bun reads `package.json` like the other managers: `add` changes it and
+// runs the project's install scripts, `test` is bun's own runner.
+#[tokio::test]
+async fn bun_shows_the_scripts_it_will_run_and_needs_the_package_json() {
+    let w = world();
+    std::fs::create_dir(w.proj.join("sub")).unwrap();
+    package(
+        &w,
+        r#"{"postinstall": "a", "prepare": "b", "prepublish": "c", "test": "d", "prex": "e", "x": "f"}"#,
+    );
+    for args in [&["add", "zod"][..], &["install"]] {
+        assert_eq!(
+            script_of(&w, "bun", args).await.as_deref(),
+            Some("postinstall: a\nprepare: b"),
+            "{args:?}"
+        );
+    }
+    assert_eq!(
+        script_of(&w, "bun", &["run", "x"]).await.as_deref(),
+        Some("prex: e\nx: f")
+    );
+    assert_eq!(script_of(&w, "bun", &["test"]).await, None);
+    for args in [&["add", "zod"][..], &["test"], &["run", "x"], &["install"]] {
+        assert_eq!(
+            refused(&w, command("bun", args, Some("sub"))).await,
+            ("run it from the folder that has package.json".into(), false),
+            "{args:?}"
+        );
+    }
 }
 
 // --- review fixes: the line about an earlier cancelled run ---

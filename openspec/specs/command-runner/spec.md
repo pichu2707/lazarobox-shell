@@ -17,7 +17,7 @@ Terms: "jail" = the Landlock sandbox (ABI 3 or higher) used for the child. "Root
 - THEN `run_command` is absent and a call to it returns an error result
 
 ### Requirement: Argv input and allow-list
-`run_command` MUST take `program`, `args` (a list of strings), an optional `cwd` and an optional `timeout_secs`. It MUST NOT accept a shell string and MUST NOT start a shell. `program` MUST match one of a fixed allow-list: `cargo`, `npm`, `pnpm`, `yarn`, `pytest`, `go`, or the single form `python3 -m pytest [args]` (argv[1] is `-m`, argv[2] is `pytest`; any other use of `python3` is refused). The match MUST be on the exact program name, not on a path. The list MUST NOT be extendable by configuration in v1. Which subcommands and flags of each program are accepted is pinned by design. Anything else MUST return an error result and start nothing.
+`run_command` MUST take `program`, `args` (a list of strings), an optional `cwd` and an optional `timeout_secs`. It MUST NOT accept a shell string and MUST NOT start a shell. `program` MUST match one of a fixed allow-list: `cargo`, `npm`, `pnpm`, `yarn`, `bun`, `pytest`, `go`, or the single form `python3 -m pytest [args]` (argv[1] is `-m`, argv[2] is `pytest`; any other use of `python3` is refused). The match MUST be on the exact program name, not on a path. The list MUST NOT be extendable by configuration in v1. Which subcommands and flags of each program are accepted is pinned by design. Anything else MUST return an error result and start nothing.
 
 #### Scenario: Allowed program [auto]
 - GIVEN `program` `cargo` and `args` `["test"]`
@@ -48,12 +48,30 @@ Terms: "jail" = the Landlock sandbox (ABI 3 or higher) used for the child. "Root
 #### Scenario: python3 any other way [auto]
 - GIVEN `python3 -c ...`, `python3 -I -m pytest`, `python -m pytest` and `python3 -m other`
 - WHEN each is validated
-- THEN each returns `program not allowed: use cargo, npm, pnpm, yarn, pytest, go or python3 -m pytest` and nothing starts (and, when the turn has `run_in_pane`, `; to run another command, ask the user with run_in_pane`; the verb, flag and path refusals name no pane)
+- THEN each returns `program not allowed: use cargo, npm, pnpm, yarn, bun, pytest, go or python3 -m pytest` and nothing starts (and, when the turn has `run_in_pane`, `; to run another command, ask the user with run_in_pane`; the verb, flag and path refusals name no pane)
 
 #### Scenario: No shell string [auto]
 - GIVEN `program` `cargo` and an argument `test; rm -rf ~`
 - WHEN the process is built
 - THEN the argument reaches `cargo` as one literal argv element and no shell runs
+
+### Requirement: bun verbs, flags and packages
+`bun` MUST accept only `test`, `run <script>` (a script declared in the folder's `package.json`, never one whose name starts with `-`: `bun run` also executes files and binaries), `install` with no package names, and `add <package...>`. `test`, `install` and `add` MUST accept only the flags of a closed list, judged in every position (bun reads them after `--` too), and no list may hold a flag that changes the folder, the config, the registry, the certificates or the cache, loads or evaluates code, installs globally or trusts a dependency's scripts. What follows the script of `run` MUST get the checks of the other managers. Every package of `add` MUST be a plain registry name (`name` or `@scope/name`) with an optional `@version` or `@tag`; a URL, a git, GitHub, `file:`, `link:`, `workspace:` or `npm:` spec, a path or a tarball MUST be refused. `bun add` MUST ask like every command and MUST carry the install-script warning, as `bun install` does. `npm`, `yarn` and `pnpm` MUST NOT accept `add`. The jail MUST give bun read and execute on `~/.bun/bin` (or its node folder) and MUST grant writing on no more of `~/.bun` than the package cache `~/.bun/install/cache`.
+
+#### Scenario: Add from the registry [auto]
+- GIVEN `bun` `["add","-d","tailwindcss","@tailwindcss/vite"]`
+- WHEN the call is validated
+- THEN it goes on to approval, and the prompt says that install scripts run
+
+#### Scenario: Add of anything else [auto]
+- GIVEN `bun add` of `github:a/b`, `file:../x`, `./x`, `a.tgz`, `x@npm:y` or `--global x`
+- WHEN each is validated
+- THEN each is refused and nothing is asked
+
+#### Scenario: Flags that leave the bounds [auto]
+- GIVEN `bun test -- --preload=x.js`, `bun install --cwd=web` and `bun add zod --trust`
+- WHEN each is validated
+- THEN each is refused with `flag not allowed`
 
 ### Requirement: Approval on every command [W5]
 Every `run_command` call MUST need an explicit user `y`, every time, in every approval mode, and no read-only classification, no unprompted run and no `y` of a `run_in_pane` command (see agent-tools) MUST ever cover it. The prompt MUST show the program, the arguments, the working directory and a visible notice that network is on and that a test can exfiltrate the project's `.env`. [W5] When the call comes from a worker, the prompt MUST also show the label `worker n/m <kind> <engine>><model>`, MUST join the worker approval queue, and its answer MUST reach the session of that worker only. A declined, timed-out or cancelled prompt ends as `denied` and nothing starts. The call MUST NOT be covered by any auto-approval. Time spent on the prompt does not count against the worker's deadline.
@@ -114,7 +132,7 @@ Every `run_command` call MUST need an explicit user `y`, every time, in every ap
 
 #### Scenario: Folder of a run [auto]
 A `cwd` that is the empty string MUST mean the same as no `cwd`, in the question, in where the command starts and in the call as recorded; a string of spaces is a path like any other. `cwd` is a folder relative to the root (the chat's folder, resolved: in a task's worktree it is the worktree), or an absolute path that is that root or is below it, part by part, as written. An absolute one MUST be turned into the relative form before any other use, so both forms get the same checks and the same texts. Everything else MUST get `path not available` without looking at the disk: `..` anywhere, `~`, an empty or unshowable text, and any other spelling of the root (a link to it, another case, `/var` for `/private/var`). The approval prompt MUST name the resolved folder the command starts in, relative to the root (`.` for the root), never the text of the call; a folder that would not show as it is MUST be refused.
-A command MUST start in the approved folder itself, or not at all. That folder is held open from the question on and the program starts from that descriptor. After the `y`, and again after any wait for a run slot, the call MUST be refused with `the folder of the command changed after the question: nothing ran; call run_command again` when, at that check, the path of the approved folder no longer leads to it, or the call would resolve to another folder or root. A folder renamed or moved after the last check is still the approved folder: the command starts in it, and the jail of the approved root still applies. For `npm`, `yarn` and `pnpm` the `package.json` MUST likewise be compared again after the wait: one edited or removed since the question runs nothing.
+A command MUST start in the approved folder itself, or not at all. That folder is held open from the question on and the program starts from that descriptor. After the `y`, and again after any wait for a run slot, the call MUST be refused with `the folder of the command changed after the question: nothing ran; call run_command again` when, at that check, the path of the approved folder no longer leads to it, or the call would resolve to another folder or root. A folder renamed or moved after the last check is still the approved folder: the command starts in it, and the jail of the approved root still applies. For `npm`, `yarn`, `pnpm` and `bun` the `package.json` MUST likewise be compared again after the wait: one edited or removed since the question runs nothing.
 - GIVEN the root `/p/app` and `cwd` `/p/app/src`
 - THEN it is judged, shown and run as `src`
 - GIVEN `cwd` `/p/app-other`, `/p/app/../app` or a link to `/p/app` from outside

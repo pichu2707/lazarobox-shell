@@ -123,6 +123,30 @@ fn the_node_root_of_nvm_volta_and_fnm_is_executable() {
     }
 }
 
+// #1131: only bun's `bin` is executable and only its package cache writable:
+// the global installs under `~/.bun/install` stay out.
+#[test]
+fn bun_gets_its_bin_and_only_its_package_cache() {
+    let exist = ["/home/u/.bun/install/cache", "/home/u/.bun/install/global"];
+    let spec = build(&layout(Program::Bun, "/home/u/.bun/bin/bun"), &exist).unwrap();
+    assert_eq!(spec.rx, system_plus(&["/home/u/.bun/bin"]));
+    assert_eq!(spec.rw, paths(&[TMP, "/home/u/.bun/install/cache"]));
+    assert_eq!(spec.check_exec(Os::Linux, &[]), Ok(()));
+    // Installed with a node version manager (`npm i -g bun`).
+    let program = "/home/u/.nvm/versions/node/v20.1.0/lib/node_modules/bun/bin/bun.exe";
+    let spec = build(&layout(Program::Bun, program), &[]).unwrap();
+    assert_eq!(
+        spec.rx,
+        system_plus(&["/home/u/.nvm/versions/node/v20.1.0"])
+    );
+    // Anywhere else in the home it is refused.
+    let program = "/home/u/Downloads/bun";
+    assert_eq!(
+        build(&layout(Program::Bun, program), &[]),
+        Err(Refusal::Program(p(program)))
+    );
+}
+
 #[test]
 fn a_node_outside_the_known_managers_is_refused() {
     let program = "/home/u/Downloads/node/bin/npm";

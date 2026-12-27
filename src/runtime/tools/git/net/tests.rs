@@ -3278,6 +3278,7 @@ fn no_jail_grant_reaches_the_store_root() {
         (Program::Npm, "/usr/bin/npm"),
         (Program::Pnpm, "/usr/bin/pnpm"),
         (Program::Yarn, "/usr/bin/yarn"),
+        (Program::Bun, "/usr/bin/bun"),
         (Program::Go, "/usr/bin/go"),
         (Program::Pytest, "/usr/bin/pytest"),
         (Program::Python3, "/usr/bin/python3"),

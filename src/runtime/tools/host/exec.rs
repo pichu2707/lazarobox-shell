@@ -69,7 +69,7 @@ const FOLDER_CHANGED: &str =
     "the folder of the command changed after the question: nothing ran; call run_command again";
 const COULD_NOT: &str = "could not run";
 const NOT_FOUND: &str = "the program was not found on the PATH";
-const PROGRAM_PANE: &str = "program not allowed: use cargo, npm, pnpm, yarn, pytest, go or python3 -m pytest; to run another command, ask the user with run_in_pane";
+const PROGRAM_PANE: &str = "program not allowed: use cargo, npm, pnpm, yarn, bun, pytest, go or python3 -m pytest; to run another command, ask the user with run_in_pane";
 const NO_PLACE: &str = "the program is not in a place the sandbox can grant";
 const NO_SANDBOX: &str = "the sandbox could not be built for this run";
 const NOT_ENFORCED: &str = "the Linux sandbox could not be applied";
@@ -160,7 +160,7 @@ pub(super) struct Plan {
     pub(super) key: StageKey,
 }
 
-/// The scripts a `npm`, `yarn` or `pnpm` command runs, as they were when the
+/// The scripts a `npm`, `yarn`, `pnpm` or `bun` command runs, as they were when the
 /// user was asked. The manager reads the body when it runs, not the host, so
 /// the host keeps the whole `scripts` object (not a hash of it: nothing to
 /// collide) and refuses to run when it is not the same after the `y`.
@@ -489,13 +489,18 @@ struct Package {
     missing: bool,
 }
 
-/// Whether `args` is a `npm`, `yarn` or `pnpm` call. Any of them walks up to a
+/// Whether `args` is a `npm`, `yarn`, `pnpm` or `bun` call. Any of them walks up to a
 /// parent `package.json` (and its unseen scripts) when the folder has none.
 fn runs_scripts(args: &Value) -> bool {
     args["program"]
         .as_str()
         .and_then(Program::parse)
-        .is_some_and(|p| matches!(p, Program::Npm | Program::Pnpm | Program::Yarn))
+        .is_some_and(|p| {
+            matches!(
+                p,
+                Program::Npm | Program::Pnpm | Program::Yarn | Program::Bun
+            )
+        })
 }
 
 impl Package {
@@ -535,23 +540,25 @@ impl Package {
 fn pin(request: &RunRequest, package: &Package) -> Option<Pin> {
     if !matches!(
         request.program,
-        Program::Npm | Program::Pnpm | Program::Yarn
+        Program::Npm | Program::Pnpm | Program::Yarn | Program::Bun
     ) {
         return None;
     }
-    // `install` and `ci` run the lifecycle scripts of the project (and, for
+    // `bun test` is bun's own test runner, not the `test` script.
+    let bun = request.program == Program::Bun;
+    // `install`, `ci` and `bun add` run the lifecycle scripts of the project (and, for
     // some managers, of its dependencies, which the prompt says in general
     // terms); `--ignore-scripts` runs none, so there is no body to show.
     let keys: Vec<String> = match request.args.first().map(String::as_str) {
-        Some("test") => vec!["pretest".into(), "test".into(), "posttest".into()],
+        Some("test") if !bun => vec!["pretest".into(), "test".into(), "posttest".into()],
         Some("run") => request
             .args
             .get(1)
             .into_iter()
             .flat_map(|name| [format!("pre{name}"), name.clone(), format!("post{name}")])
             .collect(),
-        Some("install" | "ci") if allow::skips_scripts(&request.args) => Vec::new(),
-        Some("install" | "ci") => {
+        Some("install" | "ci" | "add") if allow::skips_scripts(&request.args) => Vec::new(),
+        Some("install" | "ci" | "add") => {
             let (npm, yarn) = (
                 request.program == Program::Npm,
                 request.program == Program::Yarn,
@@ -561,9 +568,9 @@ fn pin(request: &RunRequest, package: &Package) -> Option<Pin> {
                 (true, "install"),
                 (true, "postinstall"),
                 (yarn, "prepublish"),
-                (npm, "preprepare"),
+                (npm || bun, "preprepare"),
                 (true, "prepare"),
-                (npm, "postprepare"),
+                (npm || bun, "postprepare"),
             ]
             .into_iter()
             .filter(|(used, _)| *used)

@@ -142,7 +142,7 @@ pub enum ApprovalAsk {
     /// root, `.` for the root). All three are exactly what will run: the host
     /// refuses a call whose text would not show as it is. Never routed by the
     /// approval mode: every mode asks. `script` is the body of the
-    /// `package.json` script a `npm`/`yarn`/`pnpm` command will run (the
+    /// `package.json` script a `npm`/`yarn`/`pnpm`/`bun` command will run (the
     /// manager reads it when it runs), as sanitized lines the host fills in;
     /// [`ask_for`] leaves it `None`.
     Exec {
@@ -3427,6 +3427,7 @@ mod tests {
             ("pnpm", "package.json"),
             ("pytest", "conftest.py"),
             ("go", "go.mod"),
+            ("bun", "bunfig.toml"),
         ] {
             let notice = exec_notice(program, &words(&["test"]), 120, false, None);
             assert!(notice.contains(file), "{program}: {notice}");
@@ -3482,6 +3483,22 @@ mod tests {
             assert!(notice.contains(file), "{program}: {notice}");
             assert!(!notice.contains(other), "{program}: {notice}");
         }
+    }
+
+    // #1131: `bun add` downloads and runs install scripts like an install.
+    #[test]
+    fn a_bun_add_warns_like_an_install() {
+        let notice = exec_notice("bun", &words(&["add", "zod"]), 120, false, None);
+        assert!(notice.contains("network is on"), "{notice}");
+        assert!(notice.contains("runs the install scripts"), "{notice}");
+        let skipped = exec_notice(
+            "bun",
+            &words(&["add", "--ignore-scripts", "zod"]),
+            120,
+            false,
+            None,
+        );
+        assert!(skipped.contains("install scripts are skipped"), "{skipped}");
     }
 
     #[test]

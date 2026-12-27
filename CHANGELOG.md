@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Added
+
+- **`run_command` accepts `bun` (#1131).** `test`, `run <script declared in package.json>`, `install` and `add <package...>`. `bun add` takes registry names only (optional scope and version or tag), always asks for `y` and warns about install scripts like an install. `test`, `install` and `add` accept a short list of flags, so none can change the folder, config or registry, load code, install globally or trust scripts. In the sandbox bun writes only its package cache.
+
 ### Changed
 
 - **A new chat no longer talks about GitHub or git.** The `Type /github to let this chat read ...` hint is gone, and no chat reads the folder's `origin` until you type `/github`. The command is listed in the chat keys of the README and on the **GitHub** row of the menu.
