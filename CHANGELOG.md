@@ -16,13 +16,18 @@ baseline.
 
 ### Changed
 
-- **A new chat no longer talks about GitHub or git.** The `Type /github to let this chat read ...` hint is gone, and no chat reads the folder's `origin` until you type `/github`. The command is listed in the chat keys of the README and on the **GitHub** row of the menu.
-- **A folder with no git opens quietly.** The lines `memory: no git repository here; ...` and `memory needs a git project` no longer appear in the chat. `/memory` still says that nothing is remembered there, as do the memory keys when engram memory is on, and a note or an approved summary that cannot be saved still says so. An engram error status is now reported as such instead of reading as a folder with no git.
 - **A board never saves in another place.** If the tasks of the folder turn out to be kept somewhere else while the board is open, the save is refused with a notice.
 
 ### Removed
 
 - **The task board no longer offers `git init`.** It is not needed now. In a repo with no commit, a launch still offers the empty first commit its worktree needs.
+
+## [1.65.2] - 2026-12-27
+
+### Changed
+
+- **A new chat no longer talks about GitHub or git.** The `Type /github to let this chat read ...` hint is gone, and no chat reads the folder's `origin` until you type `/github`. The command is listed in the chat keys of the README and on the **GitHub** row of the menu.
+- **A folder with no git opens quietly.** The lines `memory: no git repository here; ...` and `memory needs a git project` no longer appear in the chat. `/memory` still says that nothing is remembered there, as do the memory keys when engram memory is on, and a note or an approved summary that cannot be saved still says so. An engram error status is now reported as such instead of reading as a folder with no git.
 
 ### Fixed
 
@@ -3693,7 +3698,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.65.1...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.65.2...HEAD
+[1.65.2]: https://github.com/pichu2707/lazarobox-shell/compare/v1.65.1...v1.65.2
 [1.65.1]: https://github.com/pichu2707/lazarobox-shell/compare/v1.65.0...v1.65.1
 [1.65.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.64.0...v1.65.0
 [1.64.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.63.0...v1.64.0
