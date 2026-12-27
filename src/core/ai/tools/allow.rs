@@ -104,7 +104,9 @@ const CARGO_DENIED: &[&str] = &[
 /// Cargo flags that may carry their value in the same word (`-Zfoo`).
 const CARGO_ATTACHED: &[&str] = &["-Z"];
 
-const NODE_DENIED: &[&str] = &[
+/// The flags of bun that are never accepted after a declared script; its
+/// other verbs take a closed list.
+const BUN_DENIED: &[&str] = &[
     "-g",
     "--global",
     "--location",
@@ -119,8 +121,72 @@ const NODE_DENIED: &[&str] = &[
     "--dir",
     "-C",
 ];
-/// `-C<dir>` and pnpm's `--config.<key>` carry their value in the same word.
-const NODE_ATTACHED: &[&str] = &["-C", "--config."];
+/// `-C<dir>` and `--config.<key>` carry their value in the same word.
+const BUN_ATTACHED: &[&str] = &["-C", "--config."];
+
+/// What npm, pnpm and yarn never take, by bare name: each moves the folder,
+/// config, registry, store or cache, loads code, lets more code run, or picks
+/// the program that runs it.
+const NODE_DENIED: &[&str] = &[
+    "global",
+    "location",
+    "prefix",
+    "cwd",
+    "dir",
+    "config",
+    "userconfig",
+    "globalconfig",
+    "config-dir",
+    "npmrc-auth-file",
+    "use-yarnrc",
+    "default-rc",
+    "init-module",
+    "pnpmfile",
+    "global-pnpmfile",
+    "require",
+    "registry",
+    "pnpr-server",
+    "proxy",
+    "https-proxy",
+    "http-proxy",
+    "noproxy",
+    "strict-ssl",
+    "ca",
+    "cafile",
+    "cert",
+    "key",
+    "cache",
+    "cache-dir",
+    "cache-folder",
+    "preferred-cache-folder",
+    "store-dir",
+    "state-dir",
+    "lockfile-dir",
+    "modules-dir",
+    "virtual-store-dir",
+    "modules-folder",
+    "global-dir",
+    "global-bin-dir",
+    "global-folder",
+    "link-folder",
+    "logs-dir",
+    "script-shell",
+    "shell",
+    "shell-emulator",
+    "node-options",
+    "node-gyp",
+    "use-node-version",
+    "git",
+    "browser",
+    "viewer",
+    "allow-build",
+    "allow-scripts",
+    "dangerously-allow-all-scripts",
+];
+/// Whole flags that shorten a denied one.
+const NODE_HARMLESS: &[&str] = &["all", "link", "lockfile", "no"];
+/// npm's one-letter shorthands, which it takes bundled: `-gD`, `--DC`.
+const NPM_SINGLES: &str = "dqsnacfgLlmpCSBDEOP?Hhvwy";
 
 // Bun's flags are many, some reach outside the folder or load code (`--cwd`,
 // `--config`, `--preload`, `--env-file`, `--eval`, `--registry`, `--cafile`,
@@ -270,7 +336,10 @@ fn registry_package(spec: &str) -> bool {
 /// there and nothing turns it off again (`--ignore-scripts=false`,
 /// `--no-ignore-scripts`).
 pub fn skips_scripts(args: &[String]) -> bool {
-    args.iter().any(|arg| arg == "--ignore-scripts") && !args.iter().any(|arg| undoes_skip(arg))
+    args.iter()
+        .take_while(|arg| *arg != "--")
+        .any(|arg| arg == "--ignore-scripts")
+        && !args.iter().any(|arg| undoes_skip(arg))
 }
 
 /// Whether `arg` may turn `--ignore-scripts` off again. npm takes a flag with
@@ -287,6 +356,18 @@ fn undoes_skip(arg: &str) -> bool {
         || (value.is_some() && name.starts_with("ig") && "ignore-scripts".starts_with(&name))
 }
 
+/// Whether `arg` may select workspaces, as npm reads it: `-w`, `-ws`,
+/// `--iwr`, a shortened or negated long name, or a bundle with `w`.
+pub fn names_workspaces(arg: &str) -> bool {
+    let Some((name, _)) = long_name(arg) else {
+        return false;
+    };
+    (!name.is_empty() && "workspaces".starts_with(name))
+        || matches!(name, "ws" | "iwr")
+        || name.starts_with("include-w")
+        || (name.contains('w') && name.chars().all(|c| NPM_SINGLES.contains(c)))
+}
+
 /// The project files (tier B, design D12) a run of `program` executes, as the
 /// words of the prompt warning. `None` for a name outside the allow-list.
 pub fn runs_files(program: &str) -> Option<&'static str> {
@@ -294,7 +375,7 @@ pub fn runs_files(program: &str) -> Option<&'static str> {
         Program::Cargo => "build.rs, tests, Cargo.toml and .cargo/config",
         Program::Npm => "the scripts of package.json and its tests, and .npmrc",
         Program::Pnpm => "the scripts of package.json and its tests, .npmrc and .pnpmfile.cjs",
-        Program::Yarn => "the scripts of package.json and its tests, and .yarnrc.yml",
+        Program::Yarn => "the scripts of package.json and its tests, .yarnrc and .yarnrc.yml",
         Program::Bun => "the scripts of package.json and its tests, bunfig.toml and .npmrc",
         Program::Pytest | Program::Python3 => "conftest.py, tests and pyproject.toml",
         Program::Go => "tests, go.mod and go:generate directives",
@@ -343,23 +424,84 @@ fn flags(program: Program, args: &[String]) -> Result<(), Refusal> {
     if program == Program::Bun && !bun_flags(args) {
         return Err(Refusal::Flag);
     }
-    let own = match program {
-        Program::Go => {
-            let end = args.iter().position(|a| a == "--" || a == "-args");
-            &args[..end.unwrap_or(args.len())]
-        }
-        _ => {
-            let end = args.iter().position(|a| a == "--");
-            &args[..end.unwrap_or(args.len())]
-        }
-    };
+    let mut end = args
+        .iter()
+        .position(|a| a == "--" || (program == Program::Go && a == "-args"));
+    // nopt may read the `--` after a `--no-` flag as its value.
+    if program == Program::Npm && end.is_some_and(|at| at > 0 && negated(&args[at - 1])) {
+        end = None;
+    }
+    let own = &args[..end.unwrap_or(args.len())];
     let denied = own.iter().any(|arg| match program {
         Program::Cargo => named(arg, CARGO_DENIED, CARGO_ATTACHED),
         Program::Go => go_flag(arg).is_some_and(|flag| GO_DENIED.contains(&flag)),
         Program::Pytest | Program::Python3 => false,
-        _ => named(arg, NODE_DENIED, NODE_ATTACHED) || global_bundle(arg),
+        Program::Bun => named(arg, BUN_DENIED, BUN_ATTACHED) || global_bundle(arg),
+        Program::Npm | Program::Pnpm | Program::Yarn => node_denied(arg),
     });
     if denied { Err(Refusal::Flag) } else { Ok(()) }
+}
+
+/// The name of a flag word without its dashes, `no-` chain and value, and
+/// whether it had a `no-`; `None` for a word that is not a flag.
+fn long_name(arg: &str) -> Option<(&str, bool)> {
+    let bare = arg.strip_prefix('-')?.trim_start_matches('-');
+    let mut name = bare.split('=').next().unwrap_or(bare);
+    let mut no = false;
+    while name
+        .get(..3)
+        .is_some_and(|head| head.eq_ignore_ascii_case("no-"))
+    {
+        name = &name[3..];
+        no = true;
+    }
+    Some((name, no))
+}
+
+fn negated(arg: &str) -> bool {
+    long_name(arg).is_some_and(|(_, no)| no)
+}
+
+/// Whether npm, pnpm or yarn may read `arg` as a denied flag. npm expands a
+/// unique prefix, so any prefix of a denied name counts; it takes one dash or
+/// several and bundles its shorthands. pnpm takes `-C<dir>` in a bundle.
+fn node_denied(arg: &str) -> bool {
+    let Some((name, _)) = long_name(arg) else {
+        return false;
+    };
+    // pnpm's `--config.<key>`; npm's `--@scope:registry` and `--//host/:key`.
+    // pnpm's `--workspace-root`; npm's `--workspace` stays.
+    if ["config.", "workspace-r", "@", "//"]
+        .iter()
+        .any(|start| name.starts_with(start))
+    {
+        return true;
+    }
+    let single_dash = !arg.starts_with("--");
+    if single_dash
+        && name
+            .chars()
+            .take_while(char::is_ascii_alphabetic)
+            .any(|c| c == 'C')
+    {
+        return true;
+    }
+    if !name.is_empty()
+        && name.chars().all(|c| NPM_SINGLES.contains(c))
+        && name.contains(['g', 'L', 'C'])
+    {
+        return true;
+    }
+    if global_bundle(arg) {
+        return true;
+    }
+    // Of one letter only `k` is read as a longer flag (`--key`).
+    if name.len() == 1 {
+        return name == "k";
+    }
+    !name.is_empty()
+        && !NODE_HARMLESS.contains(&name)
+        && NODE_DENIED.iter().any(|flag| flag.starts_with(name))
 }
 
 /// Whether every flag of a `bun test`, `install` or `add` is on its list, in
@@ -803,6 +945,165 @@ mod tests {
     }
 
     // `.pnpmfile.cjs` is a script of the project that pnpm runs on install.
+    // npm expands a unique prefix, takes one or many dashes, `--no-` chains
+    // and bundles of its one-letter shorthands.
+    #[test]
+    fn node_managers_refuse_every_spelling_of_a_denied_flag() {
+        for program in ["npm", "pnpm", "yarn"] {
+            for flag in [
+                "--prefi",
+                "--pref=x",
+                "-prefix",
+                "---prefix=x",
+                "-reg",
+                "--regist",
+                "--userc=x",
+                "--globalc=x",
+                "--glob",
+                "--no-global",
+                "--no-no-global",
+                "--NO-global",
+                "--loc",
+                "--gD",
+                "-DC",
+                "--DL",
+                "-rCweb",
+                "-k",
+                "--cache=c",
+                "--cach",
+                "--script-shell=sh",
+                "--script-sh",
+                "--shell",
+                "--shell-emulator",
+                "--node-options=x",
+                "-node-options",
+                "--node-gyp",
+                "--git=g",
+                "--browser",
+                "--no-browser",
+                "--bro",
+                "--viewer",
+                "--init-module",
+                "--logs-dir",
+                "--ca=x",
+                "--cafile",
+                "--cert",
+                "--key",
+                "--proxy",
+                "--https-proxy",
+                "--noproxy",
+                "--no-strict-ssl",
+                "--strict-ssl=false",
+                "--require",
+                "--workspace-root",
+                "--use-node-version=18",
+                "--pnpmfile",
+                "--global-pnpmfile",
+                "--config-dir",
+                "--config.ignore-scripts=false",
+                "--npmrc-auth-file",
+                "--state-dir",
+                "--cache-dir",
+                "--lockfile-dir",
+                "--modules-dir",
+                "--virtual-store-dir",
+                "--modules-folder",
+                "--cache-folder",
+                "--preferred-cache-folder",
+                "--link-folder",
+                "--use-yarnrc",
+                "--no-default-rc",
+                "--pnpr-server",
+                "--allow-build=x",
+                "--allow-scripts=x",
+                "--dangerously-allow-all-scripts",
+                "--@acme:registry=x",
+                "--//host/:_authToken=x",
+            ] {
+                assert_eq!(
+                    refused(program, &["install", flag]),
+                    Refusal::Flag,
+                    "{program} {flag}"
+                );
+            }
+        }
+        // The value as the next word changes nothing.
+        assert_eq!(refused("npm", &["test", "--prefi", "x"]), Refusal::Flag);
+    }
+
+    // npm reads `--` as the value of these, so it does not end the flags.
+    #[test]
+    fn npm_reads_past_a_terminator_that_a_flag_swallows() {
+        for before in ["--no-otp", "--no-workspace", "--NO-otp", "--no-otp=--"] {
+            assert_eq!(
+                refused("npm", &["test", before, "--", "--prefix=x"]),
+                Refusal::Flag,
+                "{before}"
+            );
+        }
+        pass("npm", &["test", "--no-color", "--", "--grep", "a"]);
+    }
+
+    #[test]
+    fn node_managers_keep_their_ordinary_flags() {
+        for program in ["npm", "pnpm", "yarn"] {
+            for args in [
+                &["test", "--", "--prefix=x", "-g", "--cache"][..],
+                &["test", "--silent", "--if-present"],
+                &["test", "-u", "-t", "name", "-i"],
+                &["test", "--coverage", "--watch=false", "--runInBand"],
+                &["run", "build", "--workspace", "web"],
+                &["run", "build", "-w", "web", "--workspaces"],
+                &["run", "build", "--mode", "production"],
+                &["install", "--frozen-lockfile", "--ignore-scripts"],
+                &["install", "--legacy-peer-deps", "--save-dev", "-D", "-E"],
+                &["install", "--no-audit", "--no-fund", "--no-save"],
+                &["install", "--all", "--link", "--no-lockfile"],
+                &["install", "--ignore-pnpmfile", "--ignore-workspace"],
+                &["install", "--production", "--offline", "--prefer-offline"],
+                &["ci", "--omit=dev", "--loglevel=warn"],
+            ] {
+                pass(program, args);
+            }
+        }
+    }
+
+    // What follows a bare `--` goes to the script, not to the manager.
+    #[test]
+    fn ignore_scripts_counts_only_before_the_terminator() {
+        assert!(!skips_scripts(&argv(&[
+            "install",
+            "--",
+            "--ignore-scripts"
+        ])));
+        assert!(skips_scripts(&argv(&["install", "--ignore-scripts", "--"])));
+    }
+
+    #[test]
+    fn a_shortened_workspace_flag_selects_workspaces() {
+        for flag in [
+            "-w",
+            "-ws",
+            "--workspace=web",
+            "--work",
+            "--iwr",
+            "--include-w",
+            "--no-include-workspace-root",
+            "-Dw",
+        ] {
+            assert!(names_workspaces(flag), "{flag}");
+        }
+        for flag in ["--silent", "--include=dev", "-D", "web", "--watch"] {
+            assert!(!names_workspaces(flag), "{flag}");
+        }
+    }
+
+    #[test]
+    fn yarn_says_it_runs_both_its_rc_files() {
+        let files = runs_files("yarn").unwrap();
+        assert!(files.contains(".yarnrc ") && files.contains(".yarnrc.yml"));
+    }
+
     #[test]
     fn pnpm_says_it_runs_its_hook_file() {
         assert!(runs_files("pnpm").unwrap().contains(".pnpmfile.cjs"));

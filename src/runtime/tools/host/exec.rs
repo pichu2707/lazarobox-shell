@@ -662,11 +662,7 @@ fn in_workspace(program: Program, package: &Package, root: &Path, cwd: &Path) ->
 /// Whether an `npm run` or `test` picks workspaces to run in: a flag (npm
 /// takes it shortened) or an `.npmrc` of the project.
 fn selects_workspaces(args: &[String], root: &Path, cwd: &Path) -> bool {
-    let flag = args.iter().any(|arg| {
-        arg.strip_prefix('-')
-            .map(|rest| rest.trim_start_matches('-'))
-            .is_some_and(|name| name.starts_with('w') || name.starts_with("include-workspace"))
-    });
+    let flag = args.iter().any(|arg| allow::names_workspaces(arg));
     flag || std::iter::once(cwd).chain(parents(root, cwd)).any(|dir| {
         let path = dir.join(".npmrc");
         exists(&path)
