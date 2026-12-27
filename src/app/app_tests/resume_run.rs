@@ -115,6 +115,10 @@ fn switching_to_run_in_a_blocked_conversation_opens_the_confirm() {
         "{notice}"
     );
     assert!(notice.contains("MCP servers still ask"), "{notice}");
+    assert!(
+        notice.contains("auto-apply (edits applied without review)"),
+        "{notice}"
+    );
     assert!(!chat_of(&a).block_lifted());
 }
 

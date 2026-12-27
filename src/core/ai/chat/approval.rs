@@ -838,7 +838,7 @@ pub const RESUME_DENIED: &str = "only the user can resume auto-run";
 /// The keys of the resume confirm. ASCII: it must read on a Linux console.
 pub const RESUME_KEYS: &str = "y resume | n or Esc keep blocked";
 /// What the resume confirm warns of. ASCII.
-pub const RESUME_NOTE: &str = "it may hold instructions written by others\nif you resume: read-only commands run alone, reads in the\nchat folder do not ask, and y runs other commands\nyour MCP servers still ask; it lasts for this conversation\nwhile the chat stays in run mode";
+pub const RESUME_NOTE: &str = "it may hold instructions written by others\nif you resume: read-only commands run alone, reads in the\nchat folder do not ask, y runs other commands, and\nauto-apply (edits applied without review) can be turned on\nagain; your MCP servers still ask; it lasts for this\nconversation while the chat stays in run mode";
 /// The line of the approval toggle to `run` in a blocked conversation.
 pub const RUN_BLOCKED_LINE: &str =
     "approval: run (blocked: GitHub text was read; commands are only typed)";
