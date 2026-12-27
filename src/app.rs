@@ -97,6 +97,7 @@ mod probe;
 mod project_memory;
 mod review;
 mod run;
+mod run_move;
 mod run_resume;
 mod run_store;
 mod run_view;
@@ -113,6 +114,7 @@ mod write;
 
 use auto_run::RunSlot;
 pub use auto_run::{CALL_OVER, PANE_GONE, RunEvent, RunScope};
+pub use run_move::{ShellReading, ShellSearch};
 use tool::ToolEvent;
 pub use tool::{CANCELLED, DECLINED};
 
@@ -307,6 +309,8 @@ pub enum AppEvent {
     MemoryTick,
     /// What the runtime found out about a run in pane `.0` (design D21).
     Run(PaneId, RunEvent),
+    /// The answer to `Effect::ProbeShells` (#1131).
+    ShellsProbed(Box<ShellSearch>, Vec<ShellReading>),
     /// What the run manager said about the orchestrator run of chat `.0`
     /// (agent-orchestrator D1): a worker row, a failure, the run's end.
     Orchestra(PaneId, OrchestraEvent),
@@ -431,6 +435,9 @@ enum Outcome {
 /// Side effects requested by `App::update`, executed by the runtime.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Effect {
+    /// Read which of the candidate shells has the terminal, and its folder.
+    /// The runtime answers with `AppEvent::ShellsProbed` (#1131).
+    ProbeShells(Box<ShellSearch>),
     WritePty(PaneId, Vec<u8>),
     ResizePty(PaneId, PaneSize),
     /// Start a child for a new pane.
@@ -2653,6 +2660,7 @@ impl App {
                 Vec::new()
             }
             AppEvent::ServerAnswersOthers => Vec::new(),
+            AppEvent::ShellsProbed(search, readings) => self.on_shells_probed(*search, readings),
             AppEvent::PromptReady(id, resolved) => self.on_prompt_ready(id, resolved),
             AppEvent::AnimTick => self.on_anim_tick(),
             AppEvent::MemoryTick => self.on_memory_tick(),
@@ -10026,6 +10034,8 @@ mod app_tests {
     mod note_conflict;
     /// The `run` mode: routing, the check round trip and its cleanup.
     mod tool_run;
+    /// A full-screen app in the target pane: another shell, or a new one.
+    mod tool_run_move;
     mod tool_run_settle;
     /// A model run that waits for input, is cut off or hears the user.
     mod tool_run_wait;

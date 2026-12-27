@@ -463,7 +463,7 @@ impl App {
 
     /// Every check of [`typed_bytes`](Self::typed_bytes), which writes nothing:
     /// a prompt asks it too, so what it offers is never refused after `y`.
-    fn writable(&self, target: PaneId, command: &str) -> Result<Command, Refused> {
+    pub(super) fn writable(&self, target: PaneId, command: &str) -> Result<Command, Refused> {
         let command = validate(command).map_err(|refusal| Refused {
             notice: format!("Command refused: {}", refusal.reason()),
             reason: if CONTINUATION.contains(&refusal.reason()) {

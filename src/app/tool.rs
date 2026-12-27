@@ -45,7 +45,7 @@ const APPROVAL_ASK_LINE: &str =
 /// The system line of a switch to `run`.
 const APPROVAL_RUN_LINE: &str = "approval: run (read-only commands run at once; every other command asks for y; y runs it and the chat reads the output)";
 const APPROVAL_TOOLS_OFF: &str = "Tools are off: there is no approval mode to change";
-const TURN_OVER: &str = "the turn is over";
+pub(super) const TURN_OVER: &str = "the turn is over";
 const NO_SHELL: &str = "there is no shell pane in this tab";
 const CHAT_GONE: &str = "the chat is gone";
 /// Why a draft is refused while a Feedback form holds the user's own text.
@@ -352,6 +352,12 @@ impl App {
         if !restored.is_empty() {
             let line = format!("{RESTORED_LINE}: {}", restored.join(", "));
             why = Some(why.map_or(line.clone(), |first| format!("{first}; {line}")));
+        }
+        // A full-screen app has the pane: another shell, or a new one (#1131).
+        if let (ApprovalAsk::Run { command }, Some(target)) = (&ask, target)
+            && let Some(effects) = self.move_run(id, (turn, call), target, command, restored)
+        {
+            return effects;
         }
         if let (ApprovalAsk::Run { command }, Some(target)) = (&ask, target)
             && restored.is_empty()

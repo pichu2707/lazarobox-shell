@@ -206,6 +206,14 @@ At accept time, before any byte is written, the target MUST be rechecked: the pa
 - WHEN the confirm is accepted
 - THEN the behaviour pinned by design (refuse, or type after the existing text with the prompt warning about it) applies, and the prompt text says which
 
+### Requirement: A full-screen app in the target pane
+When a model's `run_in_pane` is asked and the pane it is bound for is on the alternate screen, the prompt MUST be aimed at another shell pane of the same tab that is free: not ended, not an update or terminal-agent pane, not on the alternate screen, able to take the command, with no run in progress, no unsent or half-typed line, and its shell holding the terminal at the reading taken for this ask. The prompt MUST name that pane, show and check its folder and never the old one, and say that the usual pane runs a full-screen app. A moved command MUST wait for `y` in every approval mode. Every other refusal keeps its behaviour. Workers and the orchestrator's coordinator do not get `run_in_pane`.
+
+#### Scenario: Idle shell beside nvim [auto]
+- GIVEN a chat in `run` mode, nvim in the last used shell and a second shell at its prompt
+- WHEN the model asks to run `ls`
+- THEN a prompt names the second pane and its folder, nothing is written before `y`, and `y` runs it there
+
 ### Requirement: Confirm lifecycle
 A chat pane MUST have at most one pending confirm. The confirm MUST be closed (nothing written) when its chat pane is closed, when the stream that requested it is cancelled, when tools are turned off, and when the app quits. Opening a second confirm while one is pending MUST replace nothing: the new request is refused with a notice. A confirm MUST survive mode changes, focus changes and tab switches of its chat pane, and `y` MUST reach it only while that chat pane is focused in TERMINAL.
 

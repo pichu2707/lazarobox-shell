@@ -1,0 +1,179 @@
+//! A model's command whose pane runs a full-screen app (#1131): it is offered
+//! an idle shell of the same tab, and always waits for `y`.
+
+use super::tool_approval::{announce, decision, live, pending, run, shell_output};
+use super::tool_run::{chat_of, run_live};
+use super::*;
+use crate::app::ShellReading;
+use crate::core::ai::{
+    chat::{
+        approval::RUN_KEYS,
+        engine::{CallId, Decision},
+    },
+    config::ApprovalMode,
+};
+
+const OTHER: &str = "/other";
+const ALT_SCREEN: &[u8] = b"\x1b[?1049h";
+
+/// `run_live()` with a second shell in the tab. Pane 1 was focused last, so it
+/// is where a command goes, and it runs a full-screen app.
+fn two_shells() -> (App, u64, PaneId) {
+    let (mut a, turn) = run_live();
+    a.update(AppEvent::Resize {
+        cols: 200,
+        rows: 40,
+    });
+    a.set_focus(PaneId::FIRST);
+    press(&mut a, "wv");
+    let second = a.focused();
+    a.set_focus(PaneId::FIRST);
+    a.set_focus(id2());
+    shell_output(&mut a, ALT_SCREEN);
+    (a, turn, second)
+}
+
+fn probed(a: &mut App, effects: &[Effect], foreground: bool) -> Vec<Effect> {
+    let [Effect::ProbeShells(search)] = effects else {
+        panic!("{effects:?}");
+    };
+    let readings = (search.candidates.iter())
+        .map(|&pane| ShellReading {
+            pane,
+            foreground: Some(foreground),
+            cwd: Some(OTHER.into()),
+        })
+        .collect();
+    let effects = a.update(AppEvent::ShellsProbed(search.clone(), readings));
+    NOW_MS.with(|n| n.set(n.get() + 1_000));
+    effects
+}
+
+fn why(a: &App) -> String {
+    a.approval_prompt(id2()).unwrap().why.unwrap_or_default()
+}
+
+#[test]
+fn a_full_screen_target_moves_to_an_idle_shell_and_asks_even_in_run_mode() {
+    let (mut a, turn, second) = two_shells();
+    // `ls` would run without a prompt in the pane the user picked.
+    let effects = announce(&mut a, turn, 1, run("ls"));
+    assert_eq!(pending(&a), None, "nothing is asked before the reading");
+    assert_eq!(probed(&mut a, &effects, true), vec![]);
+    assert_eq!(pending(&a), Some((run("ls"), Some((turn, CallId(1))))));
+    assert_eq!(chat_of(&a).run_target(), Some(second));
+    let prompt = a.approval_prompt(id2()).unwrap();
+    assert_eq!(prompt.keys, RUN_KEYS);
+    let label = format!("run in pane {} ({OTHER})", a.pane_number(second));
+    assert_eq!(prompt.target, label, "the folder is the new pane's");
+    assert_eq!(why(&a), "pane 1 runs a full-screen app");
+
+    let effects = a.update(key('y'));
+    assert_eq!(
+        effects,
+        vec![Effect::AutoRun {
+            chat: id2(),
+            target: second,
+            bytes: b"ls\r".to_vec(),
+            turn,
+            call: CallId(1),
+            cwd: OTHER.into(),
+        }]
+    );
+}
+
+#[test]
+fn ask_mode_moves_the_prompt_too() {
+    let (mut a, turn, second) = two_shells();
+    let chat = a.panes.get_mut(&id2()).and_then(PaneState::chat_mut);
+    chat.unwrap().set_approval_mode(ApprovalMode::Ask);
+    let effects = announce(&mut a, turn, 1, run("bun install"));
+    probed(&mut a, &effects, true);
+    assert_eq!(chat_of(&a).run_target(), Some(second));
+}
+
+#[test]
+fn a_busy_second_shell_is_not_used() {
+    let (mut a, turn, _) = two_shells();
+    let effects = announce(&mut a, turn, 1, run("ls"));
+    probed(&mut a, &effects, false);
+    assert_eq!(chat_of(&a).run_target(), Some(PaneId::FIRST));
+    assert_eq!(why(&a), "pane 1 runs a full-screen app");
+    let effects = a.update(key('y'));
+    assert_eq!(
+        effects,
+        vec![decision(
+            turn,
+            1,
+            Decision::Denied("the pane runs a full-screen app")
+        )]
+    );
+}
+
+// A half-typed line, an unsent command, an app on the alternate screen or a
+// terminal agent: none is free, so none is even read.
+#[test]
+fn a_shell_that_is_not_idle_is_never_a_candidate() {
+    let spoil: [fn(&mut App, PaneId); 4] = [
+        |a, pane| {
+            a.panes
+                .get_mut(&pane)
+                .unwrap()
+                .pty_mut()
+                .unwrap()
+                .user_dirty = true
+        },
+        |a, pane| {
+            let pty = a.panes.get_mut(&pane).unwrap().pty_mut().unwrap();
+            pty.line_pending = Some(CallId(9));
+        },
+        |a, pane| drop(a.update(AppEvent::Pty(pane, PtyEvent::Output(ALT_SCREEN.to_vec())))),
+        |a, pane| {
+            let pty = a.panes.get_mut(&pane).unwrap().pty_mut().unwrap();
+            pty.agent = Some(crate::app::ended::Ran::Agent {
+                program: "claude",
+                status: None,
+                signal: None,
+                stopped: false,
+                task: crate::core::tasks::TaskId(1),
+            });
+        },
+    ];
+    for (at, spoil) in spoil.into_iter().enumerate() {
+        let (mut a, turn, second) = two_shells();
+        spoil(&mut a, second);
+        // As before: the check of the pane the command is bound for.
+        let effects = announce(&mut a, turn, 1, run("ls"));
+        assert!(
+            matches!(effects[..], [Effect::CheckRun { .. }]),
+            "case {at}: {effects:?}"
+        );
+    }
+}
+
+#[test]
+fn a_reading_that_arrives_after_the_turn_was_cancelled_asks_nothing() {
+    let (mut a, turn, _) = two_shells();
+    let effects = announce(&mut a, turn, 1, run("ls"));
+    a.chat_cancel_key(id2());
+    let effects = probed(&mut a, &effects, true);
+    assert!(
+        matches!(
+            effects[..],
+            [Effect::ToolDecision {
+                decision: Decision::Denied(_),
+                ..
+            }]
+        ),
+        "{effects:?}"
+    );
+    assert_eq!(pending(&a), None);
+}
+
+#[test]
+fn a_shell_at_a_prompt_in_the_target_keeps_the_old_way() {
+    let (mut a, turn) = live();
+    assert_eq!(announce(&mut a, turn, 1, run("cargo test")), vec![]);
+    assert_eq!(chat_of(&a).run_target(), Some(PaneId::FIRST));
+    assert_eq!(why(&a), "");
+}

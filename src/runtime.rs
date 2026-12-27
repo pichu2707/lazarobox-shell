@@ -2360,6 +2360,19 @@ impl Panes {
                         },
                     ));
                 }
+                // The same reading as a run's probe: one syscall and one link
+                // read for each candidate, answered at once.
+                Effect::ProbeShells(search) => {
+                    let readings = (search.candidates.iter())
+                        .filter_map(|id| Some((*id, self.handles.get(id)?)))
+                        .map(|(pane, handle)| crate::app::ShellReading {
+                            pane,
+                            foreground: handle.shell_in_foreground(),
+                            cwd: handle.cwd(),
+                        })
+                        .collect();
+                    feedback.push(AppEvent::ShellsProbed(search, readings));
+                }
                 // The pane's real directory is read here (the kernel resolves the
                 // link, no disk is touched); the paths are checked on the
                 // blocking pool and the answer comes back on the run channel.

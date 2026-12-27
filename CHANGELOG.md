@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Added
+
+- **The chat can run commands while nvim has the pane (#1131).** When the pane a model's `run_in_pane` command is bound for runs a full-screen app, the confirmation moves to a free shell pane of the same tab and names it. A moved command always waits for `y`, also in `run` mode.
+
 ### Changed
 
 - **A new chat no longer talks about GitHub or git.** The `Type /github to let this chat read ...` hint is gone, and no chat reads the folder's `origin` until you type `/github`. The command is listed in the chat keys of the README and on the **GitHub** row of the menu.
