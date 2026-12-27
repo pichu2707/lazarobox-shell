@@ -45,6 +45,8 @@ fn test_commands_are_told_from_builds_and_listings() {
         "npm run test:unit",
         "npm test",
         "pnpm run test",
+        "bun test",
+        "bun run test:unit",
         "python -m pytest",
         "python3 -m pytest -q",
         "uv run pytest",
