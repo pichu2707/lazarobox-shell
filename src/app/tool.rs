@@ -624,6 +624,8 @@ impl App {
         );
         let mut followed = None;
         if let Some(pty) = self.focused_state_mut().pty_mut() {
+            // Whatever it asked, the user has seen it now.
+            pty.unready = false;
             // The typed line is followed only when this Enter is the first key
             // of the pane since the typing (#819).
             let exact = enter && !pty.after_menu && !pty.user_dirty;
@@ -657,6 +659,7 @@ impl App {
     pub(super) fn mark_dirty(&mut self, id: PaneId) {
         if let Some(pty) = self.panes.get_mut(&id).and_then(PaneState::pty_mut) {
             pty.user_dirty = true;
+            pty.unready = false;
             if let Some(slot) = pty.run.as_mut() {
                 slot.touched();
             }

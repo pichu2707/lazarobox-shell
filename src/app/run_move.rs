@@ -166,8 +166,9 @@ impl App {
     fn ask_moved(&mut self, search: ShellSearch, pane: Option<PaneId>) -> Vec<Effect> {
         // One such shell already waits: another would most likely end the
         // same way, and the panes would pile up.
-        let unready =
-            (self.panes.keys().copied()).find(|&shell| pane.is_none() && self.is_unready(shell));
+        let shells =
+            (self.tab_of(search.chat)).map_or_else(Vec::new, |tab| self.command_panes_in(tab));
+        let unready = (shells.into_iter()).find(|&shell| pane.is_none() && self.is_unready(shell));
         let offer = pane.is_none() && unready.is_none();
         let taken = self.pane_number(search.taken);
         let mut why = format!("pane {taken} runs a full-screen app");

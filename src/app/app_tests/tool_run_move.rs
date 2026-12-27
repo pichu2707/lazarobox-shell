@@ -772,3 +772,67 @@ fn y_writes_nothing_once_the_chosen_shell_stopped_reading() {
         "{effects:?}"
     );
 }
+
+// Once the user writes in it, its question is theirs to see: it is a shell
+// like any other again.
+#[test]
+fn input_of_the_user_makes_the_unready_shell_the_default_again() {
+    let inputs: [Input; 2] = [
+        |a, pane| {
+            a.set_focus(pane);
+            a.update(key('x'));
+        },
+        |a, pane| {
+            a.set_focus(pane);
+            a.mark_dirty(pane);
+        },
+    ];
+    for (n, input) in inputs.into_iter().enumerate() {
+        let (mut a, turn, new) = unready_shell();
+        input(&mut a, new);
+        a.set_focus(id2());
+        announce(&mut a, turn, 2, run("ls"));
+        assert_eq!(chat_of(&a).run_target(), Some(new), "input {n}");
+    }
+}
+
+#[test]
+fn an_unready_shell_of_another_tab_does_not_hold_back_the_offer() {
+    let (mut a, turn) = one_busy_shell(200, 40);
+    press(&mut a, "tn");
+    let other = a.focused();
+    a.panes.get_mut(&other).unwrap().pty_mut().unwrap().unready = true;
+    announce(&mut a, turn, 1, run("ls"));
+    let prompt = a.approval_prompt(id2()).unwrap();
+    assert!(prompt.target.contains("new shell"), "{prompt:?}");
+}
+
+// Behind the board a refused write in the new shell asks again.
+#[test]
+fn a_new_shell_question_reopened_after_a_refused_write_is_rechecked() {
+    let (mut a, turn, new) = waiting_shell("ls");
+    a.open_board();
+    prompt_of(&mut a, new);
+    probe(&mut a, new, 0);
+    let effects = probe(&mut a, new, 1_000);
+    assert!(
+        matches!(effects[..], [Effect::AutoRun { .. }]),
+        "{effects:?} of turn {turn}"
+    );
+    a.update(AppEvent::Run(
+        new,
+        RunEvent::NotRun {
+            call: CallId(1),
+            reason: BUSY,
+        },
+    ));
+    assert!(pending(&a).is_some(), "asked again");
+    // Back in the chat; `Esc` would answer the question.
+    a.tasks = None;
+    a.input = InputMode::Terminal;
+    a.set_focus(id2());
+    output(&mut a, new, PASTE_OFF);
+    NOW_MS.with(|n| n.set(n.get() + 5_000));
+    assert_eq!(a.update(key('y')), vec![]);
+    assert!(pending(&a).is_some());
+}

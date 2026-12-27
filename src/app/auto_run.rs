@@ -732,6 +732,11 @@ impl App {
             command: slot.command.clone(),
         };
         let (key, command) = ((slot.turn, slot.call), slot.command.as_str());
+        // A question asked again for this call rechecks this shell.
+        let chat = self.panes.get_mut(&slot.chat).and_then(PaneState::chat_mut);
+        if let Some(chat) = chat {
+            chat.set_run_moved(Some((key.0, key.1, Some(target))));
+        }
         match self.y_run_blocker(slot.chat, Some(target), &ask, command) {
             Some(why) => self.type_run(slot.chat, Some(key), target, command, Some(why)),
             None => self.run_approved(slot.chat, key, target, (command, slot.why.as_deref())),
