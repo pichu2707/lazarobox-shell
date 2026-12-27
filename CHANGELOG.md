@@ -13,13 +13,10 @@ baseline.
 ### Added
 
 - **The task board works in a folder with no git repository.** Open it in any project folder and `+` creates a task: no question, no `git init`. The tasks are kept in the folder's own `.lzr/tasks.json`, a subfolder shows the board of the nearest folder above that has one, and the header names the folder and a notice its path. Your home folder, `/`, `/tmp` and other folders that are too broad still take no tasks, and the board says why. In these folders a `.lzr` or `tasks.json` that is a link is refused.
-
 - **Agents work in a folder with no git repository.** `a` launches an agent in the folder itself. Several can work there at once: with lazarobox chats a notice names the others, and with a terminal agent among them a question comes first, as they can overwrite each other's files. When the board is of a folder above the one you opened, the picker shows its path and the first launch asks; `o` asks too before it opens the board's chat. In these folders a `y` kept down never answers the question that follows.
 
 ### Changed
 
-- **A new chat no longer talks about GitHub or git.** The `Type /github to let this chat read ...` hint is gone, and no chat reads the folder's `origin` until you type `/github`. The command is listed in the chat keys of the README and on the **GitHub** row of the menu.
-- **A folder with no git opens quietly.** The lines `memory: no git repository here; ...` and `memory needs a git project` no longer appear in the chat. `/memory` still says that nothing is remembered there, as do the memory keys when engram memory is on, and a note or an approved summary that cannot be saved still says so. An engram error status is now reported as such instead of reading as a folder with no git.
 - **A board never saves in another place.** If the tasks of the folder turn out to be kept somewhere else while the board is open, the save is refused with a notice.
 
 ### Removed
@@ -28,10 +25,20 @@ baseline.
 
 ### Fixed
 
-- **A refused orchestration call names the argument (#441).** A missing, unknown or wrongly typed argument of `spawn_agent`, `handoff`, `wait`, `collect`, `cancel`, `raise` or `finish` used to get `missing argument`, `unexpected argument` or `argument must be a string`. The refusal now names the argument and what is accepted (for example `wrong argument: `ids` must be a list of worker ids, whole numbers from 1`), so the coordinator model can correct the call. A value over its size or count limit still says only `argument too long`. What is accepted does not change.
-- **The task board and a new chat no longer open on a folder above yours.** With zsh, opening one right after lazarobox started could take `/home` or another parent folder as the current one. It happened now and then, when `PWD` was missing or named another folder, for example with `--dir`. Every pane now starts with a `PWD` that names its own folder.
 - **A `y` kept down no longer creates a worktree.** After `launch anyway?` on a task that waits, the worktree question that follows takes no key for 0.8 s, and each key pressed too soon starts that time again and is said. A worktree question opened in any other way works as before, and so does the question about an empty first commit, whose wait does not start again.
 - **A key kept down on the board is not typed into a terminal agent.** The rest of the `y` or `Enter` that launched it used to reach its tab as it opened, where it could answer what the program asks first. One limit: if the system sends the first repeat later than 500 ms after the key, and the tab is already open, it can still be typed.
+
+## [1.65.2] - 2026-12-27
+
+### Changed
+
+- **A new chat no longer talks about GitHub or git.** The `Type /github to let this chat read ...` hint is gone, and no chat reads the folder's `origin` until you type `/github`. The command is listed in the chat keys of the README and on the **GitHub** row of the menu.
+- **A folder with no git opens quietly.** The lines `memory: no git repository here; ...` and `memory needs a git project` no longer appear in the chat. `/memory` still says that nothing is remembered there, as do the memory keys when engram memory is on, and a note or an approved summary that cannot be saved still says so. An engram error status is now reported as such instead of reading as a folder with no git.
+
+### Fixed
+
+- **A refused orchestration call names the argument (#441).** A missing, unknown or wrongly typed argument of `spawn_agent`, `handoff`, `wait`, `collect`, `cancel`, `raise` or `finish` used to get `missing argument`, `unexpected argument` or `argument must be a string`. The refusal now names the argument and what is accepted (for example `wrong argument: `ids` must be a list of worker ids, whole numbers from 1`), so the coordinator model can correct the call. A value over its size or count limit still says only `argument too long`. What is accepted does not change.
+- **The task board and a new chat no longer open on a folder above yours.** With zsh, opening one right after lazarobox started could take `/home` or another parent folder as the current one. It happened now and then, when `PWD` was missing or named another folder, for example with `--dir`. Every pane now starts with a `PWD` that names its own folder.
 
 ## [1.65.1] - 2026-12-24
 
@@ -3697,7 +3704,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.65.1...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.65.2...HEAD
+[1.65.2]: https://github.com/pichu2707/lazarobox-shell/compare/v1.65.1...v1.65.2
 [1.65.1]: https://github.com/pichu2707/lazarobox-shell/compare/v1.65.0...v1.65.1
 [1.65.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.64.0...v1.65.0
 [1.64.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.63.0...v1.64.0
