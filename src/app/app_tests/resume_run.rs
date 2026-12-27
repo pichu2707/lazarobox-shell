@@ -7,6 +7,7 @@ use super::run_pane::enter_turn;
 use super::tool_approval::{announce, announce_now, decision, pending, run};
 use super::tool_run::{chat_mut, chat_of, run_live};
 use super::*;
+use crate::app::run::PROMPT_TOO_SMALL;
 use crate::core::ai::{
     chat::{
         BlockWhy, Entry, Phase,
@@ -172,6 +173,44 @@ fn no_confirm_opens_under_a_view() {
     press(&mut a, "a");
     assert_eq!(pending(&a), None);
     assert_eq!(a.notice.as_deref(), Some(RESUME_LATER));
+}
+
+#[test]
+fn ctrl_c_declines_and_cancels() {
+    let mut a = blocked();
+    ask_to_resume(&mut a);
+    a.update(AppEvent::Key(KeyEvent::new(
+        KeyCode::Char('c'),
+        KeyModifiers::CONTROL,
+    )));
+    assert_eq!(pending(&a), None);
+    assert!(!chat_of(&a).block_lifted());
+    assert!(lines(&a).contains(&RESUME_DECLINED_LINE.to_owned()));
+}
+
+#[test]
+fn a_pane_too_small_for_the_confirm_lifts_nothing() {
+    let mut a = blocked();
+    ask_to_resume(&mut a);
+    a.update(AppEvent::Resize { cols: 30, rows: 8 });
+    wait();
+    a.update(key('y'));
+    assert!(confirm_open(&a) && !chat_of(&a).block_lifted());
+    assert_eq!(a.notice.as_deref(), Some(PROMPT_TOO_SMALL));
+}
+
+#[test]
+fn a_focus_change_arms_the_confirm_again() {
+    let mut a = blocked();
+    ask_to_resume(&mut a);
+    wait();
+    press(&mut a, "h");
+    press(&mut a, "l");
+    a.update(key('y'));
+    assert!(confirm_open(&a) && !chat_of(&a).block_lifted());
+    wait();
+    a.update(key('y'));
+    assert!(chat_of(&a).block_lifted());
 }
 
 // No turn starts by itself under the confirm, so no `y` lands in one.
@@ -464,8 +503,11 @@ fn auto_apply_given_before_the_block_ends_at_the_lift() {
     assert_eq!(chat_of(&a).auto_apply(), AutoApply::On);
     a.update(AppEvent::Chat(id2(), turn, StreamEvent::GithubStarted));
     done(&mut a, turn);
-    // `ask` would end it anyway, so open the confirm without leaving `run`.
-    chat_mut(&mut a).lift_block();
+    ask_to_resume(&mut a);
+    assert_eq!(chat_of(&a).auto_apply(), AutoApply::On, "not yet");
+    wait();
+    a.update(key('y'));
+    assert!(chat_of(&a).block_lifted());
     assert_eq!(chat_of(&a).auto_apply(), AutoApply::Off);
 }
 
