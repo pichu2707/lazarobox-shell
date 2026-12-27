@@ -278,7 +278,7 @@ impl App {
             (false, Some(_)) => ("type", NEW_SHELL_TYPE_ALONE_KEYS),
         };
         let folder = chat.origin_cwd().map_or_else(String::new, |cwd| {
-            format!(" ({})", sanitize::clean(&self.home_label(cwd)))
+            format!(" ({})", sanitize::visible(&self.home_label(cwd)))
         });
         Some(ApprovalPrompt {
             target: format!("{verb} in a new shell pane{folder}"),

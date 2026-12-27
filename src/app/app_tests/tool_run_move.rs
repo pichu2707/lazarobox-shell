@@ -720,6 +720,18 @@ fn an_ask_that_came_with_the_board_open_offers_the_shell_once_it_closes() {
     spawned(&a.update(key('y')));
 }
 
+// The folder the offered shell opens in is part of what `y` approves: what
+// cannot be seen in its name is written out, as in every other run question.
+#[test]
+fn the_offer_writes_out_what_cannot_be_seen_in_the_folder() {
+    let (mut a, turn) = one_busy_shell(200, 40);
+    let chat = a.panes.get_mut(&id2()).and_then(PaneState::chat_mut);
+    chat.unwrap().adopt_resolved("/w/a\u{202e}b".into());
+    announce(&mut a, turn, 1, run("ls"));
+    let target = a.approval_prompt(id2()).unwrap().target;
+    assert_eq!(target, "run in a new shell pane (/w/a⟨U+202E⟩b)");
+}
+
 #[test]
 fn a_shell_at_a_prompt_in_the_target_keeps_the_old_way() {
     let (mut a, turn) = live();
