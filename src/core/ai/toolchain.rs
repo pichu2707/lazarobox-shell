@@ -20,7 +20,7 @@ use super::tools::allow::Program;
 pub(crate) const SYSTEM_RX: [&str; 5] = ["/usr", "/bin", "/lib", "/lib64", "/usr/local"];
 
 /// Package caches under `$HOME` that are written when they exist.
-const HOME_CACHES: [&str; 8] = [
+const HOME_CACHES: [&str; 7] = [
     ".npm",
     ".cache/pip",
     ".cache/yarn",
@@ -28,8 +28,6 @@ const HOME_CACHES: [&str; 8] = [
     ".cache/pre-commit",
     "go/pkg/mod",
     ".local/share/pnpm",
-    // Bun's package cache, not `~/.bun/install`: its global installs stay out.
-    ".bun/install/cache",
 ];
 
 /// Caches under `$CARGO_HOME`.

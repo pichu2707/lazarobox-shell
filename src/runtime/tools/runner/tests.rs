@@ -387,6 +387,29 @@ async fn only_go_gets_an_executable_tmp_under_the_root_and_it_is_removed_after()
     assert_eq!(lines(&done).last().unwrap(), "[]");
 }
 
+// #1131: bun's package cache is the run's own and goes with it; whatever the
+// parent holds, and no link from `node_modules` may point into it.
+#[tokio::test]
+async fn only_bun_gets_a_package_cache_inside_its_private_folder() {
+    let fx = fixture();
+    let script = "echo \"[$BUN_INSTALL_CACHE_DIR][$BUN_INSTALL_GLOBAL_STORE]\"";
+    let parent = |name: &str| match name {
+        "BUN_INSTALL_CACHE_DIR" => Some("/home/someone/.bun/install/cache".into()),
+        "BUN_INSTALL_GLOBAL_STORE" => Some("1".into()),
+        other => parent(other),
+    };
+    let bun = fx.job(Program::Bun, script);
+    let tmp = bun.scratch.path().to_path_buf();
+    let done = run_jailed(bun, &parent).await.unwrap().done;
+    let expected = format!("[{}][0]", tmp.join("bun-cache").display());
+    assert_eq!(lines(&done).last().unwrap(), &expected);
+    assert!(!tmp.exists(), "the cache goes with the run");
+
+    let cargo = fx.job(Program::Cargo, script);
+    let done = run_jailed(cargo, &parent).await.unwrap().done;
+    assert_eq!(lines(&done).last().unwrap(), "[][]");
+}
+
 #[tokio::test]
 async fn the_helper_gets_the_toolchain_profile_and_then_the_program() {
     let fx = fixture();

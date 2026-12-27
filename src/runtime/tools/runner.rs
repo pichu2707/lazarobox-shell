@@ -237,6 +237,9 @@ pub async fn run_jailed(
     let mut cleanup = Cleanup(vec![job.scratch]);
     let mut env = scrub(read, &job.root, &tmp);
     env.extend(job.build_env);
+    if job.tool == Program::Bun {
+        env.extend(crate::core::ai::toolchain::env::bun(&tmp));
+    }
     // `go run` and `go test` execute what they build, and the private TMPDIR
     // never executes: they get a folder under the `rwx` root.
     if job.tool == Program::Go {

@@ -12,7 +12,7 @@ baseline.
 
 ### Added
 
-- **`run_command` accepts `bun` (#1131).** `test`, `run <script declared in package.json>`, `install` and `add <package...>`. `bun add` takes registry names only (optional scope and version or tag), always asks for `y` and warns about install scripts like an install. `test`, `install` and `add` accept a short list of flags, so none can change the folder, config or registry, load code, install globally or trust scripts. In the sandbox bun writes only its package cache.
+- **`run_command` accepts `bun` (#1131).** `test`, `run <script declared in package.json>`, `install` and `add <package...>`. `bun add` takes registry names only (optional scope and version or tag), always asks for `y` and warns about install scripts like an install. `test`, `install` and `add` accept a short list of flags, so none can change the folder, config or registry, load code, install globally or trust scripts. In the sandbox bun gets nothing under `~/.bun/install`: its package cache lives in the run's private temporary folder and is removed with it, so no run shares packages with another and each install downloads again.
 
 ### Changed
 

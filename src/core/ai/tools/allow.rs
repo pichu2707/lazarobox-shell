@@ -311,12 +311,13 @@ fn verb(program: Program, args: &[String], scripts: &[String]) -> Result<(), Ref
             Some("install" | "ci") => args[1..].iter().all(|arg| arg.starts_with('-')),
             _ => false,
         },
-        // `bun run` also executes files and binaries, and a word that reads
-        // as a flag is one: only a declared script, never led by `-`.
+        // `bun run` also executes files and binaries, even when a script has
+        // that name: one led by `.` or `/` runs a file, one led by `-` is a
+        // flag. Only a declared script with none of those.
         Program::Bun => match first {
             Some("test") => true,
             Some("run") => args.get(1).is_some_and(|script| {
-                !script.starts_with('-') && scripts.iter().any(|known| known == script)
+                !script.starts_with(['-', '.', '/']) && scripts.iter().any(|known| known == script)
             }),
             Some("install") => args[1..].iter().all(|arg| arg.starts_with('-')),
             Some("add") => packages(args).next().is_some(),
@@ -745,6 +746,29 @@ mod tests {
         );
     }
 
+    // A declared script whose name is a path runs that file, not the script
+    // the prompt shows.
+    #[test]
+    fn bun_refuses_a_script_name_that_bun_reads_as_a_path() {
+        for name in [".", "./x.js", "..", "../x.js", ".hidden", "/abs/x.js"] {
+            let declared = argv(&[name]);
+            assert!(
+                matches!(
+                    check("bun", &argv(&["run", name]), &declared),
+                    Err(Refusal::Verb | Refusal::Path)
+                ),
+                "{name:?}"
+            );
+        }
+        for name in ["build:web", "x.js", "sub/y.js"] {
+            let declared = argv(&[name]);
+            assert!(
+                check("bun", &argv(&["run", name]), &declared).is_ok(),
+                "{name:?}"
+            );
+        }
+    }
+
     // `bun test` reads its own flags wherever they are, also after `--`, so
     // the list of accepted ones is closed.
     #[test]
@@ -843,7 +867,7 @@ mod tests {
             "a;b",
         ] {
             let got = check("bun", &argv(&["add", spec]), &scripts());
-            assert!(got.is_err(), "{spec:?} passed");
+            assert_eq!(got, Err(Refusal::Package), "{spec:?}");
         }
     }
 

@@ -54,6 +54,22 @@ pub fn scrub(
     env
 }
 
+/// What a `bun` run gets on top of [`scrub`]. Its package cache lives in the
+/// run's private folder: bun links `node_modules` to the cache and does not
+/// verify it, so a shared one would let one project change another's
+/// dependencies. The global store is off because it makes `node_modules` point
+/// into the cache, which goes with the run. Both win over `bunfig.toml`,
+/// `.npmrc` and `.env`.
+pub fn bun(tmp: &Path) -> [(OsString, OsString); 2] {
+    [
+        (
+            OsString::from("BUN_INSTALL_CACHE_DIR"),
+            tmp.join("bun-cache").into_os_string(),
+        ),
+        (OsString::from("BUN_INSTALL_GLOBAL_STORE"), "0".into()),
+    ]
+}
+
 /// `raw` without its relative and project entries; `None` when none is left.
 /// An entry is judged by where it really leads: a link that points into the
 /// project is a project entry. The entry itself is kept as it was written.
