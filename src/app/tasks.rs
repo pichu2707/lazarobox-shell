@@ -641,7 +641,9 @@ impl Board {
                 return Some((format!("{place}{line}"), None));
             }
             Mode::Shared(_, _, line, _) => return Some((line.clone(), None)),
-            Mode::Wide(launch, _) => return Some((self.ask_wide(launch.is_some(), width)?, None)),
+            Mode::Wide(launch, _) => {
+                return Some((self.ask_wide(launch.is_some(), width)?.0, None));
+            }
             Mode::Stop(id, program, _) => {
                 let line = format!("stop #{}'s {program}? y stops, any other key cancels", id.0);
                 return Some((line, None));

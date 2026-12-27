@@ -1129,3 +1129,34 @@ fn the_wider_folder_question_says_how_much_of_a_long_path_is_hidden() {
     let said = format!("{kept} ({hidden} chars hidden)? y opens it, else cancels");
     assert!(kept.ends_with("xend") && row.contains(&said), "{screen}");
 }
+
+// The keys never leave the line. A folder cut with no room to say so is not
+// answered with `y`.
+#[test]
+fn a_narrow_wider_folder_question_keeps_its_keys_and_does_not_answer_unread() {
+    let root = format!("{}end", "x".repeat(100));
+    let dir = format!("{root}/a");
+    let a = opened(&dir, &root, true, Some(&dir));
+    let mut a = super::tasks::found(a, &["claude"]);
+    a.update_settled(key('o'));
+    let panes = a.panes.len();
+    for width in [80, 60, 50, 45, 40, 30] {
+        let screen = sized(&mut a, width);
+        assert!(
+            screen.contains("y opens it, else cancels"),
+            "{width}\n{screen}"
+        );
+        let said = screen.contains("hidden)? y opens it");
+        assert_eq!(said, width >= 50, "{width}\n{screen}");
+    }
+    sized(&mut a, 45);
+    let_go();
+    a.update_settled(key('y'));
+    assert_eq!(a.panes.len(), panes);
+    let notice = a.notice().unwrap_or_default();
+    assert!(notice.contains("widen the terminal"), "{notice}");
+    sized(&mut a, 80);
+    let_go();
+    a.update_settled(key('y'));
+    assert_eq!(a.panes.len(), panes + 1, "{:?}", a.notice());
+}
