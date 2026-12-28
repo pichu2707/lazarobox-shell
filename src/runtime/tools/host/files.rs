@@ -136,6 +136,11 @@ pub(super) fn gate(scope: &TurnScope, call: &Call) -> Result<(), &'static str> {
         // Both git rows: `contains` needs `Git` beside `GitRemote` (#973).
         || (call.is_git_remote() && !scope.families.contains(Family::GitRemote))
         || (call.is_github() && !scope.families.contains(Family::Github))
+        // `Github` and `Write` both, and only a chat's own turn (#543).
+        || (call.is_github_write()
+            && (!scope.families.contains(Family::GithubWrite)
+                || scope.read_scope.is_some()
+                || scope.orchestra.is_some()))
         || (matches!(call, Call::IssueDraft(_)) && !scope.families.contains(Family::IssueDraft))
         || (matches!(call, Call::MemoryNote(_)) && !scope.families.contains(Family::Memory))
         || (matches!(call, Call::BoardRead) && !scope.families.contains(Family::Board))

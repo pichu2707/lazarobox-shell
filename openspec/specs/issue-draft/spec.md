@@ -14,10 +14,10 @@ There MUST be one tool, `gh_issue_draft`, in the family `IssueDraft` (see agent-
 - WHEN it is parsed
 - THEN the model gets an error naming the problem and nothing is shown to the user
 
-#### Scenario: No tool writes to GitHub [auto]
+#### Scenario: The draft writes nothing to GitHub [auto]
 - GIVEN every family on
 - WHEN the tools are listed
-- THEN `gh_issue_draft` is the only addition to the GitHub tools and `gh_issue_create`, `gh_api` and the like are unknown tools
+- THEN `gh_issue_draft` runs no `gh`, and `gh_issue_create`, `gh_api` and the like are unknown tools
 
 ### Requirement: Permission
 Every call MUST ask a y/n at the composer naming the kind and the title (see chat-pane, Issue draft prompt). Only an unmodified lowercase `y` accepts. `n`, Esc, a timeout, a cancel, a closed chat and an app quit end as `denied`. No approval mode (`ask`, `auto`, `run`) answers it. A call while another approval is pending MUST be `denied` at once (`another approval is pending`).

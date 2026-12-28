@@ -348,10 +348,14 @@ impl App {
                 id: batch,
             }];
         }
-        let commit = (self.panes.get(&id))
+        let what = (self.panes.get(&id))
             .and_then(PaneState::chat_state)
             .and_then(|chat| chat.approvals().pending())
-            .is_some_and(|approval| matches!(approval.ask(), ApprovalAsk::Commit(_)));
+            .map_or("batch rejected", |approval| match approval.ask() {
+                ApprovalAsk::Commit(_) => "commit rejected",
+                ApprovalAsk::GithubWrite(_) => "not sent to GitHub",
+                _ => "batch rejected",
+            });
         let screen = (self.panes.get(&id))
             .and_then(PaneState::chat_state)
             .and_then(|chat| chat.approvals().pending())
@@ -365,11 +369,10 @@ impl App {
             TOO_LARGE
         };
         let counts = view.review().counts();
-        let what = if commit { "commit" } else { "batch" };
         let effects = self.decline(id, reason);
         // A screen says it was denied in `decline`.
         if !screen && let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
-            chat.push_system_line(format!("{what} rejected: {counts}"));
+            chat.push_system_line(format!("{what}: {counts}"));
         }
         effects
     }

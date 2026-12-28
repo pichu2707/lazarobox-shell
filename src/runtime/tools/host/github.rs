@@ -31,10 +31,12 @@ use crate::{
         tools::{
             git::repo_of,
             new_nonce,
-            runner::{Run, Split, spawn_capped},
+            runner::{Run, Split, spawn_capped, spawn_capped_fed},
         },
     },
 };
+
+pub(super) mod post;
 
 /// How long one `gh` run may take.
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -313,20 +315,42 @@ async fn gh(
     timeout: Duration,
     pin_host: bool,
 ) -> std::io::Result<Split> {
+    let run = gh_run(host, planned, argv, timeout, pin_host);
+    spawn_capped(run, STDOUT_CAP).await
+}
+
+/// [`gh`] with `body` on its stdin: the text of a write is never an argument.
+async fn gh_fed(
+    host: &ToolHost,
+    planned: &Planned,
+    argv: Vec<String>,
+    body: Vec<u8>,
+    timeout: Duration,
+) -> std::io::Result<Split> {
+    let run = gh_run(host, planned, argv, timeout, false);
+    spawn_capped_fed(run, body, STDOUT_CAP).await
+}
+
+fn gh_run(
+    host: &ToolHost,
+    planned: &Planned,
+    argv: Vec<String>,
+    timeout: Duration,
+    pin_host: bool,
+) -> Run {
     let path = host.gh.path();
     let mut env = gh_env(std::env::vars_os(), &path);
     // `project` takes no `--repo` to carry the host, so it is pinned here.
     if pin_host {
         env.push(("GH_HOST".into(), "github.com".into()));
     }
-    let run = Run {
+    Run {
         program: planned.program.clone(),
         argv: argv.into_iter().map(OsString::from).collect(),
         cwd: PathBuf::from("/"),
         env,
         timeout,
-    };
-    spawn_capped(run, STDOUT_CAP).await
+    }
 }
 
 /// The fork note of the repository: `O/R is a fork of P/Q; the parent is not

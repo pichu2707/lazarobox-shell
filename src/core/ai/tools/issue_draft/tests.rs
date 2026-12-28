@@ -220,11 +220,10 @@ fn no_worker_toolset_is_offered_the_draft() {
     }
 }
 
-// github-tools, Fixed read, no write: the draft tool runs no `gh`, so with
-// every family on the only write-shaped name is still refused and
-// gh_issue_draft is the sole addition to the read tools.
+// github-tools, The writes: with every family on, the reads, the writes the
+// user approves one by one and the draft (it runs no `gh`) are all there is.
 #[test]
-fn with_every_family_on_no_tool_writes_to_github() {
+fn with_every_family_on_only_the_named_writes_exist() {
     let all = crate::core::ai::tools::registry::FamilySet::ALL;
     let listed = registry_with(&[], all);
     let github: Vec<&str> = listed
@@ -239,13 +238,14 @@ fn with_every_family_on_no_tool_writes_to_github() {
             "gh_issue_view",
             "gh_pr_view",
             "gh_project_list",
+            "gh_issue_comment",
             "gh_issue_draft"
         ]
     );
     for write in [
         "gh_issue_create",
-        "gh_issue_comment",
-        "gh_pr_create",
+        "gh_pr_merge",
+        "gh_pr_close",
         "gh_api",
         "gh",
     ] {

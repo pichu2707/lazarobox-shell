@@ -1,0 +1,445 @@
+use serde_json::json;
+
+use super::{fakes::made, *};
+use crate::core::ai::tools::{
+    Access, Call,
+    github::slug_of,
+    mcp::refusal_text,
+    parse_call_in,
+    registry::{Family, FamilySet},
+    registry_with,
+};
+
+fn set() -> FamilySet {
+    FamilySet::LEGACY.with(Family::Github).with(Family::Write)
+}
+
+fn slug() -> Slug {
+    slug_of("https://github.com/o/r.git").unwrap()
+}
+
+fn comment(body: &str) -> GhWrite {
+    GhWrite::Comment {
+        number: 7,
+        body: body.to_owned(),
+    }
+}
+
+fn parsed(args: Value) -> Result<Call, ToolError> {
+    parse_call_in("gh_issue_comment", &args, &Default::default(), set())
+}
+
+#[test]
+fn the_comment_is_offered_only_with_github_and_write() {
+    let has = |set| {
+        registry_with(&[], set)
+            .iter()
+            .any(|t| t.name == "gh_issue_comment")
+    };
+    assert!(has(set()));
+    for off in [
+        FamilySet::LEGACY,
+        FamilySet::LEGACY.with(Family::Github),
+        FamilySet::LEGACY.with(Family::Write),
+        FamilySet::LEGACY.with(Family::GithubWrite),
+    ] {
+        assert!(!has(off));
+        assert_eq!(
+            parse_call_in(
+                "gh_issue_comment",
+                &json!({"number": 7, "body": "b"}),
+                &Default::default(),
+                off
+            ),
+            Err(ToolError::UnknownTool)
+        );
+    }
+    let listed = registry_with(&[], set());
+    let tool = listed
+        .iter()
+        .find(|t| t.name == "gh_issue_comment")
+        .unwrap();
+    assert_eq!(tool.access, Access::Write);
+    assert_eq!(tool.schema["required"], json!(["number", "body"]));
+}
+
+#[test]
+fn no_toolset_of_a_run_has_it() {
+    use crate::core::ai::orchestra::Toolset;
+    for toolset in [Toolset::ReadOnly, Toolset::Code, Toolset::Orchestrator] {
+        assert!(
+            !toolset.families().contains(Family::GithubWrite),
+            "{toolset:?}"
+        );
+    }
+}
+
+#[test]
+fn a_body_is_kept_byte_for_byte() {
+    let body = "  a\r\n\tb \u{200b}\n\n";
+    assert_eq!(
+        parsed(json!({"number": 7, "body": body})),
+        Ok(Call::GithubWrite(comment(body)))
+    );
+}
+
+#[test]
+fn a_bad_argument_is_refused_with_its_reason_and_never_cut() {
+    let long = "a".repeat(BODY_MAX + 1);
+    for (args, error) in [
+        (json!({"number": 0, "body": "b"}), ToolError::PostNumber),
+        (json!({"number": -3, "body": "b"}), ToolError::PostNumber),
+        (
+            json!({"number": 4_294_967_296_u64, "body": "b"}),
+            ToolError::PostNumber,
+        ),
+        (json!({"number": "7", "body": "b"}), ToolError::WrongType),
+        (json!({"number": 7}), ToolError::MissingArgument),
+        (json!({"number": 7, "body": " \n\t"}), ToolError::PostEmpty),
+        (
+            json!({"number": 7, "body": "\u{200b}\u{2800}"}),
+            ToolError::PostEmpty,
+        ),
+        (json!({"number": 7, "body": long}), ToolError::PostLong),
+        (
+            json!({"number": 7, "body": "b", "repo": "x/y"}),
+            ToolError::ExtraArgument,
+        ),
+    ] {
+        assert_eq!(parsed(args), Err(error), "{error:?}");
+    }
+    let full = "a".repeat(BODY_MAX);
+    assert!(parsed(json!({"number": 7, "body": full})).is_ok());
+    assert!(refusal_text(ToolError::PostLong).contains(&BODY_MAX.to_string()));
+}
+
+#[test]
+fn rows_and_debug_never_hold_the_body() {
+    let call = Call::GithubWrite(comment("hunter2 body"));
+    assert_eq!((call.name(), &*call.argument()), ("gh_issue_comment", "#7"));
+    let debug = format!("{call:?}");
+    assert!(!debug.contains("hunter2"), "{debug}");
+    assert!(call.is_github_write() && !call.is_github() && !call.is_write());
+}
+
+#[test]
+fn the_argv_is_fixed_and_the_body_is_not_in_it() {
+    assert_eq!(
+        comment("--web").argv(&slug()).join(" "),
+        "issue comment 7 --repo github.com/o/r --body-file -"
+    );
+}
+
+#[test]
+fn a_link_counts_only_for_this_repository_and_number() {
+    let write = comment("b");
+    for good in [
+        "https://github.com/o/r/issues/7#issuecomment-12\n",
+        "https://github.com/O/R/pull/7#issuecomment-12",
+    ] {
+        assert_eq!(
+            write.link(good, &slug()).as_deref(),
+            Some(good.trim_end()),
+            "{good}"
+        );
+    }
+    for bad in [
+        "",
+        "https://github.com/o/r/issues/8#issuecomment-12",
+        "https://github.com/o/r/issues/7",
+        "https://github.com/o/r/issues/7#issuecomment-",
+        "https://github.com/o/r/issues/7#issuecomment-1x",
+        "https://github.com/o/other/issues/7#issuecomment-12",
+        "https://github.com.evil.test/o/r/issues/7#issuecomment-12",
+        "https://github.com/o/r/issues/7#issuecomment-12\nmore",
+        "é",
+    ] {
+        assert_eq!(write.link(bad, &slug()), None, "{bad}");
+    }
+}
+
+#[test]
+fn a_secret_is_named_by_its_kind_and_not_repeated() {
+    for (text, kind) in [
+        ("see §g§f", "a GitHub token"),
+        ("§lAAAA§c", "a GitLab token"),
+        ("§sAAAA§c", "an API key"),
+        ("§i§f", "an AWS access key"),
+        ("§B\nAAAA\n§E", "a private key or certificate"),
+        ("https:§/me:§c@example.com", "a password in a URL"),
+        ("§p = §c", "the value of a password, token or key"),
+        // A hidden character does not hide a token.
+        ("§gAAAA\u{200b}AAAA§c", "a GitHub token"),
+    ] {
+        let text = made(text);
+        assert_eq!(comment(&text).secret(), Some(kind), "{text}");
+    }
+    for plain in [
+        "fixed in 98d7607118cc2d0a5d8f1a7e2d6b9c0f11223344",
+        "the file feat/github-write-tools-and-more-words-here",
+        "token handling is better now",
+    ] {
+        assert_eq!(comment(plain).secret(), None, "{plain}");
+    }
+}
+
+#[test]
+fn mentions_name_everyone_who_may_be_notified() {
+    let text = "@ana and (@Bob), @ana again; mail me@example.com, @org/team-1.\n\
+                `@types/node` &#64;carl @ no \\@dan @_x";
+    assert_eq!(
+        mentions(text),
+        [
+            "@ana",
+            "@Bob",
+            "@org/team-1",
+            "@types/node",
+            "@carl",
+            "@dan",
+            "@_x"
+        ]
+    );
+    assert!(mentions("no one: a@b.c").is_empty());
+}
+
+#[test]
+fn the_probe_tells_who_reads_and_refuses_a_renamed_repository() {
+    let read = |json: Value| read_repo(&json, &slug());
+    let vis = |v: &str| read(json!({"nameWithOwner": "O/r", "visibility": v}));
+    assert_eq!(vis("PUBLIC"), Ok(Visibility::Public));
+    assert_eq!(vis("PRIVATE"), Ok(Visibility::Private));
+    assert_eq!(vis("INTERNAL"), Ok(Visibility::Internal));
+    assert_eq!(vis("?"), Ok(Visibility::Unknown));
+    assert_eq!(read(json!({})), Ok(Visibility::Unknown));
+    let moved = read(json!({"nameWithOwner": "new/name", "visibility": "PUBLIC"}));
+    let why = moved.unwrap_err();
+    assert!(why.contains("now new/name"), "{why}");
+}
+
+#[test]
+fn only_a_proof_that_nothing_was_sent_counts_as_refused() {
+    for refused in [
+        "GraphQL: Could not resolve to an issue or pull request with the number of 7. (repository.issue)",
+        "GraphQL: Resource not accessible by personal access token (addComment)",
+        "HTTP 403: Must have admin rights (https://api.github.com/graphql)",
+        "HTTP 422: Validation Failed",
+        "GraphQL: API rate limit exceeded",
+        "error connecting to api.github.com\ncheck your internet connection",
+        "GraphQL: This issue is locked (addComment)",
+    ] {
+        assert!(matches!(left(refused), Left::Refused(_)), "{refused}");
+    }
+    for unknown in [
+        "",
+        "HTTP 502: Bad Gateway",
+        "GraphQL: Something went wrong while executing your query",
+        "Post \"https://api.github.com/graphql\": net/http: TLS handshake timeout",
+        "unexpected EOF",
+        "connection reset by peer",
+    ] {
+        assert_eq!(left(unknown), Left::Unknown, "{unknown}");
+    }
+}
+
+/// A filler for a token of `n` characters.
+fn fill(n: usize) -> String {
+    format!("{}ZZZZ", "A".repeat(n - 4))
+}
+
+#[test]
+fn more_kinds_of_secret_are_refused() {
+    let f = fill(24);
+    for text in [
+        format!("GOCSPX-{f}"),
+        format!("ya29.{f}"),
+        format!("SG.{f}.{f}"),
+        format!("shpat_{f}"),
+        format!("dop_v1_{f}"),
+        format!("pypi-{f}"),
+        format!("xapp-1-{f}"),
+        format!("AGE-SECRET-KEY-1{f}"),
+        format!("https://hooks.slack.com/services/T0/B0/{f}"),
+        format!("https://discord.com/api/webhooks/11/{f}"),
+        format!("https://api.telegram.org/bot111111111:{}", fill(35)),
+        made(&format!("AccountName=x;Account§k={f}==")),
+        format!("https://{f}@example.com/x"),
+        made("**§P:** §d"),
+        made("**§P**: `§d`"),
+        made("the §p is §m"),
+        made("§p §m"),
+        made("| §p | §d |"),
+        made("| user | §p |\n|---|---|\n| ana | §d |"),
+        made("machine h.example\n  login ana\n  §p §w"),
+        made("§K=§x"),
+        made("§A=§x"),
+        made("signing§k: \"§x\""),
+        // Split or written in another way.
+        made("&#103;hp_§f"),
+        made("&#x0067;hp&#0095;§f"),
+        made("ghp\\_§f"),
+        made("§gAAAA\u{2065}AAAA§c"),
+        made("§gAAAA\u{301}AAAA§c"),
+        made("§gAAAA\u{1161}AAAA§c"),
+        made("§gAAAA\u{180b}AAAA§c"),
+        made("密§g§f"),
+    ] {
+        assert!(comment(&text).secret().is_some(), "{text}");
+    }
+}
+
+#[test]
+fn ordinary_text_about_secrets_is_not_refused() {
+    for text in [
+        "The password is required, and the token expires after 30 minutes.",
+        "§P: must be at least 12 characters",
+        "The password field is hidden; the login form password box is not.",
+        "The secret is stored with PBKDF2WithHmacSHA256 and the token is base64-encoded.",
+        "§p is SHA256-hashed",
+        "Use Bearer authentication. The Bearer token goes in the header.",
+        "§t: ${{ secrets.GITHUB_§T }}",
+        "§ts: 1200 in, 300 out",
+        "§p: string",
+        "set §K=value and §A=basic",
+        "primary§k: user_id, cache§k: users-v2-list, sort§k: created_at",
+        "| §p | string | required |\n| §t | text | no |",
+        "| model | tokens |\n|---|---|\n| a | 1200 |",
+        "git clone ssh://git@github.com/o/r and https://ana@example.com",
+        "see https://hooks.slack.com/services and pypi-attestations, SG.x",
+        "the token v1.2.3 parser in src/token.rs::parse(2)",
+        "La contraseña es obligatoria.",
+    ] {
+        let text = made(text);
+        assert_eq!(comment(&text).secret(), None, "{text}");
+    }
+    for plain in [
+        "The password is required.",
+        "set §K=value",
+        "primary§k: user_id",
+        "https://ana@example.com",
+        "§ts: 1200",
+    ] {
+        let plain = made(plain);
+        assert_eq!(comment(&plain).found(), Found::Nothing, "{plain}");
+    }
+    for doubt in [
+        "the §p is aaaazz2",
+        "the §p is \"§w\"",
+        "§K=§d",
+        "§p: correct horse battery",
+    ] {
+        let doubt = made(doubt);
+        assert_eq!(comment(&doubt).found(), Found::Maybe, "{doubt}");
+    }
+}
+
+// A value that is no whole placeholder is never let through in silence.
+#[test]
+fn a_value_that_may_be_a_secret_is_at_least_a_warning() {
+    for text in [
+        "§p: 12345678",
+        "§p=123456",
+        "§p: 1234",
+        "DB_§W=20261228",
+        "API_§T=20261228",
+        "§p=$aaaaAAAA99zz",
+        "§p: %Aa1!z1Zz",
+        "§p: <§y",
+        "§p: {§y",
+        "§p: [§y",
+        "§p: <pw>§y",
+        "§p: ${PW}§y",
+        "§p: ${PW:-§y}",
+        "§p: ...§y",
+        "the §p is $aaaaAAAA99",
+        "the §p is 12345678",
+        "§K=§c",
+        "the §p is §c",
+        "| §p | §c |",
+        "| user | §p |\n|---|---|\n| ana | §c |",
+        "postgres:§/u:AA/A@h",
+    ] {
+        let text = made(text);
+        assert_ne!(comment(&text).found(), Found::Nothing, "{text}");
+    }
+    for whole in [
+        "§p: <your §p>",
+        "§p=<pw>",
+        "§t: \"${§T}\"",
+        "§t: ${{ secrets.GITHUB_§T }}",
+        "§p: {{ vault.§p }}",
+        "§p: ****",
+        "§p: ...",
+        "| §p | <pw> |",
+        "§ts: 1200 in, 300 out",
+        "| §p | REQUIRED |",
+        "http:§/h:8080/a@b",
+    ] {
+        let whole = made(whole);
+        assert_eq!(comment(&whole).found(), Found::Nothing, "{whole}");
+    }
+}
+
+#[test]
+fn code_and_prose_with_the_name_of_a_secret_is_not_refused() {
+    for text in [
+        "Set `§p: string` in the schema.",
+        "`§p =` alone",
+        "let §t = lexer.next_§t()?;",
+        "if (§t === undefined)",
+        "§p_hash = bcrypt.hash(§p, 12)",
+        "§t=aaa111 in the fixture is fake",
+        "§p: { type: \"string\" }",
+    ] {
+        let text = made(text);
+        assert_eq!(comment(&text).secret(), None, "{text}");
+    }
+    // The shape of a service is a secret in the same places.
+    for text in [
+        "let §t = §g§f;",
+        "§t = f.call(\"§g§f\")",
+        "§p: {§g§f}",
+        "§p: <§g§f>",
+        "§t=§lAAAA§c in the fixture is fake",
+    ] {
+        let text = made(text);
+        assert!(comment(&text).secret().is_some(), "{text}");
+    }
+}
+
+#[test]
+fn a_reference_with_zeros_before_its_number_is_still_a_mention() {
+    let text = "&#064;ana &#x0040;bob &#0000000064;carl &#x000040;dan &amp;#64;eve &#64 fay";
+    assert_eq!(mentions(text), ["@ana", "@bob", "@carl", "@dan"]);
+}
+
+#[test]
+fn the_target_is_read_only_when_it_is_that_number_of_this_repository() {
+    let read = |url: &str, pull: bool, state: &str, merged: bool| {
+        let json = json!({
+            "url": url, "title": "T", "state": state, "pull": pull, "merged": merged,
+        });
+        read_target(&json, &slug(), 7).map(|t| t.what)
+    };
+    let issue = "https://github.com/O/r/issues/7";
+    let pull = "https://github.com/o/r/pull/7";
+    assert_eq!(
+        read(issue, false, "open", false).as_deref(),
+        Some("issue #7 (open)")
+    );
+    assert_eq!(
+        read(pull, true, "closed", false).as_deref(),
+        Some("pull request #7 (closed)")
+    );
+    assert_eq!(
+        read(pull, true, "closed", true).as_deref(),
+        Some("pull request #7 (merged)")
+    );
+    for (url, is_pull) in [
+        ("https://github.com/x/y/issues/7", false),
+        ("https://github.com/o/r/issues/8", false),
+        (issue, true),
+    ] {
+        assert_eq!(read(url, is_pull, "open", false), None, "{url}");
+    }
+    assert_eq!(read_target(&json!({}), &slug(), 7), None);
+}

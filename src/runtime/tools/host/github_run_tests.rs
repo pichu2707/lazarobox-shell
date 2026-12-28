@@ -33,11 +33,11 @@ const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/gith
 /// The main reply of the fake `gh` for every call but the fork probe.
 const LIST: &str = "cat \"$FIX/issue-list.json\"";
 
-struct Rig {
+pub(super) struct Rig {
     _tmp: tempfile::TempDir,
-    host: Arc<ToolHost>,
-    dir: PathBuf,
-    proj: PathBuf,
+    pub(super) host: Arc<ToolHost>,
+    pub(super) dir: PathBuf,
+    pub(super) proj: PathBuf,
 }
 
 fn git(dir: &Path, home: &Path, args: &[&str]) {
@@ -55,7 +55,7 @@ fn git(dir: &Path, home: &Path, args: &[&str]) {
 /// A host whose `gh` is the script `main` (the probe answers `probe`, by
 /// default the fixture of a plain repository), and a folder whose `origin`
 /// is `origin`.
-fn rig_with(origin: Option<&str>, main: &str, probe: &str, bound: Duration) -> Rig {
+pub(super) fn rig_with(origin: Option<&str>, main: &str, probe: &str, bound: Duration) -> Rig {
     rig_core(origin, main, probe, (bound, bound), true)
 }
 
@@ -130,10 +130,10 @@ fn rig(origin: Option<&str>, main: &str) -> Rig {
     )
 }
 
-const ORIGIN: &str = "https://github.com/o/r.git";
+pub(super) const ORIGIN: &str = "https://github.com/o/r.git";
 
 impl Rig {
-    fn calls(&self) -> Vec<String> {
+    pub(super) fn calls(&self) -> Vec<String> {
         fs::read_to_string(self.dir.join("calls"))
             .unwrap_or_default()
             .lines()
@@ -165,7 +165,7 @@ fn view(number: u32, comments: bool) -> Call {
     Call::Github(GhCall::IssueView { number, comments })
 }
 
-fn drain(rx: &mut mpsc::Receiver<StreamEvent>) -> Vec<StreamEvent> {
+pub(super) fn drain(rx: &mut mpsc::Receiver<StreamEvent>) -> Vec<StreamEvent> {
     std::iter::from_fn(|| rx.try_recv().ok()).collect()
 }
 

@@ -6,7 +6,8 @@
 /// reorder or hide the text around them. Includes the line and paragraph
 /// separators, the soft hyphen, the Mongolian vowel separator, the word joiner
 /// and invisible operators, the deprecated U+206A..U+206F controls, the
-/// interlinear annotation marks and the tag block.
+/// interlinear annotation marks, the tag block and the code points Unicode
+/// keeps for more characters of this kind, which a terminal does not draw.
 ///
 /// This is the one shared set: every place that drops "invisible" text starts
 /// from it. It keeps U+FE0F and the other variation selectors, see
@@ -19,11 +20,11 @@ pub(crate) fn is_format(c: char) -> bool {
             | '\u{180e}'
             | '\u{200b}'..='\u{200f}'
             | '\u{2028}'..='\u{202e}'
-            | '\u{2060}'..='\u{2064}'
-            | '\u{2066}'..='\u{206f}'
+            | '\u{2060}'..='\u{206f}'
             | '\u{feff}'
-            | '\u{fff9}'..='\u{fffb}'
-            | '\u{e0000}'..='\u{e007f}'
+            | '\u{fff0}'..='\u{fffb}'
+            | '\u{e0000}'..='\u{e00ff}'
+            | '\u{e01f0}'..='\u{e0fff}'
     )
 }
 
