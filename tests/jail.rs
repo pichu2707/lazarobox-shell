@@ -1335,7 +1335,11 @@ fn term_the_helper(trap: bool) -> Option<(Option<i32>, String, std::time::Durati
     // SAFETY: a plain signal to the helper this test just started.
     unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
     let out = child.wait_with_output().unwrap();
-    Some((out.status.code(), stdout(&out) + &String::from_utf8_lossy(&out.stderr), started.elapsed()))
+    Some((
+        out.status.code(),
+        stdout(&out) + &String::from_utf8_lossy(&out.stderr),
+        started.elapsed(),
+    ))
 }
 
 #[test]
