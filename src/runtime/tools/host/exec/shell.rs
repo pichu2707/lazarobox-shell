@@ -17,7 +17,9 @@ use crate::core::ai::tools::shell::{
     classify, user_asked,
 };
 use crate::runtime::run_check;
+use crate::runtime::tools::changes::{self, Files, Report};
 use crate::runtime::tools::host::Locality;
+use crate::runtime::tools::host::exec::Tell;
 use crate::runtime::tools::host::files::lock_set;
 
 /// Whether `root` has a repository: an empty `.git` is what a killed run left.
@@ -115,10 +117,11 @@ impl ShellPlan {
 pub(in crate::runtime::tools::host) async fn call(
     host: &ToolHost,
     scope: &TurnScope,
+    id: CallId,
     call: &ShellCall,
 ) -> ((Outcome, ToolStatus, String), Option<Work>) {
     let mut notices = Vec::new();
-    let done = attempt(host, scope, call, &mut notices).await;
+    let done = attempt(host, scope, id, call, &mut notices).await;
     for line in notices {
         let _ = scope.events.send(StreamEvent::Notice(line)).await;
     }
@@ -129,6 +132,7 @@ pub(in crate::runtime::tools::host) async fn call(
 async fn attempt(
     host: &ToolHost,
     scope: &TurnScope,
+    id: CallId,
     call: &ShellCall,
     notices: &mut Vec<String>,
 ) -> Result<Done, String> {
@@ -137,7 +141,6 @@ async fn attempt(
         return Err(CHAT_BUSY.to_owned());
     }
     let ask = ask_for(host, scope, call, &asked);
-    let id = CallId(host.next.fetch_add(1, Ordering::Relaxed));
     let answer = scope.approver.ask(id, &ask).await;
     // An answer with no prompt counts only where this host's own ask allowed
     // it.
@@ -170,7 +173,12 @@ async fn attempt(
     }
     remember(host, scope, &asked, prompted);
     let why = permit.why();
-    let mut done = start(host, permit, asked, now.locked, notices).await;
+    // A full channel drops a telling; the next one holds the last lines
+    // anyway. Only a chat gets here, so there is a row to show them under.
+    let events = scope.events.clone();
+    let live = move |lines| events.try_send(StreamEvent::ToolLive { id, lines }).is_ok();
+    let row = (id, &scope.events);
+    let mut done = start(host, permit, asked, now.locked, notices, (&live, row)).await;
     drop(slot);
     if let (Some(why), Ok((end, _))) = (why, &mut done) {
         let note = format!("ran without asking: {why}");
@@ -235,9 +243,17 @@ fn ask_for(host: &ToolHost, scope: &TurnScope, call: &ShellCall, plan: &ShellPla
         .then(|| note(CHANGED_BEFORE))
         .flatten();
     let own = plan.locked.is_some().then(|| note(OWN_CACHES)).flatten();
+    // What a dropped run changed is told before the next one is allowed.
+    let left = (lock_set(&host.exec.left).get(&plan.key.pane()))
+        .into_iter()
+        .flatten()
+        .flat_map(Report::lines)
+        .map(|line| format!("{NOTE_MARK}{line}"))
+        .collect::<Vec<_>>();
     let script: Vec<String> = [plan.shown.clone(), again, changed, own]
         .into_iter()
         .flatten()
+        .chain(left)
         .collect();
     ApprovalAsk::Shell {
         command: call.command.clone(),
@@ -818,6 +834,42 @@ fn extra_env(build_env: Vec<(OsString, OsString)>) -> Vec<(OsString, OsString)> 
     env
 }
 
+async fn look(root: PathBuf) -> Result<Files, String> {
+    tokio::task::spawn_blocking(move || changes::look(&root))
+        .await
+        .map_err(|_| COULD_NOT.to_owned())
+}
+
+/// Holds the look before a run: a run that is dropped is looked at as it
+/// goes, on a thread of its own, and told by a later one.
+struct Watch {
+    tell: std::sync::Arc<std::sync::OnceLock<Tell>>,
+    before: Option<Files>,
+    root: PathBuf,
+    pane: crate::runtime::PaneId,
+    left: std::sync::Arc<std::sync::Mutex<HashMap<crate::runtime::PaneId, Vec<Report>>>>,
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        let Some(before) = self.before.take() else {
+            return;
+        };
+        let (root, pane, left) = (self.root.clone(), self.pane, self.left.clone());
+        let tell = self.tell.clone();
+        std::thread::spawn(move || {
+            let files = changes::compare(&before, &changes::look(&root));
+            let lines = files.lines();
+            if !lines.is_empty() {
+                lock_set(&left).entry(pane).or_default().push(files);
+                if let Some(tell) = tell.get() {
+                    tell(pane, lines);
+                }
+            }
+        });
+    }
+}
+
 /// Starts the permitted line: nothing else can be run from here.
 async fn start(
     host: &ToolHost,
@@ -825,6 +877,7 @@ async fn start(
     plan: ShellPlan,
     locked: Option<Vec<PathBuf>>,
     notices: &mut Vec<String>,
+    (live, (id, events)): (&LiveSink, (CallId, &tokio::sync::mpsc::Sender<StreamEvent>)),
 ) -> Result<Done, String> {
     let nonce = new_nonce().ok_or(COULD_NOT)?;
     let helper = host.exec.helper.clone().ok_or(NO_SANDBOX)?;
@@ -905,7 +958,41 @@ async fn start(
         unprotected,
         offline: false,
     };
-    let (mut end, ran) = report(host, launch, &nonce, notices, None).await;
+    let watched = launch.job.root.clone();
+    let before = look(watched.clone()).await?;
+    // Declared before the run, so it is dropped after it: the program is dead
+    // when the dropped run is looked at.
+    let mut watch = Watch {
+        before: Some(before),
+        root: watched.clone(),
+        pane: plan.key.pane(),
+        left: host.exec.left.clone(),
+        tell: host.exec.tell.clone(),
+    };
+    let (mut end, ran) = report(host, launch, &nonce, notices, Some(live)).await;
+    // From here on a stop kills nothing.
+    let _ = events.send(StreamEvent::ToolEnded { id }).await;
+    let after = look(watched).await?;
+    let mine = (watch.before.take()).map(|before| changes::compare(&before, &after));
+    let earlier = lock_set(&host.exec.left).remove(&plan.key.pane());
+    for (files, dropped) in (earlier.into_iter().flatten())
+        .map(|files| (files, true))
+        .chain(mine.map(|files| (files, false)))
+    {
+        let Some(note) = files.note(&nonce) else {
+            continue;
+        };
+        if dropped {
+            end.0
+                .text
+                .push_str("\nchanged by an earlier command that did not finish:");
+        }
+        end.0.text.push_str(&note);
+        // What was dropped was told as soon as it was known.
+        if !dropped || host.exec.tell.get().is_none() {
+            notices.extend(files.lines());
+        }
+    }
     let summary = &end.2;
     if summary.starts_with("exit code 127 ") || summary.starts_with("exit code 126 ") {
         end.0.text.push('\n');

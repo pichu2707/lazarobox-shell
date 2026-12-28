@@ -2954,17 +2954,39 @@ async fn a_refused_remote_call_is_a_whole_row_for_the_user() {
     assert!(line.is_some_and(|line| line.ends_with(hint)), "{out:?}");
 }
 
+// The row of a fetch or a pull that failed at the network step is its whole
+// notice, unmarked, so the fix is read.
+#[tokio::test]
+async fn a_network_failure_of_a_fetch_or_a_pull_is_a_whole_row() {
+    let Some(r) = remote() else { return };
+    r.feature("feat/net");
+    ssh_fails_with(&r, "Host key verification failed.");
+    for call in [Call::GitFetch, Call::GitPull] {
+        let (out, events) = call_with_events(&r, call).await;
+        let notice = out.text.lines().next().unwrap();
+        assert!(out.is_error && !notice.starts_with("refused"), "{out:?}");
+        assert!(notice.chars().count() > crate::core::ai::tools::summary::SUMMARY_CAP);
+        let row = events.iter().find_map(|event| match event {
+            StreamEvent::ToolResult { summary, .. } => Some(summary.clone()),
+            _ => None,
+        });
+        assert_eq!(row.as_deref(), Some(notice), "{events:?}");
+    }
+}
+
 // Spec "A hint is readable whole": no hint the host can make is longer than the
 // bound of its row, so the fix is never the part that is cut.
 #[test]
 fn no_hint_is_cut_in_its_row() {
-    use crate::core::ai::tools::summary::{HINT_CAP, clip_result};
+    use crate::core::ai::tools::summary::{HINT_CAP, clip_result, clip_row};
     let hints = every_hint();
     assert!(hints.len() > 60, "{}", hints.len());
     let longest = hints.iter().map(|hint| hint.to_string().len()).max();
     for hint in &hints {
         let text = hint.to_string();
         assert_eq!(clip_result(&text), text, "cut at {HINT_CAP}: {text}");
+        let notice = hint.unmarked();
+        assert_eq!(clip_row(true, &notice), notice, "cut: {notice}");
     }
     assert!(longest.is_some_and(|n| n + 100 < HINT_CAP), "{longest:?}");
 }

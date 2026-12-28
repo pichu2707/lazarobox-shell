@@ -437,3 +437,32 @@ fn live_lines_after_the_result_change_nothing() {
 fn secs(n: u64) -> std::time::Duration {
     std::time::Duration::from_secs(n)
 }
+
+// Two runs that change the same files say the same words, and both are said.
+#[test]
+fn the_files_of_a_command_are_told_each_time() {
+    let mut state = chat();
+    let (turn, _) = running(&mut state);
+    let line = format!("{FILES_NOTICE}changed a");
+    for _ in 0..2 {
+        state.apply(turn, StreamEvent::Notice(line.clone()));
+        state.apply(turn, StreamEvent::Notice("other".to_owned()));
+    }
+    let shown = transcript::build(&state, 60);
+    let said = |part: &str| shown.iter().filter(|row| row.text.contains(part)).count();
+    assert_eq!((said("changed a"), said("other")), (2, 1));
+}
+
+// The program ended and its files are being looked at: a cancel stops nothing.
+#[test]
+fn a_cancel_after_the_program_ended_does_not_say_it_was_stopped() {
+    let mut state = chat();
+    let (turn, _) = running(&mut state);
+    state.apply(turn, StreamEvent::ToolEnded { id: CallId(1) });
+    assert_eq!(state.running_command(), None);
+    state.cancel();
+    assert_eq!(
+        rows(&state)[0].result(),
+        Some((ToolStatus::Error, tool::NO_RESULT))
+    );
+}
