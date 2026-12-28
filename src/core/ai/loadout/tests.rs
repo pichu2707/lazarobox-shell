@@ -646,7 +646,7 @@ fn view_lists_the_rows_that_are_off_first() {
         "{effective:?}"
     );
     assert_eq!(lines[0].split_whitespace().next(), Some("item"));
-    assert_eq!(lines.len(), 12, "nothing is lost: {lines:?}");
+    assert_eq!(lines.len(), 13, "nothing is lost: {lines:?}");
 }
 
 #[test]

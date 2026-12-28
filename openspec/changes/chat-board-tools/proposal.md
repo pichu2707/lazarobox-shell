@@ -64,6 +64,8 @@ y create all · n refuse
 - On a cloud engine `board_read` asks first, and its result passes the same masking as other tool results. `local_only` applies unchanged.
 - No refusal is silent: the model gets the reason and the user sees a line in the chat.
 - The launch record keeps holding only the agent kind, the time and the loadout.
+- `board_read` does not start the auto-run block: task text is typed by the user on the board and nothing imports it from GitHub. It is cleaned, redacted and marked as untrusted, as the text of a project file is.
+- `board_create` must record on a task that its text was written by a chat that had read GitHub text, and `board_read` then starts the block when it returns such a task. This belongs to the `board_create` slice and is not built yet.
 
 ## Assumptions to confirm
 

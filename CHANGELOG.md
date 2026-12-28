@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Added
+
+- **A chat can read the task board.** With the new **Board** switch of the Tools tab (`board = true` in `[ai.tools]`, off by default), the `board_read` tool gives a chat the tasks of its folder's board: state, notes, branch, dependencies, what is blocked and the agents of each. It only reads, works with the board closed, asks first on a cloud engine (an Ollama `*-cloud` model gets it unasked until the conversation reads GitHub text, as with files), and leaves auto-run as it was: task text is marked as untrusted data, as the text of a project file is. Workers and the coordinator never get it (#929).
+
 ### Changed
 
 - **Limits of a contained command.** On Linux 5.14 or later it has at most 4096 processes and threads at once.
@@ -18,6 +22,7 @@ baseline.
 
 ### Fixed
 
+- **A linked tasks file is refused in a git repository too.** A `.lzr` or `.lzr/tasks.json` that is a link, which a cloned repository can carry, led the task board to another project's tasks. It is now refused on the panel and in the chat. **If you linked `.lzr` on purpose, the board stops opening:** replace the link with a real folder; the notice names the link and where the tasks are (#929).
 - **Closing the terminal no longer ends with an input/output error.** When something redrew between the close and the moment it was noticed, lazarobox finished its quit work but printed `Error: ... Input/output error` and exited with 1; it now exits with 0.
 - **The fix of a failed fetch or pull is readable whole.** The row of a network failure of `git_fetch` or `git_pull` was cut at 120 characters, mid-fix.
 - **A command stopped just as it starts is stopped cleanly.** A SIGTERM, SIGINT or SIGHUP that reached the Linux sandbox helper before it was ready to pass it on ended the helper instead of the program; it now waits until the helper can.

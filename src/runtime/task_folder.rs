@@ -7,12 +7,13 @@ use std::{
 };
 
 use super::{folder, run_check::process_env, tools::ToolEnv, workspace};
+use crate::core::width::last;
 use crate::core::{
     ai::{
         chat::folder::{Refusal, Verdict},
         memory::local::STORE_DIR,
     },
-    tasks::store::TASKS_FILE,
+    tasks::{board_view::line, store::TASKS_FILE},
 };
 
 /// The folder whose `.lzr/` holds the tasks of a board.
@@ -70,14 +71,26 @@ fn has_board(dir: &Path) -> bool {
     kind(lzr.join(TASKS_FILE)).is_ok_and(|t| t.is_file()) && kind(lzr).is_ok_and(|t| t.is_dir())
 }
 
-/// Why the tasks of a plain `root` are not touched: a link would lead the read
-/// or the write out of the folder.
+/// The columns of a link's target the notice keeps, from its end.
+const TARGET_COLS: usize = 100;
+
+/// Why the tasks of `root` are not touched, and what to do: a link would lead
+/// the read or the write out of the folder. The target is the link's own, so it
+/// can come from a cloned repository: cleaned, masked and shortened.
 pub fn linked(root: &Path) -> Option<String> {
     let mut path = root.to_path_buf();
-    [STORE_DIR, TASKS_FILE].into_iter().find_map(|part| {
+    let file = format!("{STORE_DIR}/{TASKS_FILE}");
+    let parts = [
+        (STORE_DIR, STORE_DIR, "folder"),
+        (TASKS_FILE, file.as_str(), "file"),
+    ];
+    parts.into_iter().find_map(|(part, named, kind)| {
         path.push(part);
-        path.is_symlink()
-            .then(|| format!("{part} is a link; refused"))
+        let target = std::fs::read_link(&path).ok()?;
+        let target = last(&line(&target.to_string_lossy()), TARGET_COLS);
+        Some(format!(
+            "{named} is a link; refused: replace it with a real {kind}; the tasks are in {target}"
+        ))
     })
 }
 
@@ -241,5 +254,16 @@ mod tests {
             assert!(!why.contains("git") && !why.contains("repo"), "{why}");
         }
         assert!(place(None, &home).is_err(), "no home, no plain folder");
+    }
+
+    #[test]
+    fn a_links_target_is_cleaned_and_shortened_in_the_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = format!("/x/\u{202e}\n{}/end-of-target", "a".repeat(200));
+        symlink(&target, dir.path().join(".lzr")).unwrap();
+        let why = linked(dir.path()).unwrap();
+        assert!(!why.contains(['\n', '\u{202e}']), "{why:?}");
+        assert!(why.ends_with("a/end-of-target"), "{why}");
+        assert!(why.chars().count() < 180, "{why}");
     }
 }

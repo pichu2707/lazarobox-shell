@@ -138,6 +138,7 @@ pub(super) fn gate(scope: &TurnScope, call: &Call) -> Result<(), &'static str> {
         || (call.is_github() && !scope.families.contains(Family::Github))
         || (matches!(call, Call::IssueDraft(_)) && !scope.families.contains(Family::IssueDraft))
         || (matches!(call, Call::MemoryNote(_)) && !scope.families.contains(Family::Memory))
+        || (matches!(call, Call::BoardRead) && !scope.families.contains(Family::Board))
         || (matches!(call, Call::ListPanes | Call::ReadPane { .. })
             && !scope.families.contains(Family::PaneRead))
     {

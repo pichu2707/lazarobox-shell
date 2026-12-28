@@ -25,6 +25,7 @@
 //! hook around each poll (`mcp::scoped`); the Ollama loop will poll the
 //! dispatch inside `chat::scoped`. The host catches nothing itself.
 
+use crate::core::tasks::board_view::BoardText;
 use std::{
     borrow::Cow,
     collections::HashSet,
@@ -487,6 +488,7 @@ const NOT_COMMAND: &str = "that call is not a command";
 /// No nonce could be made, so the rows cannot be wrapped as data.
 const NO_PANES: &str = "the panes cannot be listed now";
 const NO_SCREEN: &str = "the screen cannot be sent now";
+const NO_BOARD: &str = "the task board cannot be sent now";
 /// A call with restored personal data had no ask to show: nothing runs.
 const NOTE_REFUSED_HEAD: &str = "memory note refused: it holds a personal data placeholder";
 const NOTE_REFUSED_TAIL: &str =
@@ -791,6 +793,19 @@ fn list_panes(text: String) -> (Outcome, ToolStatus, String) {
         return ended(ToolStatus::Error, NO_PANES.to_owned(), NO_PANES);
     };
     ended(ToolStatus::Ok, label::wrap(&nonce, &text), &text)
+}
+
+/// The result of `board_read`, wrapped as data. It starts no auto-run block: a
+/// task's title and note are typed by the user on the board, so the risk is
+/// that of `read_file` on a file of the project. `board_create` must record on
+/// a task that its text was written by a chat that had read GitHub text, and
+/// `board_read` then starts the block for those tasks (chat-board-tools).
+fn board_result(board: &BoardText) -> (Outcome, ToolStatus, String) {
+    let Some(nonce) = super::new_nonce() else {
+        return ended(ToolStatus::Error, NO_BOARD.to_owned(), NO_BOARD);
+    };
+    let summary = format!("{} tasks", board.tasks);
+    ended(ToolStatus::Ok, label::wrap(&nonce, &board.text), &summary)
 }
 
 /// The result of an approved screen: the frozen text, wrapped as data.
@@ -1189,6 +1204,13 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
             // The app screens and saves the note on its own, without a
             // prompt, and answers once the memory thread wrote it.
             (Call::MemoryNote(note), _, _) => ask = Some(ApprovalAsk::MemoryNote(note.clone())),
+            // The app reads the board, and asks on a cloud engine.
+            (Call::BoardRead, locality, _) => {
+                ask = Some(ApprovalAsk::Board {
+                    cloud: scope.reads_ask(locality),
+                    read: None,
+                });
+            }
             // A user tool of a chat or coordinator turn: the ask carries its
             // server's level when that level lets the call run unasked (D30).
             // A worker (`Some` scope) never gets one: its set is empty (D31).
@@ -1383,6 +1405,18 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                     owed.answer(status, &summary);
                     return outcome;
                 }
+                Answer::Board(board) => {
+                    let (outcome, status, summary) = match call {
+                        Call::BoardRead => board_result(&board),
+                        _ => ended(
+                            ToolStatus::Denied,
+                            format!("denied: {NOT_APPROVED}"),
+                            NOT_APPROVED,
+                        ),
+                    };
+                    owed.answer(status, &summary);
+                    return outcome;
+                }
                 // Fixed texts and the id: the note itself is never echoed.
                 Answer::Noted(noted) => {
                     let (outcome, status, summary) = match (&call, noted) {
@@ -1485,7 +1519,7 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                     | Decision::SentNotRun(_)
                     | Decision::Typed(_)
                     | Decision::Unprompted,
-                    Call::ReadPane { .. },
+                    Call::ReadPane { .. } | Call::BoardRead,
                 ) => ended(
                     ToolStatus::Denied,
                     format!("denied: {NOT_APPROVED}"),
@@ -1674,6 +1708,8 @@ mod review;
 #[cfg(test)]
 mod shell_tests;
 
+#[cfg(test)]
+mod board_tests;
 #[cfg(test)]
 mod exec_tests;
 #[cfg(all(test, target_os = "linux"))]

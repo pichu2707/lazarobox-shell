@@ -2,6 +2,7 @@
 //! sends and what a stream may say back, and whether an engine can be used.
 //! Pure data and functions, no IO.
 
+use crate::core::tasks::board_view::BoardText;
 use std::{path::PathBuf, time::Duration};
 
 use super::{
@@ -278,6 +279,8 @@ pub enum Answer {
     /// The user approved the frozen text of a pane's screen (`read_pane`):
     /// the only answer that releases it.
     Screen(ScreenText),
+    /// The app's answer to `board_read`: the only answer that releases it.
+    Board(BoardText),
     /// The app's answer to `memory_note`, once the note was written or
     /// refused. Fixed text only: no answer carries the note.
     Noted(NoteAnswer),
