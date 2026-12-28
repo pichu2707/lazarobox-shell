@@ -810,6 +810,15 @@ async fn drain_lanes(
 /// stderr keeps its first [`STDERR_CAP`] bytes. Dropping the future kills the
 /// whole process group.
 pub async fn spawn_capped(run: Run, stdout_cap: usize) -> io::Result<Split> {
+    capped(run, None, stdout_cap).await
+}
+
+/// [`spawn_capped`] with `stdin` fed to the program (a GitHub write, #543).
+pub async fn spawn_capped_fed(run: Run, stdin: Vec<u8>, stdout_cap: usize) -> io::Result<Split> {
+    capped(run, Some(stdin), stdout_cap).await
+}
+
+async fn capped(run: Run, stdin: Option<Vec<u8>>, stdout_cap: usize) -> io::Result<Split> {
     let ((out_r, out_w), (err_r, err_w)) = (io::pipe()?, io::pipe()?);
     let mut command = Command::new(&run.program);
     command
@@ -817,7 +826,10 @@ pub async fn spawn_capped(run: Run, stdout_cap: usize) -> io::Result<Split> {
         .current_dir(&run.cwd)
         .env_clear()
         .envs(run.env.iter().map(|(name, value)| (name, value)))
-        .stdin(Stdio::null())
+        .stdin(match &stdin {
+            Some(_) => Stdio::piped(),
+            None => Stdio::null(),
+        })
         .stdout(out_w)
         .stderr(err_w)
         .kill_on_drop(true)
@@ -825,6 +837,9 @@ pub async fn spawn_capped(run: Run, stdout_cap: usize) -> io::Result<Split> {
     let mut child = spawn(&mut command).await?;
     // The command holds the write ends: until it is gone the pipes never end.
     drop(command);
+    if let (Some(text), Some(pipe)) = (stdin, child.stdin.take()) {
+        feed(text, pipe);
+    }
     let pid = child.id().and_then(|id| libc::pid_t::try_from(id).ok());
     let Some(mut group) = pid.and_then(GroupKill::new) else {
         return Err(io::Error::other("could not own the process group"));
@@ -859,6 +874,15 @@ pub async fn spawn_capped(run: Run, stdout_cap: usize) -> io::Result<Split> {
         stderr: err.kept,
         over: out.over,
     })
+}
+
+/// Writes `text` to a program's stdin in its own task: a program that reads
+/// late must not hold the reads of its output. The write ends with the
+/// program (a broken pipe) or when it is done.
+fn feed(text: Vec<u8>, mut pipe: tokio::process::ChildStdin) {
+    tokio::spawn(async move {
+        let _ = tokio::io::copy(&mut text.as_slice(), &mut pipe).await;
+    });
 }
 
 /// What [`spawn_streaming`] saw: how the program ended, its first
@@ -916,12 +940,8 @@ pub async fn spawn_streaming(
     let mut child = spawn(&mut command).await?;
     // The command holds the write ends: until it is gone the pipes never end.
     drop(command);
-    // Its own task: a program that reads late must not hold the reads below.
-    // The write ends with the program (a broken pipe) or when it is done.
-    if let Some(mut pipe) = child.stdin.take() {
-        tokio::spawn(async move {
-            let _ = tokio::io::copy(&mut stdin.as_slice(), &mut pipe).await;
-        });
+    if let Some(pipe) = child.stdin.take() {
+        feed(stdin, pipe);
     }
     let pid = child.id().and_then(|id| libc::pid_t::try_from(id).ok());
     let Some(mut group) = pid.and_then(GroupKill::new) else {

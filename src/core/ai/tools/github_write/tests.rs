@@ -1,7 +1,18 @@
 use serde_json::json;
 
 use super::*;
-use crate::core::ai::tools::github::slug_of;
+use crate::core::ai::tools::{
+    Access, Call,
+    github::slug_of,
+    mcp::refusal_text,
+    parse_call_in,
+    registry::{Family, FamilySet},
+    registry_with,
+};
+
+fn set() -> FamilySet {
+    FamilySet::LEGACY.with(Family::Github).with(Family::Write)
+}
 
 fn slug() -> Slug {
     slug_of("https://github.com/o/r.git").unwrap()
@@ -12,6 +23,103 @@ fn comment(body: &str) -> GhWrite {
         number: 7,
         body: body.to_owned(),
     }
+}
+
+fn parsed(args: Value) -> Result<Call, ToolError> {
+    parse_call_in("gh_issue_comment", &args, &Default::default(), set())
+}
+
+#[test]
+fn the_comment_is_offered_only_with_github_and_write() {
+    let has = |set| {
+        registry_with(&[], set)
+            .iter()
+            .any(|t| t.name == "gh_issue_comment")
+    };
+    assert!(has(set()));
+    for off in [
+        FamilySet::LEGACY,
+        FamilySet::LEGACY.with(Family::Github),
+        FamilySet::LEGACY.with(Family::Write),
+        FamilySet::LEGACY.with(Family::GithubWrite),
+    ] {
+        assert!(!has(off));
+        assert_eq!(
+            parse_call_in(
+                "gh_issue_comment",
+                &json!({"number": 7, "body": "b"}),
+                &Default::default(),
+                off
+            ),
+            Err(ToolError::UnknownTool)
+        );
+    }
+    let listed = registry_with(&[], set());
+    let tool = listed
+        .iter()
+        .find(|t| t.name == "gh_issue_comment")
+        .unwrap();
+    assert_eq!(tool.access, Access::Write);
+    assert_eq!(tool.schema["required"], json!(["number", "body"]));
+}
+
+#[test]
+fn no_toolset_of_a_run_has_it() {
+    use crate::core::ai::orchestra::Toolset;
+    for toolset in [Toolset::ReadOnly, Toolset::Code, Toolset::Orchestrator] {
+        assert!(
+            !toolset.families().contains(Family::GithubWrite),
+            "{toolset:?}"
+        );
+    }
+}
+
+#[test]
+fn a_body_is_kept_byte_for_byte() {
+    let body = "  a\r\n\tb \u{200b}\n\n";
+    assert_eq!(
+        parsed(json!({"number": 7, "body": body})),
+        Ok(Call::GithubWrite(comment(body)))
+    );
+}
+
+#[test]
+fn a_bad_argument_is_refused_with_its_reason_and_never_cut() {
+    let long = "a".repeat(BODY_MAX + 1);
+    for (args, error) in [
+        (json!({"number": 0, "body": "b"}), ToolError::PostNumber),
+        (json!({"number": -3, "body": "b"}), ToolError::PostNumber),
+        (
+            json!({"number": 4_294_967_296_u64, "body": "b"}),
+            ToolError::PostNumber,
+        ),
+        (json!({"number": "7", "body": "b"}), ToolError::WrongType),
+        (json!({"number": 7}), ToolError::MissingArgument),
+        (json!({"number": 7, "body": " \n\t"}), ToolError::PostEmpty),
+        (
+            json!({"number": 7, "body": "\u{200b}\u{2800}"}),
+            ToolError::PostEmpty,
+        ),
+        (json!({"number": 7, "body": long}), ToolError::PostLong),
+        (
+            json!({"number": 7, "body": "b", "repo": "x/y"}),
+            ToolError::ExtraArgument,
+        ),
+    ] {
+        assert_eq!(parsed(args), Err(error), "{error:?}");
+    }
+    let full = "a".repeat(BODY_MAX);
+    assert!(parsed(json!({"number": 7, "body": full})).is_ok());
+    assert!(refusal_text(ToolError::PostLong).contains(&BODY_MAX.to_string()));
+}
+
+#[test]
+fn rows_and_debug_never_hold_the_body() {
+    let call = Call::GithubWrite(comment("hunter2 body"));
+    assert_eq!((call.name(), &*call.argument()), ("gh_issue_comment", "#7"));
+    let debug = format!("{call:?}");
+    assert!(!debug.contains("hunter2"), "{debug}");
+    assert!(call.is_github_write() && !call.is_github() && !call.is_write());
 }
 
 #[test]

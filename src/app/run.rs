@@ -244,6 +244,7 @@ impl App {
             approval.ask(),
             ApprovalAsk::Batch(_)
                 | ApprovalAsk::Commit(_)
+                | ApprovalAsk::GithubWrite(_)
                 | ApprovalAsk::Folder { .. }
                 | ApprovalAsk::GithubGrant { .. }
                 | ApprovalAsk::ResumeRun
@@ -292,7 +293,10 @@ impl App {
             .is_some_and(|approval| {
                 matches!(
                     approval.ask(),
-                    ApprovalAsk::Batch(_) | ApprovalAsk::Commit(_) | ApprovalAsk::Screen { .. }
+                    ApprovalAsk::Batch(_)
+                        | ApprovalAsk::Commit(_)
+                        | ApprovalAsk::GithubWrite(_)
+                        | ApprovalAsk::Screen { .. }
                 )
             });
         // Defence in depth: a batch is answered only by its review, behind the
@@ -1051,7 +1055,10 @@ impl App {
                 })
             }
             // The review view draws a batch; it has no overlay.
-            ApprovalAsk::Batch(_) | ApprovalAsk::Commit(_) | ApprovalAsk::Screen { .. } => None,
+            ApprovalAsk::Batch(_)
+            | ApprovalAsk::Commit(_)
+            | ApprovalAsk::GithubWrite(_)
+            | ApprovalAsk::Screen { .. } => None,
             // The app answers a note on its own: no overlay.
             ApprovalAsk::MemoryNote(_) => None,
             // The label and the change were made one clean line when asked.

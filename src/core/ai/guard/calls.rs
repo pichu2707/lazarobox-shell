@@ -38,6 +38,7 @@ pub fn reaches_network(call: &Call) -> bool {
         Call::RunInPane { .. }
         | Call::RunCommand { .. }
         | Call::External { .. }
+        | Call::GithubWrite(_)
         | Call::IssueDraft(_) => true,
         // A worker's own egress masks an `Orchestra` brief again, and a
         // `Github` read takes no free text.
@@ -80,6 +81,7 @@ mod tests {
     use crate::core::ai::orchestra::tools::OrchCall;
     use crate::core::ai::tools::Call;
     use crate::core::ai::tools::github::{GhCall, State};
+    use crate::core::ai::tools::github_write::GhWrite;
     use crate::core::ai::tools::issue_draft::IssueDraft;
     use crate::core::menu::feedback::Kind;
 
@@ -117,6 +119,12 @@ mod tests {
         let ext = |f: &Text| json!({"to": f("to"), "n": 3, "deep": {"x": [f("y")]}});
         let both = |make: &dyn Fn(&Text) -> Call| (make(&s), make(&r));
         vec![
+            both(&|f| {
+                Call::GithubWrite(GhWrite::Comment {
+                    number: 7,
+                    body: f("b"),
+                })
+            }),
             both(&|f| Call::FindDir { query: f("q") }),
             both(&|f| Call::ListDir { path: f("p") }),
             both(&|f| Call::ReadFile {
@@ -259,6 +267,10 @@ mod tests {
                 kind: Kind::Idea,
                 title: "t".into(),
                 description: "d".into(),
+            }),
+            Call::GithubWrite(GhWrite::Comment {
+                number: 1,
+                body: "b".into(),
             }),
         ];
         let local = [

@@ -356,6 +356,7 @@ pub fn execute_within(
         | Call::GitPush
         | Call::ProposeBatch
         | Call::Github(_)
+        | Call::GithubWrite(_)
         | Call::IssueDraft(_)
         | Call::MemoryNote(_)
         | Call::NeedsSpecification { .. }

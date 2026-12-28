@@ -10052,6 +10052,7 @@ mod app_tests {
     mod github_command;
     /// The chat grant of the GitHub tools and where it ends.
     mod github_grant;
+    mod github_write;
     /// The keys that open the `/exec` and `/write` dialogs.
     mod grant_keys;
     mod issue_draft;

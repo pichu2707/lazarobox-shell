@@ -19,7 +19,7 @@ use crate::core::ai::{
         BlockWhy,
         engine::{CallId, Decision},
         remote_ask::RemoteAsk,
-        review::{self, BatchReview, CommitReview, ScreenReview},
+        review::{self, BatchReview, CommitReview, GithubWriteReview, ScreenReview},
         review_view::ReviewView,
     },
     config::{ApprovalMode, McpApproval, Task, ToolToggle},
@@ -197,6 +197,10 @@ pub enum ApprovalAsk {
         what: String,
         ollama_cloud: bool,
     },
+    /// Send a comment to GitHub as the user (#543). The host builds it, with
+    /// the text as it will be sent; the review view shows all of it. Asked on
+    /// every call, engine and mode, and no earlier answer stands for it.
+    GithubWrite(Arc<GithubWriteReview>),
     /// Let the user grant the GitHub tools to this chat (`/github`, never a
     /// tool call): `repo` is the sanitized `owner/name` of `origin`. Only the
     /// user's `y` answers; no mode, timer or model output does. `ask_for` and
@@ -422,6 +426,7 @@ impl ApprovalAsk {
                 }
                 | Self::Batch(_)
                 | Self::Commit(_)
+                | Self::GithubWrite(_)
                 | Self::Screen { .. }
                 | Self::Folder { .. }
                 | Self::GithubGrant { .. }
@@ -456,7 +461,9 @@ impl ApprovalAsk {
     /// read it first.
     pub fn arm_delay(&self) -> Duration {
         match self {
-            Self::Batch(_) | Self::Commit(_) | Self::Screen { .. } => review::ARM_DELAY,
+            Self::Batch(_) | Self::Commit(_) | Self::GithubWrite(_) | Self::Screen { .. } => {
+                review::ARM_DELAY
+            }
             _ => ASK_ARM_DELAY,
         }
     }
@@ -592,6 +599,8 @@ pub fn ask_for(call: &Call, locality: Locality) -> Option<ApprovalAsk> {
         | Call::GitPull
         | Call::GitPush
         | Call::Github(_)
+        // The host reads origin and builds the review itself (#543).
+        | Call::GithubWrite(_)
         // The app saves it on its own: no prompt, only the screening.
         | Call::MemoryNote(_)
         // It records the worker's question on the run: nothing to approve.
@@ -1375,7 +1384,7 @@ pub const OUTSIDE_KEYS: &str = "y keep · n or Esc decline";
 /// The keys of the `/github` dialog. ASCII: it must read on a Linux console.
 pub const GITHUB_GRANT_KEYS: &str = "y allow | n or Esc decline";
 /// What the `/github` dialog adds under the repository. ASCII.
-pub const GITHUB_GRANT_NOTE: &str = "the model may read this repo's issues and PRs, for this chat only\na cloud engine still asks before each turn's first read\nafter the first read, commands are typed until you resume auto-run";
+pub const GITHUB_GRANT_NOTE: &str = "the model may read this repo's issues and PRs, for this chat only\nwith Write on it may ask to comment: you read and approve each one\na cloud engine still asks before each turn's first read\nafter the first read, commands are typed until you resume auto-run";
 /// The system line of a grant: tools on from the next message, a cloud engine
 /// still asks, commands are typed after the first read. ASCII, 80 columns.
 pub const GITHUB_GRANTED_LINE: &str =
