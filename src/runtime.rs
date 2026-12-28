@@ -63,6 +63,7 @@ pub mod repo_policy;
 pub(crate) mod run_check;
 pub mod secrets_write;
 pub mod star;
+pub mod storage;
 pub mod task_context;
 mod task_folder;
 pub mod task_git;

@@ -10,6 +10,8 @@ pub enum Action {
     Help,
     /// Print whether the tools can run from this install, then exit.
     CheckInstall,
+    /// Print what lazarobox keeps on disk, then exit.
+    Storage,
     /// An unknown flag, verbatim.
     UnknownOption(String),
     /// An unknown first non-flag argument, verbatim.
@@ -23,12 +25,14 @@ pub const USAGE: &str = "\
 usage: lazarobox-shell [--force] [--check-prefix] [--dir <folder> | --dir=<folder>]
        lazarobox-shell install-desktop [--terminal <cmd>] [--dir <folder>] [--uninstall]
        lazarobox-shell --check-install
+       lazarobox-shell [--dir <folder>] --storage
        lazarobox-shell --version | --help
 
   --force          start even inside a lazarobox pane
   --dir <folder>   start in this folder (also --dir=<folder>)
   --check-prefix   check again whether Ctrl+Space reaches lazarobox
   --check-install  say whether the tools can run from this install (exit 0 or 1)
+  --storage        list what lazarobox keeps on disk; deletes nothing
   install-desktop  must be the first argument
   -V, --version    print the version
   -h, --help       print this help";
@@ -60,6 +64,7 @@ pub fn classify(argv: &[String]) -> Action {
             "--version" | "-V" => return Action::Version,
             "--help" | "-h" => return Action::Help,
             "--check-install" => return Action::CheckInstall,
+            "--storage" => return Action::Storage,
             "--force" | "--check-prefix" => {}
             "--dir" => {
                 it.next_if(|v| !v.starts_with('-'));
@@ -99,6 +104,13 @@ mod tests {
         // The first decisive argument wins: help asked first shows help.
         assert_eq!(c(&["--help", "--check-install"]), Action::Help);
         assert!(USAGE.contains("--check-install"));
+    }
+
+    #[test]
+    fn storage_is_its_own_action() {
+        assert_eq!(c(&["--storage"]), Action::Storage);
+        assert_eq!(c(&["--dir", "x", "--storage"]), Action::Storage);
+        assert!(USAGE.contains("--storage"));
     }
 
     #[test]
