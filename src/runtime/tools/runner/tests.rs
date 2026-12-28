@@ -1080,6 +1080,22 @@ fn saying(fx: &Fixture, name: &str, command: &str, bare: &str) -> PathBuf {
     helper
 }
 
+// What the probe runs is the system's `true`: whatever it resolves to there,
+// it is granted, so a system's layout is never taken for a refusal.
+#[test]
+fn the_containment_probe_grants_the_program_it_runs() {
+    let fx = fixture();
+    let seen = fx.root.join("probe-args");
+    let helper = fx.root.join("records");
+    let script = format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", seen.display());
+    crate::runtime::test_script::write_executable(&helper, &script);
+    contained(&helper);
+    let args = std::fs::read_to_string(&seen).unwrap();
+    let program = std::fs::canonicalize("/bin/true").unwrap();
+    let program = program.to_str().unwrap();
+    assert!(args.contains(&format!("--rx\n{program}\n")), "{args}");
+}
+
 #[test]
 fn the_containment_probe_tells_a_refusal_from_a_failure() {
     let fx = fixture();

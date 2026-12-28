@@ -342,11 +342,17 @@ fn probe(
     limit: Duration,
 ) -> Probed {
     let program = std::fs::canonicalize("/bin/true").unwrap_or_else(|_| "/bin/true".into());
+    // Granted by name: where it resolves to is the system's choice, and a
+    // probe that could not run it would refuse every command.
+    let mut spec = spec.clone();
+    if program.is_file() {
+        spec.rx.push(program.clone());
+    }
     let args = JailArgs {
         min_abi: None,
         // `/bin/true` may be one binary of many, which goes by its name.
         arg0: Some("true".into()),
-        spec: spec.clone(),
+        spec,
         program,
         argv: Vec::new(),
     };
