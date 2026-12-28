@@ -22,6 +22,7 @@ fn row(id: u32, status: WorkerStatus) -> WorkerRow {
         run: RUN,
         id: WorkerId(id),
         kind: Task::Review,
+        row: Task::Review,
         engine: "codex".into(),
         model: Some("gpt-5".into()),
         status,

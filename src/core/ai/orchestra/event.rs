@@ -54,6 +54,8 @@ pub struct WorkerRow {
     pub run: RunId,
     pub id: WorkerId,
     pub kind: Task,
+    /// The menu row whose value the worker runs on (`WorkerSpec::row`).
+    pub row: Task,
     /// Empty when the engine was unavailable.
     pub engine: String,
     pub model: Option<String>,

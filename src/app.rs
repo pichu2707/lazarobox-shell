@@ -1916,13 +1916,25 @@ impl App {
     }
 
     /// What the right-hand statusline segment shows: the chat engine over a
-    /// focused chat pane, the shell name otherwise.
+    /// focused chat pane (the coordinator's in an orchestrating one with a
+    /// `coordinator` row), the shell name otherwise.
     pub fn status_right(&self) -> String {
         if !self.focused_is_chat() {
             return self.shell_name().to_owned();
         }
+        let focus = self.tab().focus;
         let (assignment, _) = self.ai.resolve(Task::Chat);
-        match (assignment.engine, assignment.model) {
+        let (mut engine, mut model) = (assignment.engine, assignment.model);
+        if self.orchestrating(focus)
+            && self.ai.get(Task::Coordinator).engine.is_some()
+            && let crate::core::ai::chat::engine::Availability::Ready {
+                engine: used,
+                model: named,
+            } = self.turn_availability(focus).adopted()
+        {
+            (engine, model) = (Some(used), named);
+        }
+        match (engine, model) {
             (None, _) => "no engine".to_owned(),
             (Some(engine), Some(model)) if !model.is_empty() => format!("{engine} › {model}"),
             (Some(engine), _) => engine,
@@ -10028,6 +10040,8 @@ mod app_tests {
     mod orchestra_panes;
     /// Resuming or discarding an interrupted run (S9 9.1c).
     mod orchestra_resume;
+    /// A model per orchestrator role (#765).
+    mod orchestra_roles;
     /// The failure alert of a run, its keys and the run's events.
     mod orchestra_run;
     mod orchestra_send;

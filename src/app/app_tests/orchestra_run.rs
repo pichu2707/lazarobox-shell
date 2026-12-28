@@ -48,6 +48,7 @@ pub(super) fn row(run: RunId, id: u32, status: WorkerStatus) -> OrchestraEvent {
         run,
         id: WorkerId(id),
         kind: Task::Review,
+        row: Task::Review,
         engine: "codex".into(),
         model: Some("gpt-5".into()),
         status,
@@ -930,7 +931,7 @@ fn kind_row(id: u32, kind: Task, engine: &str, model: &str) -> OrchestraEvent {
     let OrchestraEvent::Worker(mut worker) = row(RUN, id, WorkerStatus::Running) else {
         unreachable!()
     };
-    worker.kind = kind;
+    (worker.kind, worker.row) = (kind, kind);
     worker.engine = engine.into();
     worker.model = Some(model.into());
     OrchestraEvent::Worker(worker)

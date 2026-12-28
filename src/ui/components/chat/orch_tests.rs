@@ -151,6 +151,7 @@ fn worker(id: u32, kind: Task, status: WorkerStatus, elapsed: Option<u64>) -> Wo
         run: RunId(1),
         id: WorkerId(id),
         kind,
+        row: kind,
         engine: "claude".into(),
         model: Some("opus".into()),
         status,

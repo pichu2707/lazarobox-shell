@@ -17,10 +17,10 @@ fn resolve(profile: Profile, task_file: Override, general_file: Override) -> Res
 // [K1, W6]": each `orchestrate` prompt is at most 6 KiB (owner, 2026-11-10:
 // "si, sube el tope a 6 KiB"), every other built-in at most 4 KiB.
 #[test]
-fn the_table_has_eighteen_distinct_non_empty_prompts_within_their_caps() {
+fn the_table_has_non_empty_prompts_within_their_caps() {
     let mut count = 0;
     for task in Task::ALL {
-        let cap = if task == Task::Orchestrate {
+        let cap = if task.parent().unwrap_or(task) == Task::Orchestrate {
             6144
         } else {
             4096
@@ -41,7 +41,7 @@ fn the_table_has_eighteen_distinct_non_empty_prompts_within_their_caps() {
             "{task:?}"
         );
     }
-    assert_eq!(count, 18);
+    assert_eq!(count, 36);
 }
 
 // Spec (prompt-profiles): Built-ins exist (the orchestrate prompt), one per

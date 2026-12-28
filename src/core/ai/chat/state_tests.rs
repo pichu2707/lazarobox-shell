@@ -1421,6 +1421,7 @@ mod agent_snapshot {
             run: RunId(run),
             id: WorkerId(id),
             kind: Task::Code,
+            row: Task::Code,
             engine: "ollama".into(),
             model: Some("qwen3:8b".into()),
             status,

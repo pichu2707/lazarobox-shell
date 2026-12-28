@@ -4,6 +4,7 @@
 
 use std::{path::PathBuf, time::Duration};
 
+use super::guidance::guidance;
 use super::{
     adapters::{self, adapter_for},
     approval::ApprovalAsk,
@@ -642,6 +643,56 @@ pub fn availability_under(
     jail: JailSupport,
 ) -> Availability {
     availability_for_with(task, cfg, rule, detection, jail, GATED_OFF, &has_adapter)
+}
+
+/// What a role (#765) with a row of its own runs on.
+pub enum RoleChoice {
+    /// The role has no row: it runs as its task, as before roles.
+    Unset,
+    /// Its own model.
+    Own(Availability),
+    /// Its model cannot run here, so its task's does; the line that says so.
+    Fallback(String),
+}
+
+/// Resolves the row of `role` under the chat's `rule`. `adopts` is true for a
+/// turn the user sends, which may start the llama-server the row names; a
+/// worker never does.
+pub fn role_choice(
+    role: Task,
+    cfg: &AiConfig,
+    rule: &LocalRule,
+    detection: Option<&Detection>,
+    jail: JailSupport,
+    adopts: bool,
+) -> RoleChoice {
+    let Some(parent) = role.parent() else {
+        return RoleChoice::Unset;
+    };
+    if cfg.get(role).engine.is_none() {
+        return RoleChoice::Unset;
+    }
+    let own = availability_under(role, cfg, rule, detection, jail);
+    match own {
+        Availability::Ready { .. } | Availability::Checking => RoleChoice::Own(own),
+        Availability::Adoptable { .. } if adopts => RoleChoice::Own(own),
+        other => {
+            let why = guidance(&other).unwrap_or_default();
+            let (used, _) = cfg.resolve(parent);
+            let model = match used.engine {
+                Some(engine) => format!(
+                    " ({engine} \u{203a} {})",
+                    used.model.as_deref().unwrap_or("default")
+                ),
+                None => String::new(),
+            };
+            RoleChoice::Fallback(format!(
+                "{}: {why}; using {} instead{model}",
+                role.id(),
+                parent.id()
+            ))
+        }
+    }
 }
 
 /// The rule the global switch alone gives: what a caller with no chat uses.

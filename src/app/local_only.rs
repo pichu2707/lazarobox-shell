@@ -239,7 +239,7 @@ impl App {
                     .orch_overrides()
                     .map_or_else(|| self.ai.clone(), |over| over.apply(&self.ai));
                 let roster = self.roster(&config, &self.run_rule(id));
-                match roster.get(Task::Orchestrate) {
+                match roster.get(Task::Coordinator) {
                     _ if turn_refused => {
                         cancelled.push((id, engine.to_owned(), compaction.is_some()));
                     }

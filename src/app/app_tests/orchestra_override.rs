@@ -211,6 +211,7 @@ fn kind_row(id: u32, kind: Task, engine: &str, model: Option<&str>) -> Orchestra
         run: RUN,
         id: WorkerId(id),
         kind,
+        row: kind,
         engine: engine.into(),
         model: model.map(str::to_owned),
         status: WorkerStatus::Failed,

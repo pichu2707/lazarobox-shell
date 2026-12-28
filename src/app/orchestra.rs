@@ -9,7 +9,9 @@ use crate::core::ai::tools::registry::{Family, FamilySet};
 use crate::core::ai::{
     chat::{
         CloseOffer, Entry, GateOffer, OrchAlert, OrchNote,
-        engine::{Availability, OrchSend, Tools, availability_under, tools_for},
+        engine::{
+            Availability, OrchSend, RoleChoice, Tools, availability_under, role_choice, tools_for,
+        },
         guidance::{close_blocked_hint, close_hint, delegate_hint, gates_hint, undelegated_hint},
         transcript::{kind_label, worker_label},
     },
@@ -335,13 +337,13 @@ impl App {
                 }
                 chat.set_orch_run(Some(row.run));
                 chat.keep_override();
-                let (resolved, unassigned) = self.ai.resolve(row.kind);
+                let (resolved, unassigned) = self.ai.resolve(row.row);
                 let menu = resolved.engine;
                 // `(default)` only when the worker really runs on what
                 // `general` names.
                 let unassigned = unassigned && menu.as_deref() == Some(row.engine.as_str());
                 row.overridden = chat.orch_overrides().is_some_and(|over| {
-                    over.is_on(row.kind, &row.engine, row.model.as_deref(), menu.as_deref())
+                    over.is_on(row.row, &row.engine, row.model.as_deref(), menu.as_deref())
                 });
                 row.inherited = unassigned && !row.overridden;
                 chat.worker_row(row.clone());
@@ -913,16 +915,7 @@ impl App {
     /// changes the rosters of later relaunches for the tasks the user did not
     /// override.
     pub(super) fn roster(&self, config: &AiConfig, rule: &LocalRule) -> Roster {
-        Roster::new(
-            Task::ALL
-                .iter()
-                .map(|&task| {
-                    let engines = self.engines.as_ref();
-                    let ready = availability_under(task, config, rule, engines, self.jail);
-                    (task, ready)
-                })
-                .collect(),
-        )
+        Roster::build(config, rule, self.engines.as_ref(), self.jail)
     }
 
     /// `m` or `p` on the alert: the menu picker of the failed worker's task,
@@ -946,14 +939,14 @@ impl App {
             let mut in_use = (row.engine.as_str(), row.model.as_deref());
             // A refused worker never got an engine: the models offered are
             // those of the engine its class is configured with.
-            let configured = config.resolve(row.kind).0;
+            let configured = config.resolve(row.row).0;
             if in_use.0.is_empty()
                 && let Some(engine) = configured.engine.as_deref()
             {
                 in_use = (engine, None);
             }
             unresolved = change == Change::Model && in_use.0.is_empty();
-            FailurePicker::open(row.kind, &config, in_use, self.engines.clone(), change)
+            FailurePicker::open(row.row, &config, in_use, self.engines.clone(), change)
         });
         if unresolved {
             self.notice = Some(NO_ENGINE_FOR_MODEL.to_owned());
@@ -1411,13 +1404,15 @@ impl App {
     /// replaced by another; the `chat` one everywhere else.
     pub(super) fn turn_availability(&self, id: PaneId) -> Availability {
         if self.orchestrating(id) {
-            availability_under(
-                Task::Orchestrate,
-                &self.ai,
-                &self.run_rule(id),
-                self.engines.as_ref(),
-                self.jail,
-            )
+            let rule = self.run_rule(id);
+            let engines = self.engines.as_ref();
+            let role = Task::Coordinator;
+            match role_choice(role, &self.ai, &rule, engines, self.jail, true) {
+                RoleChoice::Own(own) => own,
+                RoleChoice::Unset | RoleChoice::Fallback(_) => {
+                    availability_under(Task::Orchestrate, &self.ai, &rule, engines, self.jail)
+                }
+            }
         } else {
             self.chat_availability(id)
         }
@@ -1483,6 +1478,12 @@ impl App {
         };
         let roster = self.roster(&self.ai, &rule);
         self.run_rules.insert(id, rule);
+        // Said with every turn that runs on `orchestrate` instead.
+        if let Some(note) = roster.note(Task::Coordinator)
+            && let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut)
+        {
+            chat.push_system_line(note.to_owned());
+        }
         let deadline = Duration::from_secs(u64::from(self.ai.orchestrator.worker_timeout_secs));
         let limits = self.run_limits();
         // The goal is what the user typed; a continuation keeps the run's.

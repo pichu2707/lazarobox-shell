@@ -396,6 +396,7 @@ pub(super) fn worker_over(
             run: RunId(1),
             id: WorkerId(worker),
             kind: Task::Review,
+            row: Task::Review,
             engine: "claude".into(),
             model: Some("opus".into()),
             status,

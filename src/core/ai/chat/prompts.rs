@@ -38,7 +38,8 @@ pub struct Resolved {
 
 /// The built-in prompt of a profile and task.
 pub fn builtin(profile: Profile, task: Task) -> &'static str {
-    match (profile, task) {
+    // A role (#765) is prompted as its task.
+    match (profile, task.parent().unwrap_or(task)) {
         (Profile::Analyst, Task::General) => include_str!("prompts/analyst/general.md"),
         (Profile::Analyst, Task::Code) => include_str!("prompts/analyst/code.md"),
         (Profile::Analyst, Task::Chat) => include_str!("prompts/analyst/chat.md"),
@@ -62,7 +63,8 @@ pub fn builtin(profile: Profile, task: Task) -> &'static str {
         ),
         (Profile::Analyst, Task::Simple) => include_str!("prompts/analyst/simple.md"),
         (Profile::Programmer, Task::Simple) => include_str!("prompts/programmer/simple.md"),
-        (profile, Task::JudgeA | Task::JudgeB) => judge_builtin(profile),
+        // The two judges: no other task is left.
+        (profile, _) => judge_builtin(profile),
     }
 }
 

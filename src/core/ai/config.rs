@@ -41,10 +41,21 @@ pub enum Task {
     JudgeA,
     /// The second acceptance judge.
     JudgeB,
+    /// A role of the orchestrator flow (#765). Each role from here on has an
+    /// optional row of its own and, without it, runs as its [`Task::parent`].
+    Coordinator,
+    ImplementCode,
+    ImplementSimple,
+    RiskLens,
+    ResilienceLens,
+    ReadabilityLens,
+    ReliabilityLens,
+    Refuter,
+    Corrector,
 }
 
 impl Task {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 18] = [
         Self::General,
         Self::Code,
         Self::Chat,
@@ -54,6 +65,15 @@ impl Task {
         Self::Simple,
         Self::JudgeA,
         Self::JudgeB,
+        Self::Coordinator,
+        Self::ImplementCode,
+        Self::ImplementSimple,
+        Self::RiskLens,
+        Self::ResilienceLens,
+        Self::ReadabilityLens,
+        Self::ReliabilityLens,
+        Self::Refuter,
+        Self::Corrector,
     ];
 
     /// Whether a cleared slot is absent from the file, not written empty.
@@ -61,11 +81,52 @@ impl Task {
         matches!(
             self,
             Self::Orchestrate | Self::Simple | Self::JudgeA | Self::JudgeB
-        )
+        ) || self.parent().is_some()
+    }
+
+    /// The task a role runs as while it has no model of its own, or an
+    /// unusable one. `None` for a task and for the judges, which have their
+    /// own rule ([`AiConfig::resolve_judges`]).
+    pub fn parent(self) -> Option<Self> {
+        match self {
+            Self::Coordinator => Some(Self::Orchestrate),
+            Self::ImplementCode | Self::Corrector => Some(Self::Code),
+            Self::ImplementSimple => Some(Self::Simple),
+            Self::RiskLens
+            | Self::ResilienceLens
+            | Self::ReadabilityLens
+            | Self::ReliabilityLens
+            | Self::Refuter => Some(Self::Review),
+            _ => None,
+        }
+    }
+
+    /// The role of a worker the coordinator spawns as `kind`.
+    pub fn role_of(kind: Self) -> Self {
+        match kind {
+            Self::Code => Self::ImplementCode,
+            Self::Simple => Self::ImplementSimple,
+            other => other,
+        }
     }
 
     /// The roles `Set all ODD + RDD roles` and its aggregate cover.
-    pub const ROLES: [Self; 2] = [Self::JudgeA, Self::JudgeB];
+    pub const ROLES: [Self; 11] = [
+        Self::Coordinator,
+        Self::ImplementCode,
+        Self::ImplementSimple,
+        Self::RiskLens,
+        Self::ResilienceLens,
+        Self::ReadabilityLens,
+        Self::ReliabilityLens,
+        Self::Refuter,
+        Self::Corrector,
+        Self::JudgeA,
+        Self::JudgeB,
+    ];
+
+    /// The two acceptance judges, in order.
+    pub const JUDGES: [Self; 2] = [Self::JudgeA, Self::JudgeB];
 
     /// The five tasks `Set all tasks` and its aggregate cover: `Orchestrate`
     /// is a role with its own row, never part of the sweep.
@@ -89,6 +150,15 @@ impl Task {
             Self::Simple => "simple",
             Self::JudgeA => "judge-a",
             Self::JudgeB => "judge-b",
+            Self::Coordinator => "coordinator",
+            Self::ImplementCode => "implement-code",
+            Self::ImplementSimple => "implement-simple",
+            Self::RiskLens => "risk-lens",
+            Self::ResilienceLens => "resilience-lens",
+            Self::ReadabilityLens => "readability-lens",
+            Self::ReliabilityLens => "reliability-lens",
+            Self::Refuter => "refuter",
+            Self::Corrector => "corrector",
         }
     }
 
@@ -105,6 +175,15 @@ impl Task {
             Self::Simple => "ai.tasks.simple",
             Self::JudgeA => "ai.tasks.judge-a",
             Self::JudgeB => "ai.tasks.judge-b",
+            Self::Coordinator => "ai.tasks.coordinator",
+            Self::ImplementCode => "ai.tasks.implement-code",
+            Self::ImplementSimple => "ai.tasks.implement-simple",
+            Self::RiskLens => "ai.tasks.risk-lens",
+            Self::ResilienceLens => "ai.tasks.resilience-lens",
+            Self::ReadabilityLens => "ai.tasks.readability-lens",
+            Self::ReliabilityLens => "ai.tasks.reliability-lens",
+            Self::Refuter => "ai.tasks.refuter",
+            Self::Corrector => "ai.tasks.corrector",
         }
     }
 }
@@ -607,7 +686,7 @@ impl LocalOnlySource {
 /// they live under `[ai]` too.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct AiConfig {
-    slots: [Assignment; 9],
+    slots: [Assignment; 18],
     profile: Profile,
     context: bool,
     notify: NotifyMode,
@@ -729,7 +808,7 @@ const MANAGED_ARGS: &[&str] = &["--host", "--port", "-m", "--model"];
 impl Default for AiConfig {
     fn default() -> Self {
         Self {
-            slots: Default::default(),
+            slots: std::array::from_fn(|_| Assignment::default()),
             profile: Profile::default(),
             context: true,
             notify: NotifyMode::Off,
@@ -1034,6 +1113,11 @@ impl AiConfig {
                 judges.b
             };
             return (chosen, own.engine.is_none());
+        }
+        if let Some(parent) = task.parent()
+            && own.engine.is_none()
+        {
+            return (self.resolve(parent).0, true);
         }
         if task != Task::General && own.engine.is_none() {
             (self.get(Task::General).clone(), true)
@@ -2635,7 +2719,16 @@ mod tests {
                 "orchestrate",
                 "simple",
                 "judge-a",
-                "judge-b"
+                "judge-b",
+                "coordinator",
+                "implement-code",
+                "implement-simple",
+                "risk-lens",
+                "resilience-lens",
+                "readability-lens",
+                "reliability-lens",
+                "refuter",
+                "corrector",
             ]
         );
         let tables: Vec<&str> = Task::ALL.iter().map(|t| t.table()).collect();
@@ -2650,7 +2743,16 @@ mod tests {
                 "ai.tasks.orchestrate",
                 "ai.tasks.simple",
                 "ai.tasks.judge-a",
-                "ai.tasks.judge-b"
+                "ai.tasks.judge-b",
+                "ai.tasks.coordinator",
+                "ai.tasks.implement-code",
+                "ai.tasks.implement-simple",
+                "ai.tasks.risk-lens",
+                "ai.tasks.resilience-lens",
+                "ai.tasks.readability-lens",
+                "ai.tasks.reliability-lens",
+                "ai.tasks.refuter",
+                "ai.tasks.corrector",
             ]
         );
     }
@@ -4282,7 +4384,7 @@ mod tests {
     // Spec (ai-task-models): Task set integrity [W8]; Set all excludes Simple.
     #[test]
     fn simple_is_the_seventh_task_and_set_all_is_unchanged() {
-        assert_eq!(Task::ALL.len(), 9);
+        assert_eq!(Task::ALL.len(), 18);
         assert_eq!(Task::Simple as usize, 6);
         assert_eq!(Task::Simple.id(), "simple");
         assert_eq!(Task::Simple.table(), "ai.tasks.simple");
@@ -4335,7 +4437,7 @@ mod tests {
         assert_eq!(Task::JudgeB.id(), "judge-b");
         assert_eq!(Task::JudgeA.table(), "ai.tasks.judge-a");
         assert_eq!(Task::JudgeB.table(), "ai.tasks.judge-b");
-        assert_eq!(Task::ROLES, [Task::JudgeA, Task::JudgeB]);
+        assert_eq!(Task::JUDGES, [Task::JudgeA, Task::JudgeB]);
         assert_eq!(Task::SET_ALL, Task::ALL[..5]);
     }
 
@@ -4444,7 +4546,12 @@ mod tests {
         let removable: Vec<_> = Task::ALL.into_iter().filter(|t| t.removable()).collect();
         assert_eq!(
             removable,
-            [Task::Orchestrate, Task::Simple, Task::JudgeA, Task::JudgeB]
+            [
+                [Task::Orchestrate, Task::Simple].as_slice(),
+                Task::ROLES[9..].as_ref(),
+                Task::ROLES[..9].as_ref(),
+            ]
+            .concat()
         );
     }
 
@@ -4452,12 +4559,11 @@ mod tests {
     #[test]
     fn the_roles_aggregate_is_not_set_shared_or_mixed() {
         assert_eq!(cfg(&[]).roles_aggregate(), "(not set)");
-        let a = (Task::JudgeA, Some("claude"), Some("opus"));
-        let b = (Task::JudgeB, Some("claude"), Some("opus"));
-        assert_eq!(cfg(&[a, b]).roles_aggregate(), "claude › opus");
-        let other = (Task::JudgeB, Some("codex"), Some("default"));
-        assert_eq!(cfg(&[a, other]).roles_aggregate(), "(mixed)");
-        assert_eq!(cfg(&[a]).roles_aggregate(), "(mixed)");
+        let mut all = Task::ROLES.map(|task| (task, Some("claude"), Some("opus")));
+        assert_eq!(cfg(&all).roles_aggregate(), "claude › opus");
+        assert_eq!(cfg(&all[1..]).roles_aggregate(), "(mixed)");
+        all[10] = (Task::JudgeB, Some("codex"), Some("default"));
+        assert_eq!(cfg(&all).roles_aggregate(), "(mixed)");
     }
 
     // Spec (ai-task-models, S3): an untouched file gains no judge table.

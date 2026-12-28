@@ -402,7 +402,7 @@ impl RunManager {
     pub(super) fn judges(&self, pane: PaneId, run: RunId) -> Judges {
         let kept = self.on_run(pane, run, |live| {
             let mut models: Vec<String> = Vec::new();
-            for task in Task::ROLES {
+            for task in Task::JUDGES {
                 let model = live
                     .run
                     .judge_model(task)
@@ -446,7 +446,7 @@ impl RunManager {
             let level = judge::level(steps.read_only(), size, changes, tier);
             let granted = live.judges?;
             let count = if level == JudgeLevel::Two { 2 } else { 1 };
-            let models = Task::ROLES[..count]
+            let models = Task::JUDGES[..count]
                 .iter()
                 .map(|task| live.run.judge_model(*task))
                 .map(|model| model.unwrap_or_else(|| "unavailable".to_owned()))
@@ -856,9 +856,15 @@ impl RunManager {
         let judge_rows = judging.map_or(0, |j| j.models.len());
         let (profile, notices) = self
             .on_run(pane, run, |live| {
-                let rows = [Task::Review, Task::JudgeA, Task::JudgeB];
+                // The row of each due lens, `review` when none is, then
+                // each judge row.
+                let mut rows: Vec<Task> = DEFAULT_LENSES.map(Lens::role).into();
+                if !lenses_due {
+                    rows = vec![Task::Review];
+                }
+                rows.extend(&Task::JUDGES[..judge_rows]);
                 let mut notices: Vec<String> = Vec::new();
-                for task in &rows[..1 + judge_rows] {
+                for task in &rows {
                     for notice in live.run.review_notices(worker, *task) {
                         if !notices.contains(&notice) {
                             notices.push(notice);
@@ -885,7 +891,14 @@ impl RunManager {
             guard.note(&prompt);
             let system = Some(lens_builtin(profile, lens));
             let id = self
-                .start_review(pane, run, Role::Reader, worker, prompt.text, system)
+                .start_review_as(
+                    lens.role(),
+                    pane,
+                    run,
+                    (Role::Reader, worker),
+                    prompt.text,
+                    system,
+                )
                 .map_err(Stop::Start)?;
             guard.spawned.push(id);
             // A reviewer whose engine cannot run is refused at once and
@@ -1045,7 +1058,14 @@ impl RunManager {
         };
         guard.note(&prompt);
         let id = self
-            .start_review(pane, run, Role::Reader, worker, prompt.text, Some(system))
+            .start_review_as(
+                Task::Refuter,
+                pane,
+                run,
+                (Role::Reader, worker),
+                prompt.text,
+                Some(system),
+            )
             .map_err(Stop::Start)?;
         guard.spawned.push(id);
         let texts = self.finished(pane, run, worker, &[id]).await?;
@@ -1079,7 +1099,8 @@ impl RunManager {
         let diff = self.diff_text(pane, run, worker).await;
         let prompt = correction_prompt(nonce, changes, &blockers, &diff);
         guard.note(&prompt);
-        let started = self.start_review(pane, run, Role::Correction, worker, prompt.text, None);
+        let role = (Role::Correction, worker);
+        let started = self.start_review_as(Task::Corrector, pane, run, role, prompt.text, None);
         let id = match started {
             Ok(id) => id,
             Err(why) => {
@@ -1209,7 +1230,7 @@ impl RunManager {
             let prompt = judge_prompt(nonce, &judging.standard, changes, diff);
             guard.note(&prompt);
             let system = Some(judge_builtin(profile));
-            let task = Task::ROLES[labels[started.len()]];
+            let task = Task::JUDGES[labels[started.len()]];
             // A judge row that cannot run gives no verdict, with its reason,
             // and no worker: nothing halts the review (D8).
             if let Some(why) = self
@@ -1356,7 +1377,8 @@ impl RunManager {
         why.flatten()
     }
 
-    /// Starts one review worker as a worker of the run.
+    /// [`Self::start_review_as`] on `review`, or on `code` for a correction.
+    #[cfg(test)]
     pub(super) fn start_review(
         self: &Arc<Self>,
         pane: PaneId,
@@ -1374,7 +1396,8 @@ impl RunManager {
         self.start_review_as(task, pane, run, (role, proposer), prompt, system)
     }
 
-    /// [`Self::start_review`] on the row of `task` (a judge row for a judge).
+    /// Starts one review worker in `role`, or a judge on its row, as a worker
+    /// of the run.
     fn start_review_as(
         self: &Arc<Self>,
         task: Task,
@@ -1384,10 +1407,15 @@ impl RunManager {
         prompt: String,
         system: Option<&'static str>,
     ) -> Result<WorkerId, String> {
+        let kind = match task.parent() {
+            Some(parent) => parent,
+            None => task,
+        };
+        let mut said = Vec::new();
         let started = self.on_run(pane, run, |live| {
             let id = live
                 .run
-                .spawn_internal(now(), task, &prompt)
+                .spawn_role(now(), kind, task, &prompt)
                 .map_err(|why| match why {
                     Refusal::Paused => "the run is paused".to_owned(),
                     Refusal::Ended => ENDED.to_owned(),
@@ -1406,6 +1434,14 @@ impl RunManager {
                 live.review.systems.insert(id, system);
             }
             live.review.proposers.insert(id, proposer);
+            said.extend(live.run.role_note(id));
+            // The refuter and the corrector on a model of their own say where
+            // the diff goes, as the lenses and the judges do.
+            if matches!(task, Task::Refuter | Task::Corrector)
+                && live.run.spec(id).is_some_and(|spec| spec.row == task)
+            {
+                said.extend(live.run.review_notices(proposer, task));
+            }
             match role {
                 Role::Reader => live.review.viewers.insert(id),
                 Role::Correction => live.review.correcting.insert(id),
@@ -1413,6 +1449,9 @@ impl RunManager {
             self.sync(pane, live);
             Ok(id)
         });
+        for line in said {
+            self.say(pane, run, line);
+        }
         started.unwrap_or_else(|| Err(ENDED.to_owned()))
     }
 
