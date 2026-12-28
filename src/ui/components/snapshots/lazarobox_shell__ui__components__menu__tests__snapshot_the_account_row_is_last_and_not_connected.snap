@@ -4,16 +4,16 @@ expression: shown
 ---
 ┌ Menu ──────────────────────────────────────────────────────┐
 │ Settings │ Models │ Tools │ Connectors │ Chat  ⇥ Tab · 1-5 │
-│ Set all tasks                                      (mixed) │
-│ general                                 ollama › model1:7b │
-│ code                                         claude › opus │
-│ chat                                             (default) │
-│ review                                           (default) │
-│ summarize                                        (default) │
-│ orchestrate                    (default) · not recommended │
-│ simple                                           (default) │
-│ ODD + RDD roles                                            │
-│ Set all ODD + RDD roles                          (not set) │
+│   10 more above                                            │
+│ coordinator                    (default) · not recommended │
+│ implement-code                                   (default) │
+│ implement-simple                                 (default) │
+│ risk-lens                                        (default) │
+│ resilience-lens                                  (default) │
+│ readability-lens                                 (default) │
+│ reliability-lens                                 (default) │
+│ refuter                                          (default) │
+│ corrector                                        (default) │
 │ judge-a                                          (default) │
 │ judge-b                                          (default) │
 │ Hugging Face                                 not connected │

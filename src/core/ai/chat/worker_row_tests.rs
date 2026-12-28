@@ -24,6 +24,7 @@ fn row(id: u32, status: WorkerStatus, elapsed: Option<u64>) -> WorkerRow {
         run: RunId(7),
         id: WorkerId(id),
         kind: Task::Review,
+        row: Task::Review,
         engine: "codex".into(),
         model: Some("gpt-5".into()),
         status,
@@ -441,4 +442,15 @@ fn a_worker_row_marks_a_default_engine_and_an_override() {
         transcript::worker_line(&worker),
         "review codex>gpt-5 (override) running"
     );
+}
+
+// A worker of a role names it next to its kind.
+#[test]
+fn a_worker_of_a_role_names_it() {
+    let mut state = chat();
+    let mut lens = row(1, WorkerStatus::Queued, None);
+    lens.row = Task::RiskLens;
+    state.worker_row(lens);
+    let shown = "review (risk-lens) codex>gpt-5 queued";
+    assert!(texts(&state).iter().any(|t| t.ends_with(shown)));
 }

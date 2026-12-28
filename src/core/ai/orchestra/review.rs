@@ -14,7 +14,6 @@ use std::fmt;
 use super::WorkerId;
 use super::changes::Change;
 use super::ledger::{REASON_BYTES, cut, one_line};
-use super::run::cheap;
 use crate::core::ai::catalog::same_model;
 use crate::core::ai::tools::paths::is_excluded_name;
 
@@ -328,8 +327,15 @@ fn risky(parts: &[String]) -> bool {
         || is_excluded_name(name)
 }
 
+/// The words of the line that says a diff leaves its author.
+pub const DIFF_GOES_TO: &str = "the staged diff goes to";
+
 /// An engine and the model it runs, as the roster resolved them.
 pub type Side<'a> = (&'a str, Option<&'a str>);
+
+/// Whether an engine and model keep the content on this machine
+/// (`Roster::cheap`).
+pub type Cheap<'a> = &'a dyn Fn(&str, Option<&str>) -> bool;
 
 /// The notices said once when a review starts (D22), each a transcript line:
 /// the reviewer is the author's own model; the reviewer is a local model
@@ -337,21 +343,28 @@ pub type Side<'a> = (&'a str, Option<&'a str>);
 /// machine (a local author on a cloud reviewer). The same engine on another
 /// model says nothing more. ASCII, because they reach the terminal as they
 /// are.
-pub fn notices(worker: WorkerId, author: Side, reviewer: Side) -> Vec<String> {
+pub fn notices(worker: WorkerId, author: Side, reviewer: Side, cheap: Cheap) -> Vec<String> {
     let of = format!("review of worker {}", worker.0);
     let limits = "it can miss what a larger model would catch, so read the diff yourself";
-    said(&of, "reviewer", limits, author, reviewer)
+    said(&of, "reviewer", limits, author, reviewer, cheap)
 }
 
 /// The same notices for an acceptance judge, evaluated for its own engine and
 /// model: a local judge is said to be unreliable as one.
-pub fn judge_notices(worker: WorkerId, author: Side, judge: Side) -> Vec<String> {
+pub fn judge_notices(worker: WorkerId, author: Side, judge: Side, cheap: Cheap) -> Vec<String> {
     let of = format!("judge of worker {}", worker.0);
     let limits = "local models are unreliable as judges, so read the diff yourself";
-    said(&of, "judge", limits, author, judge)
+    said(&of, "judge", limits, author, judge, cheap)
 }
 
-fn said(of: &str, who: &str, limits: &str, author: Side, reviewer: Side) -> Vec<String> {
+fn said(
+    of: &str,
+    who: &str,
+    limits: &str,
+    author: Side,
+    reviewer: Side,
+    cheap: Cheap,
+) -> Vec<String> {
     let named = |(engine, model): Side| format!("{engine}>{}", model.unwrap_or("default"));
     let same = author.0 == reviewer.0
         && match (author.1, reviewer.1) {
@@ -371,7 +384,7 @@ fn said(of: &str, who: &str, limits: &str, author: Side, reviewer: Side) -> Vec<
             named(reviewer)
         ));
     } else if cheap(author.0, author.1) || author.0 != reviewer.0 {
-        said.push(format!("{of}: the staged diff goes to {}", named(reviewer)));
+        said.push(format!("{of}: {DIFF_GOES_TO} {}", named(reviewer)));
     }
     said
 }

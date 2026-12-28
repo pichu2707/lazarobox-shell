@@ -1745,7 +1745,7 @@ mod tests {
         // The roles section keeps its title; the rest of the tabs has none.
         assert!(ai[9].starts_with("│ simple"), "{}", ai[9]);
         assert!(ai[10].starts_with("│ ODD + RDD roles"), "{}", ai[10]);
-        assert!(ai[13].starts_with("│ judge-b"), "{}", ai[13]);
+        assert!(ai[13].starts_with("│ implement-code"), "{}", ai[13]);
     }
 
     // Spec (config-menu): the caution line of a family that can change files
@@ -2380,7 +2380,7 @@ mod tests {
                 .position(|l| l.contains(label))
                 .unwrap_or_else(|| panic!("no {label}"))
         };
-        assert!(at("orchestrate") < at("Hugging Face"));
+        assert!(at("judge-b") < at("Hugging Face"));
         assert!(!shown.contains("Approval"), "Approval lives on Tools");
         let row = shown.lines().nth(at("Hugging Face")).unwrap();
         assert!(row.contains("not connected"), "{row}");

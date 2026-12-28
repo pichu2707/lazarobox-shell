@@ -365,6 +365,7 @@ fn worker_rows_and_the_step_trail_are_not_in_the_input() {
         run,
         id: WorkerId(1),
         kind: crate::core::ai::config::Task::Review,
+        row: crate::core::ai::config::Task::Review,
         engine: "codex".into(),
         model: None,
         status: WorkerStatus::Done,

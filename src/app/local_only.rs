@@ -239,11 +239,28 @@ impl App {
                     .orch_overrides()
                     .map_or_else(|| self.ai.clone(), |over| over.apply(&self.ai));
                 let roster = self.roster(&config, &self.run_rule(id));
-                match roster.get(Task::Orchestrate) {
+                // A coordinator row on a refused engine before the switch
+                // ends the run whole: `orchestrate` never takes it over.
+                let mut was = config.clone();
+                was.set_local_only(false);
+                let start = self.run_rules.get(&id).cloned();
+                let before = self.roster(&was, &start.unwrap_or_else(|| global_rule(&was)));
+                let gone = match before.get(Task::Coordinator) {
+                    Availability::Ready { engine, model }
+                        if before.owns(Task::Coordinator) && refused(engine, model.as_deref()) =>
+                    {
+                        Some(engine.clone())
+                    }
+                    _ => None,
+                };
+                match (gone, roster.get(Task::Coordinator)) {
                     _ if turn_refused => {
                         cancelled.push((id, engine.to_owned(), compaction.is_some()));
                     }
-                    Availability::LocalOnly { engine, .. } => {
+                    (Some(engine), _) => {
+                        cancelled.push((id, engine, compaction.is_some()));
+                    }
+                    (None, Availability::LocalOnly { engine, .. }) => {
                         cancelled.push((id, engine.clone(), compaction.is_some()));
                     }
                     _ => swept.push((id, roster)),
