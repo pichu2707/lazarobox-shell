@@ -785,7 +785,7 @@ pub const GIT_INIT_DONE: &str = "git init";
 
 /// The built-ins in offer order. `Access::Read` is only a classification,
 /// not an approval rule: see [`Access`].
-const BUILT_INS: [ToolDef; 40] = [
+const BUILT_INS: [ToolDef; 41] = [
     ToolDef {
         name: "find_dir",
         description: "Find directories under the user's home whose name contains the query. Names that look like secrets are left out and the result says so.",
