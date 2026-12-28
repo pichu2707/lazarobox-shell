@@ -14,6 +14,7 @@ baseline.
 
 - **The chat can open a pull request (#543).** `gh_pr_create` opens one from the current branch into the default branch of the repository, with the same rules as `gh_issue_comment`: only with the GitHub tools and Write on, and a question every time with the whole title and body, both branches and the commits. It is refused, with the reason, on a protected branch, a detached HEAD, a branch that is not pushed or not at your last commit, with no commits, or with a pull request already open.
 - **The chat can comment on an issue or a pull request (#543).** `gh_issue_comment` writes to the repository of the chat folder, and only while the GitHub tools and Write are both on. Every comment asks for your `y`, in every mode: the question shows the whole text with hidden characters written out, the repository and whether it is public, who is notified, and whether GitHub text was read in the chat. A text with a secret is refused before the question. A failure says whether nothing was sent or it may have been, and nothing is sent twice on its own. Workers and the coordinator never have it.
+- **`github = true` with `write = true` now also offers writing to GitHub.** If you already have both on, the chat can propose a comment or a pull request from this version on. Nothing is sent without your `y` to that text.
 - **A running command shows what it is doing.** Under the `run_command` call the chat shows how long the command has run and its last 5 lines, cleaned and redacted like the result, without a pane. The quit question names a command that is running, and a cancelled one says it was stopped. What the model receives does not change.
 
 ### Fixed
@@ -24,6 +25,7 @@ baseline.
 
 ### Security
 
+- **The review of a batch and of a commit shows every character.** About 4,000 characters that a terminal does not draw (parts of Hangul letters, reserved code points, tags) were neither shown nor written out, and any number of accents could pile up in one cell. Each is now written as its code (`<U+2065>`), a letter keeps at most 3 marks, and a text that spells `<U+` itself has its `<` written out.
 - **Each project has its own package caches (Linux).** `run_command` no longer reads or writes your cargo, npm, pnpm, yarn, pip or Go caches: the project's own folder stands at the same path. The first run of a project downloads again; lazarobox says where the folder is and how big.
 - **A command writes less of your package caches.** Where the caches stay yours, `run_command` no longer writes `~/.npm/_npx`, the pnpm store or its programs, any place a Go toolchain could be put, a cache that is a link to some other folder, or the hook environments of pre-commit. A new Go module host then has to be downloaded from a pane, and lazarobox says so. What is compiled or hardlinked from a cache is still open: see the README.
 - **`npm`, `go` and `cargo` work without their cache folders.** A command with no `~/.npm`, no Go cache or no cargo registry gets a folder it can write instead of failing with `permission denied`.

@@ -26,6 +26,7 @@ fn ask(body: &str) -> ApprovalAsk {
     let facts = WriteFacts {
         slug: slug_of("https://github.com/o/r").unwrap(),
         visibility: Visibility::Public,
+        target: None,
         github_read: true,
         restored: Vec::new(),
         pull: None,
@@ -55,11 +56,14 @@ fn it_asks_in_every_mode_and_y_waits_for_the_whole_text() {
         NOW_MS.with(|n| n.set(0));
         paint(&mut a);
         assert!(review(&a).remaining() > 0, "{mode:?}");
+        // Seen or not, the delay counts from the first frame.
         for early in [key('y'), key('a'), plain(KeyCode::Enter)] {
             assert_eq!(at(&mut a, 60_000, early), vec![], "{mode:?}");
         }
         assert!(pending(&a).is_some());
         read_all(&mut a);
+        assert_eq!(at(&mut a, ms(ARM_DELAY) - 1, key('y')), vec![], "{mode:?}");
+        assert!(pending(&a).is_some());
         // Neither Enter nor the auto-apply key is a yes, seen or not.
         for other in [key('a'), plain(KeyCode::Enter)] {
             assert_eq!(at(&mut a, ms(ARM_DELAY) + 60_000, other), vec![]);

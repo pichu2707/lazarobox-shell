@@ -1771,7 +1771,7 @@ mod tests {
         assert!(inner.is_ascii(), "{row:?}");
         assert!(inner.trim_end().ends_with("off"), "{row:?}");
         assert_eq!(rows.iter().filter(|l| l.contains("Can change")).count(), 0);
-        let hint = "Issues and PRs in chat, or /github; locks auto-run";
+        let hint = "Issues, PRs, /github; with Write also posts, asking";
         assert_eq!(rows.iter().filter(|l| l.contains(hint)).count(), 1);
     }
 
@@ -1799,7 +1799,7 @@ mod tests {
             ),
             (
                 "GitHub",
-                "Issues and PRs in chat, or /github; locks auto-run",
+                "Issues, PRs, /github; with Write also posts, asking",
             ),
         ];
         let mut sizes = Vec::new();

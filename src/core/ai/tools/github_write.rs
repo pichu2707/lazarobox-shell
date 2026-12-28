@@ -7,8 +7,9 @@
 //! reads the whole text, so nothing here cuts, cleans or masks it. A text
 //! that does not fit, or that holds a secret, is refused.
 
-use std::fmt;
+use std::{borrow::Cow, fmt, sync::LazyLock};
 
+use regex::{Captures, Regex};
 use serde_json::{Value, json};
 
 use super::{
@@ -17,8 +18,9 @@ use super::{
     github::Slug,
     registry::{ArgDef, ArgKind, ArgValue, Parsed},
 };
-use crate::core::ai::memory::redact;
+use secret::Found;
 
+pub mod secret;
 #[cfg(test)]
 mod tests;
 
@@ -247,7 +249,16 @@ impl GhWrite {
 
     /// The kind of secret the text holds, if any: such a write is refused.
     pub fn secret(&self) -> Option<&'static str> {
-        (self.title().and_then(secret_kind)).or_else(|| secret_kind(self.body()))
+        match self.found() {
+            Found::Secret(kind) => Some(kind),
+            Found::Maybe | Found::Nothing => None,
+        }
+    }
+
+    /// What in the text looks like a secret.
+    pub fn found(&self) -> Found {
+        let title = self.title().map_or(Found::Nothing, secret::find);
+        title.max(secret::find(self.body()))
     }
 }
 
@@ -306,62 +317,38 @@ fn body(text: &str) -> Result<String, ToolError> {
     Ok(text.to_owned())
 }
 
-/// The kind of the first secret in `text`, found by the detector that guards
-/// the project memory. Hidden characters are looked through, so none can
-/// split a token. The secret itself is never repeated.
-pub fn secret_kind(text: &str) -> Option<&'static str> {
-    let kind = |text: &str| {
-        let (start, end) = *redact::spans(text).first()?;
-        Some(kind_of(&text[..start], &text[start..end]))
-    };
-    kind(text).or_else(|| {
-        let plain: String = text.chars().filter(|c| !is_hidden(*c)).collect();
-        (plain.len() != text.len()).then(|| kind(&plain)).flatten()
+/// `text` with its character references decoded, as GitHub reads them: every
+/// number, with any zeros before it, and the names of the signs that build a
+/// mention or an assignment.
+fn decoded(text: &str) -> Cow<'_, str> {
+    static REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"&(?:#0*([0-9]{1,7})|#[xX]0*([0-9a-fA-F]{1,6})|(commat|colon|equals|lowbar|period|sol));")
+            .expect("valid")
+    });
+    REFERENCE.replace_all(text, |c: &Captures| {
+        let number = |i, radix| u32::from_str_radix(c.get(i)?.as_str(), radix).ok();
+        let named = c.get(3).map(|name| match name.as_str() {
+            "commat" => '@',
+            "colon" => ':',
+            "equals" => '=',
+            "lowbar" => '_',
+            "period" => '.',
+            _ => '/',
+        });
+        let found = named.or_else(|| {
+            let code = number(1, 10).or_else(|| number(2, 16))?;
+            char::from_u32(code).filter(|c| *c != '\0')
+        });
+        found.map_or_else(|| c[0].to_owned(), String::from)
     })
-}
-
-fn kind_of(before: &str, secret: &str) -> &'static str {
-    const KINDS: [(&str, &str); 21] = [
-        ("-----BEGIN ", "a private key or certificate"),
-        ("<private>", "a <private> block"),
-        ("ghp_", "a GitHub token"),
-        ("gho_", "a GitHub token"),
-        ("ghs_", "a GitHub token"),
-        ("ghu_", "a GitHub token"),
-        ("ghr_", "a GitHub token"),
-        ("github_pat_", "a GitHub token"),
-        ("glpat-", "a GitLab token"),
-        ("xox", "a Slack token"),
-        ("npm_", "an npm token"),
-        ("hf_", "a Hugging Face token"),
-        ("AKIA", "an AWS access key"),
-        ("ASIA", "an AWS access key"),
-        ("AIza", "a Google API key"),
-        ("whsec_", "a Stripe key"),
-        ("sk_", "a Stripe key"),
-        ("rk_", "a Stripe key"),
-        ("sk-", "an API key"),
-        ("eyJ", "a JSON web token"),
-        ("<PRIVATE>", "a <private> block"),
-    ];
-    if before.ends_with("://") {
-        return "a password in a URL";
-    }
-    KINDS
-        .iter()
-        .find(|(prefix, _)| secret.starts_with(prefix))
-        .map_or("the value of a password, token or key", |(_, kind)| kind)
 }
 
 /// The people and teams a text notifies: `@login` and `@org/team`, once each,
 /// in order. GitHub leaves out those inside code; they are listed too, so the
 /// list may name too many but never too few.
 pub fn mentions(text: &str) -> Vec<String> {
-    // Markdown turns these into an `@` before GitHub looks for mentions.
-    let mut plain = text.to_owned();
-    for at in ["&#64;", "&#x40;", "&#X40;", "&commat;"] {
-        plain = plain.replace(at, "@");
-    }
+    // Markdown decodes these before GitHub looks for mentions.
+    let plain = decoded(text);
     let mut found: Vec<String> = Vec::new();
     let mut before = None;
     for (i, c) in plain.char_indices() {
@@ -529,6 +516,49 @@ pub fn open_link(json: &Value) -> Option<&str> {
         .iter()
         .find(|pr| pr["isCrossRepository"] == false)
         .and_then(|pr| pr["url"].as_str())
+}
+
+/// Reads what the issue or pull request `number` is. The issues of the API
+/// hold both.
+pub fn target_argv(slug: &Slug, number: u32) -> Vec<String> {
+    let jq = "{url: .html_url, title, state, pull: (.pull_request != null), merged: (.pull_request.merged_at != null)}";
+    api("GET", format!("repos/{slug}/issues/{number}"), jq)
+}
+
+/// What a comment lands on, as GitHub has it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Target {
+    /// `issue #7 (open)` or `pull request #7 (merged)`.
+    pub what: String,
+    /// Someone else's words: only for the user, and escaped.
+    pub title: String,
+}
+
+/// Reads the answer of [`target_argv`]. `None` when it is not `number` of
+/// `slug`: GitHub follows an issue that moved to another repository.
+pub fn read_target(json: &Value, slug: &Slug, number: u32) -> Option<Target> {
+    let url = json["url"].as_str()?.to_ascii_lowercase();
+    let base = format!("https://github.com/{slug}/").to_ascii_lowercase();
+    let place = url.strip_prefix(&base)?;
+    let pull = json["pull"].as_bool()?;
+    let (path, kind) = if pull {
+        ("pull", "pull request")
+    } else {
+        ("issues", "issue")
+    };
+    if place != format!("{path}/{number}") {
+        return None;
+    }
+    let state = match json["state"].as_str()? {
+        _ if json["merged"] == true => "merged",
+        "open" => "open",
+        "closed" => "closed",
+        _ => return None,
+    };
+    Some(Target {
+        what: format!("{kind} #{number} ({state})"),
+        title: json["title"].as_str()?.to_owned(),
+    })
 }
 
 /// How a `gh` that did not succeed left the write.

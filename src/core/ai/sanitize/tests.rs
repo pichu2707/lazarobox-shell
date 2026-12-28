@@ -447,14 +447,17 @@ fn format_set_covers_every_range_and_its_edges() {
         '\u{202e}',
         '\u{2060}',
         '\u{2064}',
+        '\u{2065}',
         '\u{2066}',
         '\u{206f}',
         '\u{feff}',
-        '\u{fff9}',
+        '\u{fff0}',
         '\u{fffb}',
         '\u{e0000}',
         '\u{e0041}',
-        '\u{e007f}',
+        '\u{e00ff}',
+        '\u{e01f0}',
+        '\u{e0fff}',
     ] {
         assert!(is_format(c), "{:04x} must be a format character", c as u32);
     }
@@ -466,13 +469,14 @@ fn format_set_covers_every_range_and_its_edges() {
         '\u{ae}',
         '\u{200a}',
         '\u{2010}',
-        '\u{2065}',
         '\u{2070}',
         '\u{fe0f}',
-        '\u{fff8}',
+        '\u{ffef}',
         '\u{fffc}',
         '\u{dffff}',
-        '\u{e0080}',
+        '\u{e0100}',
+        '\u{e01ef}',
+        '\u{e1000}',
     ] {
         assert!(
             !is_format(c),

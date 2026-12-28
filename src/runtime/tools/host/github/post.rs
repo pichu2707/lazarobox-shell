@@ -25,13 +25,14 @@ use crate::{
                 remote::{check_push_branch, check_sha},
             },
             github_write::{
-                GhWrite, Left, Pull, RepoFacts, SUBJECTS_MAX, Visibility, ahead_argv, branch_argv,
-                left, open_argv, open_link, read_repo, repo_argv,
+                GhWrite, Left, Pull, RepoFacts, SUBJECTS_MAX, Target, Visibility, ahead_argv,
+                branch_argv, left, open_argv, open_link, read_repo, read_target, repo_argv,
+                target_argv,
             },
         },
     },
     runtime::tools::{
-        git::branch_and_commit,
+        git::{branch_and_commit, origin_count},
         host::{Outcome, ToolHost, ToolStatus, TurnScope, ended, git::locate_git},
         runner::Split,
     },
@@ -59,23 +60,60 @@ pub(in crate::runtime::tools::host) async fn prepare(
         ));
     }
     let planned = plan(host, scope).await?;
+    one_origin(host, scope).await?;
     let repo = repo_facts(host, &planned).await?;
-    let pull = match write {
-        GhWrite::Comment { .. } => None,
+    let (target, pull) = match write {
+        GhWrite::Comment { number, .. } => (Some(target(host, &planned, *number).await?), None),
         GhWrite::PrCreate { .. } => {
             let base = repo.default_branch.as_deref();
-            Some(pull(host, scope, &planned, base).await?)
+            (None, Some(pull(host, scope, &planned, base).await?))
         }
     };
     let facts = WriteFacts {
         slug: planned.slug.clone(),
         visibility: repo.visibility,
+        target,
         pull,
         github_read: scope.github_read.load(std::sync::atomic::Ordering::Relaxed),
         restored: restored.to_vec(),
     };
     let review = Arc::new(GithubWriteReview::new(write.clone(), facts));
     Ok(Ready { planned, review })
+}
+
+/// What the comment `number` lands on. Without it there is no question: the
+/// user would not know whom the text answers.
+async fn target(host: &ToolHost, planned: &Planned, number: u32) -> Result<Target, String> {
+    let slug = &planned.slug;
+    match read(host, planned, target_argv(slug, number)).await {
+        Ok(json) => read_target(&json, slug, number).ok_or_else(|| {
+            format!("not sent: #{number} is not an issue or pull request of {slug} now")
+        }),
+        Err(NoRead::Login(why)) => Err(format!("not sent: {why}")),
+        Err(NoRead::Missing) => Err(format!(
+            "not sent: {slug} has no issue or pull request #{number}, or your account cannot see it"
+        )),
+        Err(NoRead::Failed) => Err(format!(
+            "not sent: could not read what #{number} is; try again"
+        )),
+    }
+}
+
+/// Whether `origin` has one url. With more, `git push` and the GitHub tools
+/// do not agree on which repository it is.
+async fn one_origin(host: &ToolHost, scope: &TurnScope) -> Result<(), String> {
+    let git = locate_git(&host.gh.path());
+    let count = match &git {
+        Some(git) => origin_count(git, &scope.origin, host.home.as_deref()).await,
+        None => return Ok(()),
+    };
+    match count {
+        Ok(0 | 1) => Ok(()),
+        Ok(n) => Err(format!(
+            "not sent: origin has {n} urls, so its repository is not certain; leave one"
+        )),
+        Err(_) => Err("not sent: could not read the urls of origin".to_owned()),
+    }
 }
 
 /// The branches and commits of a new pull request, or why there can be none.

@@ -577,6 +577,24 @@ pub async fn branch_and_commit(
     Ok(branch.map(|branch| (branch, sha)))
 }
 
+/// How many urls `origin` has in the repository's own config.
+pub async fn origin_count(git: &Path, dir: &Path, home: Option<&OsStr>) -> Result<usize, Fault> {
+    let words = [
+        "config",
+        "--local",
+        "--no-includes",
+        "-z",
+        "--get-all",
+        "remote.origin.url",
+    ];
+    let done = plain_read(git, dir, home, &words).await?;
+    match done.ended.exit {
+        Some(0) => Ok(done.capture.bytes().iter().filter(|b| **b == 0).count()),
+        Some(1) => Ok(0),
+        _ => Err(Fault::Preflight),
+    }
+}
+
 /// Runs a git command that only reads, with no user or system config, in the
 /// folder `dir`. A read that was cut or took too long is a fault.
 async fn plain_read(

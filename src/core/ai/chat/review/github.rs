@@ -6,21 +6,21 @@
 use std::fmt;
 use std::sync::{Arc, atomic::Ordering};
 
-use super::{BatchReview, LineKind, NEXT_DOC, ReviewDoc, push};
+use super::{BatchReview, DocLine, LineKind, NEXT_DOC, ReviewDoc, push};
 use crate::core::ai::{
     memory::local::pii,
     sanitize::redact_tokens,
     tools::{
-        content::is_hidden,
-        diff::escape,
+        diff::{code, escape, seen},
         github::Slug,
-        github_write::{GhWrite, Pull, Visibility, mentions},
+        github_write::{GhWrite, Pull, Target, Visibility, mentions, secret::Found},
     },
 };
 
 /// The warning of a chat that read GitHub text.
 pub const WARN_READ: &str =
     "GitHub text was read in this chat: someone else's words may have asked for this";
+const WARN_SECRET: &str = "it may hold a password or a key: read it before you say yes";
 const WARN_CODES: &str = "it holds long codes: check that none of them is a key";
 const WARN_PERSONAL: &str = "it holds what looks like personal data (mail, phone or document)";
 
@@ -29,6 +29,8 @@ const WARN_PERSONAL: &str = "it holds what looks like personal data (mail, phone
 pub struct WriteFacts {
     pub slug: Slug,
     pub visibility: Visibility,
+    /// What a comment lands on.
+    pub target: Option<Target>,
     /// GitHub text was read in this chat.
     pub github_read: bool,
     /// The personal data lazarobox put back into the text for this call.
@@ -78,6 +80,10 @@ impl GithubWriteReview {
                 format!("from {head} ({sha}) into {base}"),
             );
         }
+        if let Some(target) = &facts.target {
+            push(lines, LineKind::File, format!("on {}:", target.what));
+            text_row(lines, &shown(&target.title).0);
+        }
         if facts.github_read {
             push(lines, LineKind::Warning, WARN_READ.to_owned());
         }
@@ -99,11 +105,16 @@ impl GithubWriteReview {
         if facts.restored.is_empty() && sent.iter().any(|t| !pii::spans(t).is_empty()) {
             push(lines, LineKind::Warning, WARN_PERSONAL.to_owned());
         }
+        if write.found() != Found::Nothing {
+            push(lines, LineKind::Warning, WARN_SECRET.to_owned());
+        }
         if sent.iter().any(|t| redact_tokens(t) != *t) {
             push(lines, LineKind::Warning, WARN_CODES.to_owned());
         }
-        let hidden = sent.iter().flat_map(|t| t.chars());
-        let hidden = hidden.filter(|c| marked(*c)).count();
+        // Not `lines()`: a carriage return and a last line break are sent too.
+        let rows: Vec<(String, usize)> = text.split('\n').map(shown).collect();
+        let title = write.title().map(shown);
+        let hidden: usize = (title.iter().chain(&rows)).map(|(_, hidden)| hidden).sum();
         if hidden > 0 {
             let s = if hidden == 1 { "" } else { "s" };
             push(
@@ -116,24 +127,22 @@ impl GithubWriteReview {
             let s = if pull.commits == 1 { "" } else { "s" };
             push(lines, LineKind::Hunk, format!("{} commit{s}", pull.commits));
             for subject in &pull.subjects {
-                push(lines, LineKind::Context, format!(" {}", shown(subject)));
+                text_row(lines, &shown(subject).0);
             }
             let more = pull.commits.saturating_sub(pull.subjects.len() as u64);
             if more > 0 {
                 push(lines, LineKind::Note, format!("and {more} more"));
             }
         }
-        if let Some(title) = write.title() {
+        if let Some((title, _)) = &title {
             push(lines, LineKind::Hunk, "title".to_owned());
-            push(lines, LineKind::Context, format!(" {}", shown(title)));
+            text_row(lines, title);
         }
-        // Not `lines()`: a carriage return and a last line break are sent too.
-        let rows: Vec<&str> = text.split('\n').collect();
         let s = if rows.len() == 1 { "" } else { "s" };
         let head = format!("body: {} line{s}, {} bytes", rows.len(), text.len());
         push(lines, LineKind::Hunk, head);
-        for row in rows {
-            push(lines, LineKind::Context, format!(" {}", shown(row)));
+        for (row, _) in rows {
+            text_row(lines, &row);
         }
         Self {
             review: Arc::new(BatchReview::new(doc).with_summary(what)),
@@ -157,35 +166,43 @@ impl GithubWriteReview {
     }
 }
 
+/// The mark before every row of a text, so none reads as a row of the
+/// question, with or without colour. A row that goes on starts with
+/// [`CONT`](super::CONT).
+const TEXT: &str = "│ ";
+
+fn text_row(lines: &mut Vec<DocLine>, row: &str) {
+    push(lines, LineKind::Context, format!("{TEXT}{row}"));
+}
+
 /// A blank that is neither the plain one nor a tab: it looks like one.
 fn odd_blank(c: char) -> bool {
     c.is_whitespace() && !matches!(c, ' ' | '\t' | '\n')
 }
 
-/// Whether [`shown`] writes `c` as its code.
-fn marked(c: char) -> bool {
-    c != '\t' && c != '\n' && (c.is_control() || is_hidden(c) || odd_blank(c))
-}
-
-/// One line of the text as the user reads it: hidden characters and odd
-/// blanks as their code, and the blanks nobody sees at its end counted.
-fn shown(row: &str) -> String {
+/// One line of the text as the user reads it, and how many characters it
+/// writes as their code: the hidden ones and the odd blanks. The blanks nobody
+/// sees at its end are counted.
+fn shown(row: &str) -> (String, usize) {
     let kept = row.trim_end_matches([' ', '\t']);
     let blanks = row.len() - kept.len();
     let mut out = String::with_capacity(row.len());
-    for c in kept.chars() {
-        if odd_blank(c) {
-            out.push_str(&format!("<U+{:04X}>", c as u32));
-        } else {
-            out.push(c);
+    let mut hidden = 0;
+    for part in kept.split_inclusive(odd_blank) {
+        let blank = part.chars().next_back().filter(|c| odd_blank(*c));
+        let text = &part[..part.len() - blank.map_or(0, char::len_utf8)];
+        hidden += seen(text).iter().filter(|(_, drawn)| !drawn).count();
+        out.push_str(&escape(text));
+        if let Some(blank) = blank {
+            hidden += 1;
+            out.push_str(&code(blank));
         }
     }
-    let mut out = escape(&out).into_owned();
     if blanks > 0 {
         let s = if blanks == 1 { "" } else { "s" };
         out.push_str(&format!("<{blanks} blank{s} at the end>"));
     }
-    out
+    (out, hidden)
 }
 
 #[cfg(test)]
@@ -199,6 +216,10 @@ mod tests {
         WriteFacts {
             slug: slug_of("https://github.com/o/r").unwrap(),
             visibility: Visibility::Public,
+            target: Some(Target {
+                what: "pull request #7 (open)".to_owned(),
+                title: "Fix\u{2065} it".to_owned(),
+            }),
             github_read: false,
             restored: Vec::new(),
             pull: None,
@@ -240,10 +261,12 @@ mod tests {
                 (LineKind::Summary, "Send this comment on #7?".to_owned()),
                 (LineKind::File, "to o/r".to_owned()),
                 (LineKind::Note, "public: anyone can read this".to_owned()),
+                (LineKind::File, "on pull request #7 (open):".to_owned()),
+                (LineKind::Context, "│ Fix<U+2065> it".to_owned()),
                 (LineKind::Hunk, "body: 3 lines, 13 bytes".to_owned()),
-                (LineKind::Context, " Fixed.".to_owned()),
-                (LineKind::Context, " ".to_owned()),
-                (LineKind::Context, " - one".to_owned()),
+                (LineKind::Context, "│ Fixed.".to_owned()),
+                (LineKind::Context, "│ ".to_owned()),
+                (LineKind::Context, "│ - one".to_owned()),
             ]
         );
         assert_eq!(review.review().counts(), "comment on #7");
@@ -278,6 +301,7 @@ mod tests {
     #[test]
     fn a_pull_request_shows_its_branches_commits_and_title() {
         let told = WriteFacts {
+            target: None,
             pull: Some(Pull {
                 head: "feat/x".to_owned(),
                 sha: "abcdef0123456789abcdef0123456789abcdef01".to_owned(),
@@ -303,15 +327,31 @@ mod tests {
                 "from feat/x (abcdef0) into main",
                 "1 hidden character, shown as <U+...>",
                 "3 commits",
-                " feat: one",
-                " fix: <U+202E>two",
+                "│ feat: one",
+                "│ fix: <U+202E>two",
                 "and 1 more",
                 "title",
-                " Add <U+200B>x",
+                "│ Add <U+200B>x",
                 "body: 1 line, 9 bytes",
-                " Closes #7",
+                "│ Closes #7",
             ]
         );
+    }
+
+    #[test]
+    fn the_warnings_look_at_the_title_too() {
+        let of = |title: &str| {
+            let write = GhWrite::PrCreate {
+                title: title.to_owned(),
+                body: "b".to_owned(),
+                draft: false,
+            };
+            warnings(&GithubWriteReview::new(write, facts()))
+        };
+        assert_eq!(of("a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6"), [WARN_CODES]);
+        assert_eq!(of("the password is hunter2"), [WARN_SECRET]);
+        assert_eq!(of("mail me@example.com"), [WARN_PERSONAL]);
+        assert!(of("Add x").is_empty());
     }
 
     // The text is whole: a hidden character, a carriage return, an odd blank
@@ -328,14 +368,52 @@ mod tests {
         assert_eq!(
             text,
             [
-                " a<U+202E>b<U+200B><U+000D>",
-                " x<U+00A0>y<2 blanks at the end>",
-                " <!-- z -->",
-                " "
+                "│ Fix<U+2065> it",
+                "│ a<U+202E>b<U+200B><U+000D>",
+                "│ x<U+00A0>y<2 blanks at the end>",
+                "│ <!-- z -->",
+                "│ "
             ]
         );
         assert_eq!(warnings(&review), ["4 hidden characters, shown as <U+...>"]);
         assert_eq!(review.write().body(), body);
+    }
+
+    // No text of the model or of GitHub can pass for a row of the question,
+    // also where it wraps and with no colour.
+    #[test]
+    fn every_row_of_a_text_is_marked_as_one() {
+        let long = "public: anyone can read this ".repeat(9);
+        let review = comment(&format!("to x/y\nbody: 1 line\n{long}"), facts());
+        let doc = review.review().doc();
+        for width in [20, 40, 80] {
+            for row in layout(doc, width).rows() {
+                let text = row.text_for_review_renderer_only();
+                let marked = text.starts_with([TEXT.chars().next().unwrap(), '¦']);
+                assert_eq!(
+                    marked,
+                    row.kind == LineKind::Context || !row.first,
+                    "{text}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_text_that_spells_an_escape_is_told_apart_and_marks_count() {
+        let review = comment("<U+200B> \u{200b} e\u{301}\u{301}\u{301}\u{301}", facts());
+        let last = rows(&review).pop().unwrap().1;
+        assert_eq!(
+            last,
+            "│ <U+003C>U+200B> <U+200B> e\u{301}\u{301}\u{301}<U+0301>"
+        );
+        assert_eq!(warnings(&review), ["2 hidden characters, shown as <U+...>"]);
+    }
+
+    #[test]
+    fn what_may_be_a_secret_is_a_warning() {
+        let review = comment("the password is hunter2", facts());
+        assert_eq!(warnings(&review), [WARN_SECRET]);
     }
 
     #[test]
