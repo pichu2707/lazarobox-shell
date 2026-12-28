@@ -390,3 +390,17 @@ fn a_git_folder_a_killed_process_left_is_removed() {
     drop(Reserved::new(&git).unwrap());
     assert!(!git.exists());
 }
+
+// A file system that cannot lock must not leave the folder writable: it is
+// still reserved, and only its removal is given up.
+#[test]
+fn a_folder_that_cannot_be_held_stays_reserved_and_is_not_removed() {
+    for name in [".git", ".lzr"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(name);
+        let held = Reserved::reserve(&path, &|_, _| false).unwrap();
+        assert!(held.ours() && path.is_dir(), "{name}");
+        drop(held);
+        assert!(path.is_dir(), "{name}");
+    }
+}
