@@ -8,6 +8,7 @@ use super::{
     label,
     settle::{CUT_OFF, End, Limits, TIMEOUT, WAIT_CAP},
 };
+use crate::core::ai::tools::remote::Remote;
 use crate::core::ai::{memory::redact::redact, sanitize::clean};
 
 /// Where a reported cwd was read from. OSC 7 is any program's claim, so it is
@@ -23,6 +24,8 @@ pub enum CwdSource {
 pub struct RunReport {
     /// The pane number the user knows.
     pub number: usize,
+    /// The other machine the pane was on when the command was written.
+    pub on: Option<Remote>,
     pub end: End,
     /// The shell's cwd after the run, when known.
     pub cwd: Option<(PathBuf, CwdSource)>,
@@ -103,6 +106,20 @@ fn same_dir(target: &Path, actual: &Path) -> bool {
 /// Words `report` for `command`. The output is cleaned, redacted and wrapped
 /// with `nonce`; with no nonce non-empty output is not available.
 pub fn words(command: &str, report: &RunReport, nonce: Option<&str>) -> Words {
+    let mut words = worded(command, report, nonce);
+    if let Some(on) = &report.on {
+        let n = report.number;
+        words.text = format!(
+            "Pane {n} is on {}, and any cwd here is this machine's.\n{}",
+            on.place(),
+            words.text
+        );
+        words.row = format!("{} (on {on})", words.row);
+    }
+    words
+}
+
+fn worded(command: &str, report: &RunReport, nonce: Option<&str>) -> Words {
     let n = report.number;
     let cwd = report.cwd.as_ref();
     let cwd_text = match cwd {
@@ -330,6 +347,7 @@ mod tests {
 
     fn report(end: End, output: Option<&str>) -> RunReport {
         RunReport {
+            on: None,
             number: 2,
             end,
             cwd: Some(("/home/u".into(), CwdSource::Proc)),
@@ -775,6 +793,28 @@ mod tests {
             assert!(words_of(&r).text.contains(&said), "{limits:?}");
             r.output = None;
             assert!(words_of(&r).text.contains(&said), "{limits:?} lost");
+        }
+    }
+
+    // #654: a command that was typed on another machine says so, in the row
+    // and to the model, whatever else the report says.
+    #[test]
+    fn a_run_on_another_machine_says_so() {
+        for (end, output) in [(End::Settled, Some("ok")), (End::PaneGone, None)] {
+            let mut away = report(end, output);
+            away.on = Some(Remote {
+                host: Some("devbox".to_owned()),
+                user: None,
+            });
+            let w = words("make", &away, Some("n"));
+            assert!(w.row.ends_with(" (on devbox)"), "{}", w.row);
+            assert!(
+                w.text.starts_with(
+                    "Pane 2 is on devbox, not this machine, and any cwd here is this machine's.\n"
+                ),
+                "{}",
+                w.text
+            );
         }
     }
 }

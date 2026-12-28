@@ -77,7 +77,9 @@ pub mod watch;
 pub mod win_drives;
 pub mod workspace;
 
+use crate::core::ai::chat::approval::TURNED_REMOTE;
 use crate::core::ai::chat::review::{BatchEvent, NO_ORPHAN, closed_notice};
+use crate::core::ai::tools::remote::{Remote, remote_of};
 use crate::core::ai::tools::{
     github::GhRepo,
     panes::{self, Facts, Roster},
@@ -1434,7 +1436,7 @@ async fn run_loop(
             // Same exit path as Quit: the caller restores and kills the children.
             () = shutdown.requested() => return Ok(()),
             _ = cwd_poll.tick() => {
-                for event in panes.poll_cwds() {
+                for event in panes.poll_cwds().into_iter().chain(panes.poll_remotes()) {
                     step(&mut app, event, panes);
                 }
                 panes.refresh_roster_in_background(app.focused());
@@ -1589,6 +1591,8 @@ struct Panes {
     handles: HashMap<PaneId, Box<dyn PtyHandle>>,
     /// Panes whose program ended and which the app keeps, for `list_panes`.
     ended: HashSet<PaneId>,
+    /// The panes last seen on another machine.
+    remotes: HashMap<PaneId, Remote>,
     tx: mpsc::Sender<(PaneId, PtyEvent)>,
     spawn: SpawnFn,
     reapers: Vec<JoinHandle<()>>,
@@ -1760,6 +1764,7 @@ impl Panes {
             installer: None,
             roster: None,
             roster_busy: Arc::new(AtomicBool::new(false)),
+            remotes: HashMap::new(),
             roster_line: panes::line,
         }
     }
@@ -1782,6 +1787,31 @@ impl Panes {
             (id.number(), *id == focused, true, nothing)
         });
         live.chain(gone).collect()
+    }
+
+    /// Which panes turned into a session on another machine, changed host or
+    /// left it since the last read: one `/proc` read per pane.
+    fn poll_remotes(&mut self) -> Vec<AppEvent> {
+        let mut now = HashMap::new();
+        for (id, handle) in &self.handles {
+            if self.ended.contains(id) {
+                continue;
+            }
+            if let Some(remote) = handle.probe()().1.and_then(|fg| remote_of(&fg.argv)) {
+                now.insert(*id, remote);
+            }
+        }
+        let mut changed: Vec<PaneId> = (now.keys().chain(self.remotes.keys()))
+            .filter(|id| now.get(id) != self.remotes.get(id))
+            .copied()
+            .collect();
+        changed.sort_by_key(|id| id.number());
+        changed.dedup();
+        let events = (changed.into_iter())
+            .map(|id| AppEvent::Remote(id, now.get(&id).cloned()))
+            .collect();
+        self.remotes = now;
+        events
     }
 
     /// Refreshes the roster for `list_panes` now (tests).
@@ -2346,8 +2376,21 @@ impl Panes {
                             chats.park(chat, turn, call, wait);
                         }
                     };
+                    // Read at the write: a pane that turned remote since the
+                    // app was told is asked about, even when its own shell is
+                    // the session and would pass the checks below.
                     let pane = self.handles.get_mut(&target);
-                    if let Err(reason) = auto_type::run_if_idle(pane, &cwd, bytes, claim, park) {
+                    let away = (pane.as_ref())
+                        .and_then(|pane| pane.probe()().1)
+                        .and_then(|fg| remote_of(&fg.argv));
+                    let ran = if away.is_some() && away.as_ref() != self.remotes.get(&target) {
+                        feedback.push(AppEvent::Remote(target, away.clone()));
+                        self.remotes.extend(away.map(|away| (target, away)));
+                        Err(TURNED_REMOTE)
+                    } else {
+                        auto_type::run_if_idle(pane, &cwd, bytes, claim, park)
+                    };
+                    if let Err(reason) = ran {
                         feedback.push(AppEvent::Run(target, RunEvent::NotRun { call, reason }));
                     }
                 }
@@ -2927,6 +2970,17 @@ fn drive(
 /// Feeds one event to the app and runs the effects it asks for.
 /// Returns `true` when the app wants to quit.
 fn step(app: &mut App, event: AppEvent, panes: &mut Panes) -> bool {
+    // A key may answer a command's question and an engine's event may ask
+    // for one: the app must know where each pane is by then, not a tick ago.
+    let quiet = matches!(
+        event,
+        AppEvent::Pty(..) | AppEvent::AnimTick | AppEvent::Remote(..)
+    );
+    if !quiet && app.watches_remotes() {
+        for moved in panes.poll_remotes() {
+            drive(|event| app.update(event), moved, panes);
+        }
+    }
     drive(|event| app.update(event), event, panes)
 }
 
@@ -3724,6 +3778,167 @@ mod tests {
         specs: Vec<SpawnSpec>,
         logs: Vec<Arc<Mutex<FakeLog>>>,
         sinks: Vec<PtySink>,
+    }
+
+    fn prefix_key() -> AppEvent {
+        AppEvent::Key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::CONTROL))
+    }
+
+    fn plain_key(c: char) -> AppEvent {
+        AppEvent::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE))
+    }
+
+    /// A shell pane, and a chat pane with a turn in flight.
+    fn app_in_a_turn() -> (Panes, App, PaneId, u64) {
+        use crate::core::ai::config::{AiConfig, Assignment, Task};
+        use crate::core::ai::{Detection, EngineState, Status};
+        let (mut panes, _rx, _rec) = fake_panes(None);
+        let mut ai = AiConfig::default();
+        let engine = Assignment {
+            engine: Some("ollama".into()),
+            model: Some("llama3:8b".into()),
+        };
+        ai.set(Task::Chat, engine);
+        let mut app = App::new(80, 25).with_ai(ai);
+        let (first, first_spec) = app.initial_spawn();
+        panes.spawn_pane(first, &first_spec).unwrap();
+        app.update(prefix_key());
+        // Settled: the new chat looks at its folder first.
+        app.update_settled(plain_key('c'));
+        let chat = app.focused();
+        let found = EngineState {
+            binary: None,
+            id: "ollama",
+            status: Status::Available,
+            models: vec!["llama3:8b".into()],
+            version: None,
+            model_labels: Vec::new(),
+            diagnostics: Default::default(),
+        };
+        app.update(AppEvent::EnginesDetected(Detection {
+            engines: vec![found],
+            ..Default::default()
+        }));
+        let prompt = crate::core::ai::chat::prompts::Resolved {
+            text: "system".into(),
+            notices: Vec::new(),
+        };
+        app.update(AppEvent::PromptReady(chat, prompt));
+        app.update(plain_key('q'));
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        let sent = app.update(AppEvent::Key(enter));
+        let [Effect::ChatSend { turn, .. }] = &sent[..] else {
+            panic!("no turn: {sent:?}");
+        };
+        let turn = *turn;
+        (panes, app, chat, turn)
+    }
+
+    /// The engine's request to run `command` in a pane.
+    fn tool_ask(chat: PaneId, turn: u64, command: &str) -> AppEvent {
+        use crate::core::ai::chat::{approval::ApprovalAsk, engine::StreamEvent};
+        let ask = StreamEvent::ToolCall {
+            id: crate::core::ai::chat::engine::CallId(1),
+            name: "run_in_pane".into(),
+            summary: command.into(),
+            approval: Some(Box::new(ApprovalAsk::Run {
+                command: command.into(),
+            })),
+            restored: Vec::new(),
+            server: None,
+        };
+        AppEvent::Chat(chat, turn, ask)
+    }
+
+    /// A pane whose program is `ssh devbox`.
+    fn ssh_pty() -> Box<FakePty> {
+        let argv = ["ssh", "devbox"].map(str::to_owned).to_vec();
+        let fg = Some(crate::core::ai::tools::panes::Foreground { argv, cwd: None });
+        Box::new(FakePty {
+            fg,
+            ..FakePty::default()
+        })
+    }
+
+    // #654: an engine's request and a key find the app knowing where each pane
+    // is, not where it was a tick ago.
+    #[test]
+    fn step_reads_where_the_panes_are_before_the_event() {
+        let (mut panes, mut app, chat, turn) = app_in_a_turn();
+        panes.handles.insert(PaneId::FIRST, ssh_pty());
+        step(&mut app, tool_ask(chat, turn, "make"), &mut panes);
+        let asked = app.approval_prompt(chat).expect("a question");
+        assert_eq!(
+            asked.notice.as_deref(),
+            Some("The command runs on devbox, not this machine")
+        );
+    }
+
+    // #654: the result of a command's check also meets the fact of now.
+    #[test]
+    fn step_reads_where_the_panes_are_before_a_checked_command_is_decided() {
+        use crate::app::{PaneView, RunEvent};
+        use crate::core::ai::chat::engine::CallId;
+        use crate::core::ai::config::ApprovalMode;
+        let (mut panes, mut app, chat, turn) = app_in_a_turn();
+        let first = PaneId::FIRST;
+        app.update(AppEvent::Cwd(first, "/srv".into()));
+        let mode = |app: &App| match app.pane_view(chat) {
+            Some(PaneView::Chat(chat)) => chat.approval_mode(),
+            _ => panic!("no chat"),
+        };
+        for _ in 0..3 {
+            if mode(&app) != ApprovalMode::Run {
+                app.update(prefix_key());
+                app.update(plain_key('a'));
+            }
+        }
+        let checks = app.update(tool_ask(chat, turn, "cd ~/dev"));
+        assert!(
+            matches!(checks[..], [Effect::CheckRun { .. }]),
+            "{checks:?}"
+        );
+        panes.handles.insert(first, ssh_pty());
+        let checked = RunEvent::Checked {
+            call: CallId(1),
+            cwd: "/srv".into(),
+            cd_target: None,
+        };
+        step(&mut app, AppEvent::Run(first, checked), &mut panes);
+        let asked = app.approval_prompt(chat).expect("a question");
+        assert!(asked.notice.is_some(), "{asked:?}");
+        // Decided knowing it, not caught by the write.
+        let caught = crate::core::ai::chat::approval::TURNED_REMOTE;
+        assert!(!format!("{asked:?}").contains(caught), "{asked:?}");
+    }
+
+    // #654: where a pane is is told only when it changes, and before a key so
+    // that a `y` meets the fact of now.
+    #[test]
+    fn a_pane_that_turns_remote_is_told_once_and_before_the_next_key() {
+        let (mut panes, _rx, _rec) = fake_panes(None);
+        let ssh = |words: &str| {
+            let argv = words.split(' ').map(str::to_owned).collect();
+            let fg = Some(crate::core::ai::tools::panes::Foreground { argv, cwd: None });
+            Box::new(FakePty {
+                fg,
+                ..FakePty::default()
+            })
+        };
+        panes.handles.insert(PaneId::FIRST, ssh("ssh devbox"));
+        let told = |remote| vec![AppEvent::Remote(PaneId::FIRST, remote)];
+        let devbox = crate::core::ai::tools::remote::Remote {
+            host: Some("devbox".to_owned()),
+            user: None,
+        };
+        assert_eq!(panes.poll_remotes(), told(Some(devbox)));
+        assert_eq!(panes.poll_remotes(), vec![]);
+        panes.handles.insert(PaneId::FIRST, ssh("zsh"));
+        assert_eq!(panes.poll_remotes(), told(None));
+        panes.handles.insert(PaneId::FIRST, ssh("ssh devbox"));
+        panes.poll_remotes();
+        panes.ended.insert(PaneId::FIRST);
+        assert_eq!(panes.poll_remotes(), told(None), "its program ended");
     }
 
     fn fake_panes(
@@ -6624,6 +6839,45 @@ mod tests {
         }
     }
 
+    // #654: nothing is written to a machine the app was not told of, even if
+    // the pane's own shell is the session; the app is told and asks again.
+    #[tokio::test]
+    async fn an_auto_run_is_not_written_to_a_machine_the_app_does_not_know() {
+        use crate::app::RunEvent;
+        use crate::core::ai::chat::{approval::TURNED_REMOTE, engine::CallId};
+        let (mut panes, _rx) = panes_with_chats(Arc::new(|_, _| Box::pin(std::future::pending())));
+        let argv = ["ssh", "devbox"].map(str::to_owned).to_vec();
+        let pty = FakePty {
+            foreground: Some(true),
+            cwd: Some("/srv/a".into()),
+            fg: Some(crate::core::ai::tools::panes::Foreground { argv, cwd: None }),
+            ..FakePty::default()
+        };
+        let log = pty.log.clone();
+        panes.handles.insert(id(1), Box::new(pty));
+        let _wait = waiting_answer(&panes, 1);
+        let (_, feedback) = panes.apply(vec![auto_run_effect(1, 1, "/srv/a")]);
+        assert!(log.lock().unwrap().writes.is_empty());
+        let devbox = crate::core::ai::tools::remote::Remote {
+            host: Some("devbox".to_owned()),
+            user: None,
+        };
+        let not_run = RunEvent::NotRun {
+            call: CallId(1),
+            reason: TURNED_REMOTE,
+        };
+        assert_eq!(
+            feedback,
+            vec![
+                AppEvent::Remote(id(1), Some(devbox)),
+                AppEvent::Run(id(1), not_run)
+            ]
+        );
+        // Told once: what the user approves now is written.
+        panes.apply(vec![auto_run_effect(1, 1, "/srv/a")]);
+        assert_eq!(log.lock().unwrap().writes, vec![b"cmd1\r".to_vec()]);
+    }
+
     // Only one write per run: a call that is over is owed no bytes.
     #[tokio::test]
     async fn an_auto_run_whose_call_is_over_writes_nothing() {
@@ -6675,6 +6929,7 @@ mod tests {
     fn run_report() -> Box<crate::core::ai::tools::report::RunReport> {
         use crate::core::ai::tools::{report::RunReport, settle::End};
         Box::new(RunReport {
+            on: None,
             number: 1,
             end: End::Settled,
             cwd: None,
@@ -6740,6 +6995,7 @@ mod tests {
         use crate::core::ai::tools::{report::RunReport, settle::End};
         let (mut panes, _rx, _rec) = fake_panes(None);
         let report = RunReport {
+            on: None,
             number: 2,
             end: End::Settled,
             cwd: None,

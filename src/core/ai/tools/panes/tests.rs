@@ -62,7 +62,7 @@ fn a_path_looking_argument_is_shown() {
 fn ssh_with_a_port_renders_sensibly() {
     assert_eq!(
         focused_line(&["ssh", "-p", "22", "host"]),
-        "pane 1 (focused) cwd: /nonexistent-dir program: ssh -p …"
+        "pane 1 (focused) on host, not this machine; local cwd: /nonexistent-dir program: ssh"
     );
 }
 
@@ -410,5 +410,27 @@ fn an_ended_pane_says_so_in_its_line() {
     assert_eq!(
         line(&f, None),
         "pane 3 (ended) cwd: /nonexistent-dir program: unknown"
+    );
+}
+
+// #654: a session on another machine says so and which, and shows nothing
+// else of its arguments.
+#[test]
+fn a_pane_on_another_machine_says_so_and_hides_the_arguments() {
+    let words = ["ssh", "-i", "/home/ana/.ssh/key", "ana@devbox", "rm", "x"];
+    for focused in [true, false] {
+        let focus = if focused { " (focused)" } else { "" };
+        assert_eq!(
+            line(
+                &facts(2, focused, "/home/ana/p", Some(&words)),
+                Some(Path::new(HOME))
+            ),
+            format!("pane 2{focus} on ana@devbox, not this machine; local cwd: ~/p program: ssh")
+        );
+    }
+    let unread = ["perl", "/usr/bin/mosh", "--odd", "devbox"];
+    assert_eq!(
+        line(&facts(3, false, "/tmp/p", Some(&unread)), None),
+        "pane 3 on another machine; local cwd: /tmp/p program: mosh"
     );
 }

@@ -6,6 +6,9 @@ use super::{
     tool::{CANCELLED, DECLINED, RESTORED_LINE},
     *,
 };
+use crate::core::ai::chat::Phase;
+use crate::core::ai::chat::approval::ASK_ARM_DELAY;
+use crate::core::ai::tools::remote::Remote;
 use crate::core::ai::{
     chat::{
         approval::{
@@ -433,8 +436,9 @@ impl App {
         let decision = match self.typed_bytes(target, command) {
             Ok(bytes) => {
                 let number = self.pane_number(target);
+                let on = self.remote_of_pane(target).cloned();
                 if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
-                    chat.push_system_line(run_sent_line(number, not_run));
+                    chat.push_system_line(run_sent_line(number, on.as_ref(), not_run));
                     if call.is_some() {
                         chat.note_typed_not_run(number);
                     }
@@ -796,6 +800,8 @@ impl App {
                     _ => ("type", TYPE_KEYS),
                 };
                 let target = live_target.and_then(|pane| self.pane_label(pane, verb));
+                let notice = (live_target.and_then(|pane| self.remote_of_pane(pane)))
+                    .map(|remote| format!("The command runs on {}", remote.place()));
                 Some(ApprovalPrompt {
                     whole_command: false,
                     target: target.unwrap_or_else(|| "target pane is gone".to_owned()),
@@ -803,7 +809,7 @@ impl App {
                     keys,
                     armed: armed && !self.y_waits(id),
                     why,
-                    notice: None,
+                    notice,
                 })
             }
             // The path was resolved and made safe to show before it was asked.
@@ -1230,12 +1236,54 @@ impl App {
         }
     }
 
+    /// Whether a chat could ask for a command or has one waiting, so where
+    /// the panes are must be read before the next event.
+    pub fn watches_remotes(&self) -> bool {
+        (self.panes.values().filter_map(PaneState::chat_state))
+            .any(|chat| chat.phase() != Phase::Idle || chat.approvals().pending().is_some())
+    }
+
+    /// The other machine `pane` is on, if any.
+    pub(super) fn remote_of_pane(&self, pane: PaneId) -> Option<&Remote> {
+        self.panes.get(&pane)?.pty()?.remote.as_ref()
+    }
+
+    /// Keeps where `pane` is. A question of a command aimed at it arms again,
+    /// so a `y` meant for what it said before is not taken.
+    pub(super) fn on_remote(&mut self, pane: PaneId, remote: Option<Remote>) -> Vec<Effect> {
+        let Some(pty) = self.panes.get_mut(&pane).and_then(PaneState::pty_mut) else {
+            return Vec::new();
+        };
+        if pty.remote == remote {
+            return Vec::new();
+        }
+        pty.remote = remote;
+        let armed = (self.clock)() + ASK_ARM_DELAY;
+        for state in self.panes.values_mut() {
+            let Some(chat) = state.chat_mut() else {
+                continue;
+            };
+            let asks_run = chat.run_target() == Some(pane)
+                && (chat.approvals().pending())
+                    .is_some_and(|p| matches!(p.ask(), ApprovalAsk::Run { .. }));
+            if asks_run {
+                chat.set_armed_at(Some(armed));
+            }
+        }
+        self.dirty = true;
+        Vec::new()
+    }
+
     /// `<verb> in pane N (<cwd>)` for a shell pane, with `run` when `y`
     /// presses Enter, `type` when it only types and else `cannot run`; `None`
-    /// when it is not one. The cwd is cleaned: it is text from the shell.
+    /// when it is not one. The cwd is cleaned: it is text from the shell. A
+    /// pane on another machine names it instead of a cwd of this one.
     fn pane_label(&self, pane: PaneId, verb: &str) -> Option<String> {
         let number = self.pane_number(pane);
         let state = self.panes.get(&pane).filter(|s| s.pty().is_some())?;
+        if let Some(remote) = self.remote_of_pane(pane) {
+            return Some(format!("{verb} in pane {number} (on {remote})"));
+        }
         Some(match state.effective_cwd() {
             Some(cwd) => format!(
                 "{verb} in pane {number} ({})",

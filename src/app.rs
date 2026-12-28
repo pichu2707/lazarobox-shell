@@ -7,6 +7,7 @@ use std::{
 use crate::core::tasks::board_view::BoardText;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent};
 
+use crate::core::ai::tools::remote::Remote;
 use crate::core::{
     ai::config::{LocalRule, RepoPolicy},
     ai::{
@@ -227,6 +228,9 @@ pub enum AppEvent {
     Pty(PaneId, PtyEvent),
     /// A pane's child working directory, as last read by the runtime.
     Cwd(PaneId, PathBuf),
+    /// The program of a pane became a session on another machine, changed
+    /// host, or ended (`None`).
+    Remote(PaneId, Option<Remote>),
     /// Spawning the child of a pane failed; carries the error text.
     SpawnFailed(PaneId, String),
     /// The runtime wrote the menu draft to `config.toml`.
@@ -1001,6 +1005,8 @@ struct PtyPane {
     emu: Pane,
     /// The `/proc` poll result; the OSC 7 cwd, when seen, lives in `emu`.
     proc_cwd: Option<PathBuf>,
+    /// The other machine the pane's program is a session on, if any.
+    remote: Option<Remote>,
     /// Set when the pane runs `cargo install` for an update, not a shell.
     update: Option<UpdateRun>,
     /// The command a `y` typed, not run, for a chat that sits unsent on this
@@ -1112,6 +1118,7 @@ impl PaneState {
             content: PaneContent::Pty(Box::new(PtyPane {
                 emu: Pane::new(size, SCROLLBACK_LINES).with_host(host),
                 proc_cwd: None,
+                remote: None,
                 update: None,
                 line_pending: None,
                 run: None,
@@ -2621,6 +2628,7 @@ impl App {
                 effects
             }
             AppEvent::Cwd(id, cwd) if self.is_shell(id) => self.on_cwd(id, cwd),
+            AppEvent::Remote(id, remote) => self.on_remote(id, remote),
             AppEvent::Pty(..) | AppEvent::Cwd(..) => Vec::new(),
             AppEvent::Run(id, event) => self.on_run(id, event),
             AppEvent::FolderProbed {
@@ -10105,6 +10113,8 @@ mod app_tests {
     /// The notes the model saves with `memory_note`.
     mod model_note;
     mod note_conflict;
+    /// A pane on another machine (#654).
+    mod remote_pane;
     mod resume_run;
     /// The `run` mode: routing, the check round trip and its cleanup.
     mod tool_run;

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use super::*;
 use crate::core::ai::chat::{approval::ApprovalAsk, review::ScreenReview};
-use crate::core::ai::tools::screen::build;
+use crate::core::ai::tools::screen::build_noted;
 
 const NOT_OPEN: &str = "the pane is not open";
 const EMPTY: &str = "the pane's screen is empty";
@@ -36,7 +36,9 @@ impl App {
         let alt = pty.emu.mouse_facts().alt_screen;
         let span = pty.emu.screen_span(scrollback.map_or(0, |n| n as usize));
         let rows = pty.emu.read_lines(span);
-        let Some(screen) = build(&rows, alt, scrollback.is_some()) else {
+        let away =
+            (pty.remote.as_ref()).map(|remote| format!("this pane is on {}", remote.place()));
+        let Some(screen) = build_noted(&rows, alt, scrollback.is_some(), away.as_deref()) else {
             let notice = format!("pane {pane}: the screen is empty");
             return self.refuse_screen(id, (turn, call), notice, EMPTY);
         };

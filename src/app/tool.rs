@@ -621,7 +621,9 @@ impl App {
         let Some(chat) = self.panes.get(&id).and_then(PaneState::chat_state) else {
             return Route::Prompt(None);
         };
-        if chat.approvals().pending().is_some() {
+        // Nothing goes to another machine without the user's `y`, whatever
+        // the pane's shell is.
+        if chat.approvals().pending().is_some() || self.remote_of_pane(target).is_some() {
             return Route::Prompt(None);
         }
         let pty = self.panes.get(&target).and_then(PaneState::pty);

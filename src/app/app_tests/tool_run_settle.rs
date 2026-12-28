@@ -75,6 +75,7 @@ fn done(turn: u64, report: RunReport) -> Effect {
 
 fn report(end: End) -> RunReport {
     RunReport {
+        on: None,
         number: 1,
         end,
         cwd: Some((LAUNCH.into(), CwdSource::Proc)),
@@ -164,6 +165,7 @@ fn a_cd_reports_the_real_cwd_and_adds_the_system_line() {
     at(t0 + 400);
     let effects = probe(&mut a, Some(true), Some("/launch/dev"));
     let want = RunReport {
+        on: None,
         cwd: Some(("/launch/dev".into(), CwdSource::Proc)),
         cd_target: Some("/launch/dev".into()),
         ..report(End::Settled)
@@ -207,6 +209,7 @@ fn without_the_real_cwd_the_osc7_one_is_used_and_labelled() {
     shell_output(&mut a, b"\x1b]7;file:///launch/dev\x07\r\n$ ");
     at(t0 + 300);
     let want = RunReport {
+        on: None,
         cwd: Some(("/launch/dev".into(), CwdSource::Osc7)),
         cd_target: Some("/launch/dev".into()),
         ..report(End::Settled)
@@ -260,6 +263,7 @@ fn closing_the_pane_during_a_run_reports_it_gone_and_denies_nothing() {
     let (mut a, turn) = written("ls", None);
     let effects = a.remove_pane(SHELL);
     let gone = RunReport {
+        on: None,
         cwd: None,
         ..report(End::PaneGone)
     };

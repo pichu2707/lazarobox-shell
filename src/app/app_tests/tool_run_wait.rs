@@ -207,6 +207,7 @@ fn a_followed_command_words_the_cut_off_and_the_missing_input() {
     ] {
         let (mut a, _) = run_live();
         let report = RunReport {
+            on: None,
             number: 1,
             end,
             cwd: None,

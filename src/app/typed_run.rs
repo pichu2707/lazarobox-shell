@@ -138,7 +138,8 @@ impl App {
                 }
                 typed.floor = line.unwrap_or(0);
             }
-            let slot = RunSlot::following(typed, number, (self.clock)());
+            let on = self.remote_of_pane(target).cloned();
+            let slot = RunSlot::following(typed, number, on, (self.clock)());
             if let Some(pty) = self.panes.get_mut(&target).and_then(PaneState::pty_mut) {
                 pty.run = Some(slot);
             }
