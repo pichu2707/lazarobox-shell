@@ -289,6 +289,7 @@ impl ChatState {
                 }],
                 ollama: Default::default(),
                 github_read: false,
+                shell_blocked: false,
                 cloud: None,
             },
         ))

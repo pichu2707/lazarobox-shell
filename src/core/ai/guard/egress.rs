@@ -109,6 +109,7 @@ mod tests {
             tools: Tools::Off,
             families: FamilySet::LEGACY,
             github_read: false,
+            shell_blocked: false,
             cloud: None,
             local_only: None,
             connectors: None,
