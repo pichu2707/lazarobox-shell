@@ -168,7 +168,7 @@ pub enum ApprovalAsk {
     },
     /// Run the whole command line `command` with bash, in the sandbox, in
     /// `cwd` (as for [`ApprovalAsk::Exec`]). The text is shown and run byte
-    /// for byte. Never routed by the approval mode; no tool offered to a
+    /// for byte. No tool offered to a
     /// model makes it yet.
     Shell {
         command: String,
@@ -179,6 +179,9 @@ pub enum ApprovalAsk {
         cloud: bool,
         earlier: Option<String>,
         unprotected: Option<String>,
+        /// Why `run` mode may answer it with no prompt, as the row then says
+        /// it; `None` asks in every mode. Only the host sets it.
+        unasked: Option<&'static str>,
     },
     /// Show the diff of the repository to the engine: file text leaves the
     /// machine, so a cloud engine asks (`git_status` and `git_log` return

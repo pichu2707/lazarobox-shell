@@ -1216,6 +1216,7 @@ impl Chats {
             ollama_cloud: cloud && locality == crate::core::ai::tools::Locality::Local,
             github_read: request.github_read.into(),
             guard: self.guards.entry(pane).or_default().clone(),
+            typed: Vec::new(),
         };
         let dispatch = tooling.host.dispatch(scope);
         if matches!(

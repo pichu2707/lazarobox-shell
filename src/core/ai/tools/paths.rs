@@ -790,7 +790,7 @@ pub struct WriteTarget {
 /// [`BUILD_FILES`], `Dockerfile.*`, `settings.gradle*`, `*.sh`, `*.ps1`,
 /// `*.bat`, `*.cmd`, a file below one of [`BUILD_DIRS`], `.vscode/tasks.json`,
 /// `.vscode/launch.json`, `.cargo/config*` or `.github/workflows/*`.
-fn is_build_file(rel: &Path) -> bool {
+pub(crate) fn is_build_file(rel: &Path) -> bool {
     let names: Vec<String> = rel
         .components()
         .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())

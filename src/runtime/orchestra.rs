@@ -2198,6 +2198,7 @@ impl RunManager {
             ollama_cloud: cloud && locality == crate::core::ai::tools::Locality::Local,
             github_read: Default::default(),
             guard,
+            typed: Vec::new(),
         };
         let dispatch = tooling.host.dispatch(scope);
         if matches!(

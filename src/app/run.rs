@@ -1047,6 +1047,7 @@ impl App {
                 cloud,
                 earlier,
                 unprotected,
+                unasked: _,
             } => {
                 let folder = display_word(cwd);
                 Some(ApprovalPrompt {

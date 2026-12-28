@@ -186,6 +186,10 @@ pub struct TurnScope {
     /// The pane's vault of personal values: a tool call that comes back with
     /// placeholders is restored from it before it runs.
     pub guard: SessionGuard,
+    /// What the user typed in this turn, and only that: never text of the
+    /// model, a tool, a file, GitHub or a paste. A command that adds or
+    /// deletes goes unasked only for what it names. Empty asks.
+    pub typed: Vec<String>,
 }
 
 impl TurnScope {
@@ -209,6 +213,7 @@ impl TurnScope {
             ollama_cloud: false,
             github_read: AtomicBool::new(false),
             guard: SessionGuard::default(),
+            typed: Vec::new(),
         }
     }
 

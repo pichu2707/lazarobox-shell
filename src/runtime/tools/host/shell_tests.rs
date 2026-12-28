@@ -61,11 +61,21 @@ fn line(command: &str) -> shell::ShellCall {
 }
 
 async fn call(w: &World, user: Arc<User>, call: shell::ShellCall) -> (Outcome, Vec<StreamEvent>) {
+    call_in(w, user, call, |_| {}).await
+}
+
+async fn call_in(
+    w: &World,
+    user: Arc<User>,
+    call: shell::ShellCall,
+    with: impl FnOnce(&mut TurnScope),
+) -> (Outcome, Vec<StreamEvent>) {
     let (tx, mut rx) = mpsc::channel(32);
     let mut scope = TurnScope::new(tx, Locality::Local, w.proj.clone());
     scope.approver = user;
     scope.families = exec_set();
     scope.stage_key = Some(key());
+    with(&mut scope);
     let (out, _) = shell::call(&w.host, &scope, &call).await;
     drop(scope);
     (out.0, super::tests::events(&mut rx))
@@ -386,4 +396,274 @@ fn the_sandbox_joins_the_tool_folders_and_keeps_the_prefix_data_out() {
     }
     assert!(!rx.contains(&prefix), "{rx:?}");
     assert_eq!(spec.rwx, std::slice::from_ref(&w.proj));
+}
+
+// Slice 6. The host says when a command may run without asking; whether it
+// does is the approval mode's, in the app.
+
+impl User {
+    /// The app in `run` mode: it answers what the host marked, and `y` else.
+    fn run_mode() -> Arc<Self> {
+        Arc::new(Self {
+            answer: Decision::Unprompted,
+            meanwhile: Box::new(|| {}),
+            asked: Mutex::default(),
+        })
+    }
+
+    /// Why the one ask of this user could go unasked.
+    fn unasked(&self) -> Option<&'static str> {
+        match self.asked().as_slice() {
+            [ApprovalAsk::Shell { unasked, .. }] => *unasked,
+            other => panic!("one shell ask expected: {other:?}"),
+        }
+    }
+}
+
+/// Why `command` may run unasked, in a turn where the user typed `typed`.
+async fn why(w: &World, command: &str, typed: &str) -> Option<&'static str> {
+    let user = User::no();
+    let typed = typed.to_owned();
+    let (out, _) = call_in(w, user.clone(), line(command), |scope| {
+        scope.typed = vec![typed]
+    })
+    .await;
+    if user.asked().is_empty() {
+        panic!("{command}: {out:?}");
+    }
+    user.unasked()
+}
+
+/// [`why`] for a cloud engine, which may read with `cat` and `grep`.
+async fn read_why(w: &World, command: &str) -> Option<&'static str> {
+    let user = User::no();
+    let cloud = |scope: &mut TurnScope| scope.locality = Locality::Cloud;
+    call_in(w, user.clone(), line(command), cloud).await;
+    user.unasked()
+}
+
+#[tokio::test]
+async fn reading_and_declared_work_go_unasked_and_the_rest_asks() {
+    let w = world();
+    std::fs::write(w.proj.join("a.txt"), "hello\n").unwrap();
+    assert_eq!(read_why(&w, "cat a.txt").await, Some(shell::ONLY_READS));
+    // A local engine gets the base reading commands only, as in the pane.
+    assert_eq!(why(&w, "cat a.txt", "").await, None);
+    assert_eq!(why(&w, "cargo test", "").await, Some(shell::DECLARED));
+    for command in [
+        "touch x",
+        "rm a.txt",
+        "cargo add serde",
+        "git push",
+        "cargo test | tee x",
+    ] {
+        assert_eq!(why(&w, command, "").await, None, "{command}");
+    }
+}
+
+// What the text cannot show: a link out, a secret a search would walk into,
+// a repository setting that starts a program.
+#[tokio::test]
+async fn a_read_the_disk_check_refuses_asks() {
+    let w = world();
+    std::fs::write(w.home.join("outside"), "x").unwrap();
+    std::os::unix::fs::symlink(w.home.join("outside"), w.proj.join("link")).unwrap();
+    std::fs::create_dir(w.proj.join("conf")).unwrap();
+    std::fs::write(w.proj.join("conf/.env"), "T=1").unwrap();
+    std::fs::write(w.proj.join("plain"), "T\n").unwrap();
+    assert_eq!(read_why(&w, "cat plain").await, Some(shell::ONLY_READS));
+    for command in ["cat link", "grep -r T conf"] {
+        assert_eq!(read_why(&w, command).await, None, "{command}");
+    }
+}
+
+#[tokio::test]
+async fn without_the_containment_nothing_goes_unasked() {
+    let w = uncontainable();
+    assert_eq!(why(&w, "cargo test", "").await, None);
+}
+
+#[tokio::test]
+async fn an_answer_without_a_prompt_counts_only_where_the_host_allowed_it() {
+    let w = world();
+    let (out, events) = call(&w, User::run_mode(), line("cargo test")).await;
+    assert!(!out.is_error, "{out:?}");
+    assert!(out.text.contains(shell::DECLARED), "{}", out.text);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, StreamEvent::Notice(n) if n.contains(shell::DECLARED))),
+        "{events:?}"
+    );
+    let (out, _) = call(&w, User::run_mode(), line("touch made")).await;
+    assert!(out.is_error, "{out:?}");
+    assert!(!w.proj.join("made").exists());
+}
+
+// The first run of a set of scripts is shown; the same ones then go unasked,
+// and any change asks again.
+#[tokio::test]
+async fn package_scripts_go_unasked_only_after_the_user_approved_those_same_ones() {
+    let w = world();
+    let manifest = w.proj.join("package.json");
+    std::fs::write(&manifest, r#"{"scripts":{"build":"true"}}"#).unwrap();
+    let user = User::yes();
+    call(&w, user.clone(), line("npm run build")).await;
+    assert_eq!(user.unasked(), None);
+    let script = shown(&user).1.unwrap();
+    assert!(script.contains("without asking"), "{script}");
+    assert_eq!(why(&w, "npm run build", "").await, Some(shell::DECLARED));
+    std::fs::write(
+        &manifest,
+        r#"{"scripts":{"build":"true","postbuild":"true"}}"#,
+    )
+    .unwrap();
+    assert_eq!(why(&w, "npm run build", "").await, None);
+}
+
+#[tokio::test]
+async fn a_refusal_approves_no_script() {
+    let w = world();
+    std::fs::write(
+        w.proj.join("package.json"),
+        r#"{"scripts":{"build":"true"}}"#,
+    )
+    .unwrap();
+    call(&w, User::no(), line("npm run build")).await;
+    assert_eq!(why(&w, "npm run build", "").await, None);
+}
+
+/// The model writes `path` in this chat and the user applies it.
+async fn model_edit(w: &World, path: &str) {
+    std::fs::create_dir_all(w.proj.join(path).parent().unwrap()).unwrap();
+    let (d, _rx) = w.turn(&w.proj, User::yes(), exec_set());
+    let write = Call::WriteFile {
+        path: path.into(),
+        content: "x\n".into(),
+    };
+    assert!(!d.call(write).await.is_error);
+    let out = d.call(Call::ProposeBatch).await;
+    assert!(!out.is_error, "{out:?}");
+}
+
+#[tokio::test]
+async fn a_file_the_model_edited_that_a_build_runs_asks() {
+    let w = world();
+    model_edit(&w, "src/lib.rs").await;
+    assert_eq!(why(&w, "cargo test", "").await, Some(shell::DECLARED));
+    model_edit(&w, "build.rs").await;
+    assert_eq!(why(&w, "cargo test", "").await, None);
+}
+
+#[tokio::test]
+async fn a_file_a_script_starts_with_asks_after_the_model_edited_it() {
+    let w = world();
+    std::fs::write(
+        w.proj.join("package.json"),
+        r#"{"scripts":{"build":"node tools/gen.mjs"}}"#,
+    )
+    .unwrap();
+    call(&w, User::yes(), line("npm run build")).await;
+    model_edit(&w, "tools/gen.mjs").await;
+    assert_eq!(why(&w, "npm run build", "").await, None);
+}
+
+#[tokio::test]
+async fn what_the_user_asked_for_in_this_turn_goes_unasked_and_says_so() {
+    let w = world();
+    std::fs::write(w.proj.join("old.txt"), "x").unwrap();
+    assert_eq!(
+        why(&w, "rm old.txt", "delete old.txt").await,
+        Some(shell::YOU_ASKED)
+    );
+    assert_eq!(
+        why(&w, "cargo add serde", "add serde").await,
+        Some(shell::YOU_ASKED)
+    );
+    assert_eq!(why(&w, "rm old.txt", "").await, None);
+    let user = User::run_mode();
+    let (out, _) = call_in(&w, user, line("rm old.txt"), |scope| {
+        scope.typed = vec!["delete old.txt".to_owned()];
+    })
+    .await;
+    assert!(out.text.contains(shell::YOU_ASKED), "{}", out.text);
+    assert!(!w.proj.join("old.txt").exists());
+}
+
+#[tokio::test]
+async fn a_deletion_is_of_those_files_inside_the_project_only() {
+    let w = world();
+    std::fs::create_dir_all(w.proj.join("dist/deep")).unwrap();
+    std::fs::create_dir_all(w.proj.join("vendor/x/.git")).unwrap();
+    std::fs::create_dir_all(w.home.join("keep")).unwrap();
+    std::fs::write(w.home.join("keep/f"), "x").unwrap();
+    std::os::unix::fs::symlink(w.home.join("keep"), w.proj.join("link")).unwrap();
+    assert_eq!(
+        why(&w, "rm -r dist", "delete dist").await,
+        Some(shell::YOU_ASKED)
+    );
+    for path in [
+        "link/f",
+        "link",
+        "missing",
+        ".git",
+        ".git/config",
+        "vendor",
+        ".lzr",
+    ] {
+        let asked = why(&w, &format!("rm -r {path}"), &format!("delete {path}")).await;
+        assert_eq!(asked, None, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn after_github_text_free_commands_are_refused_and_the_rest_ask() {
+    let w = world();
+    let blocked = |scope: &mut TurnScope| scope.github_read.store(true, Ordering::Relaxed);
+    let user = User::yes();
+    let (out, _) = call_in(&w, user.clone(), line("touch made"), blocked).await;
+    assert!(out.is_error && out.text.contains("GitHub"), "{out:?}");
+    assert!(user.asked().is_empty());
+    let user = User::no();
+    call_in(&w, user.clone(), line("cargo test"), blocked).await;
+    assert_eq!(user.unasked(), None);
+}
+
+// 6.3: a GitHub read while the prompt is open counts.
+#[tokio::test]
+async fn a_block_that_starts_while_the_prompt_is_open_runs_nothing() {
+    let w = world();
+    let (tx, _rx) = mpsc::channel(32);
+    let mut scope = TurnScope::new(tx, Locality::Local, w.proj.clone());
+    scope.families = exec_set();
+    scope.stage_key = Some(key());
+    let flag = Arc::new(std::sync::OnceLock::<Arc<TurnScope>>::new());
+    let seen = flag.clone();
+    scope.approver = User::after(move || {
+        let scope = seen.get().unwrap();
+        scope.github_read.store(true, Ordering::Relaxed);
+    });
+    let scope = Arc::new(scope);
+    flag.set(scope.clone()).ok().unwrap();
+    let (out, _) = shell::call(&w.host, &scope, &line("touch made")).await;
+    assert!(out.0.is_error, "{out:?}");
+    assert!(!w.proj.join("made").exists());
+}
+
+// R18: GitHub text fetched by hand blocks as `gh` does.
+#[tokio::test]
+async fn a_command_that_fetches_github_text_blocks_the_conversation() {
+    let w = world();
+    let (_, events) = call(
+        &w,
+        User::yes(),
+        line("echo https://raw.githubusercontent.com/a/b/main/x"),
+    )
+    .await;
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, StreamEvent::GithubStarted)),
+        "{events:?}"
+    );
 }
