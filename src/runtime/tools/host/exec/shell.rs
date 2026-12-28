@@ -99,10 +99,11 @@ impl ShellPlan {
 pub(in crate::runtime::tools::host) async fn call(
     host: &ToolHost,
     scope: &TurnScope,
+    id: CallId,
     call: &ShellCall,
 ) -> ((Outcome, ToolStatus, String), Option<Work>) {
     let mut notices = Vec::new();
-    let done = attempt(host, scope, call, &mut notices).await;
+    let done = attempt(host, scope, id, call, &mut notices).await;
     for line in notices {
         let _ = scope.events.send(StreamEvent::Notice(line)).await;
     }
@@ -113,6 +114,7 @@ pub(in crate::runtime::tools::host) async fn call(
 async fn attempt(
     host: &ToolHost,
     scope: &TurnScope,
+    id: CallId,
     call: &ShellCall,
     notices: &mut Vec<String>,
 ) -> Result<Done, String> {
@@ -121,7 +123,6 @@ async fn attempt(
         return Err(CHAT_BUSY.to_owned());
     }
     let ask = ask_for(host, scope, call, &asked);
-    let id = CallId(host.next.fetch_add(1, Ordering::Relaxed));
     let answer = scope.approver.ask(id, &ask).await;
     // An answer with no prompt counts only where this host's own ask allowed
     // it.
@@ -150,7 +151,15 @@ async fn attempt(
     }
     remember(host, scope, &asked, prompted).await;
     let why = permit.why();
-    let mut done = start(host, permit, asked, now.locked, notices).await;
+    // Only the chat's own line has a row to show its lines under. A full
+    // channel drops a telling; the next one holds the last lines anyway.
+    let events = scope.events.clone();
+    let live = move |lines| events.try_send(StreamEvent::ToolLive { id, lines }).is_ok();
+    let live: Option<&LiveSink> = match scope.read_scope {
+        None => Some(&live),
+        Some(_) => None,
+    };
+    let mut done = start(host, permit, asked, now.locked, notices, live).await;
     drop(slot);
     if let (Some(why), Ok((end, _))) = (why, &mut done) {
         let note = format!("ran without asking: {why}");
@@ -795,6 +804,7 @@ async fn start(
     plan: ShellPlan,
     locked: Option<Vec<PathBuf>>,
     notices: &mut Vec<String>,
+    live: Option<&LiveSink>,
 ) -> Result<Done, String> {
     let nonce = new_nonce().ok_or(COULD_NOT)?;
     let helper = host.exec.helper.clone().ok_or(NO_SANDBOX)?;
@@ -872,7 +882,7 @@ async fn start(
         unprotected,
         offline: false,
     };
-    let (mut end, ran) = report(host, launch, &nonce, notices, None).await;
+    let (mut end, ran) = report(host, launch, &nonce, notices, live).await;
     let summary = &end.2;
     if summary.starts_with("exit code 127 ") || summary.starts_with("exit code 126 ") {
         end.0.text.push('\n');

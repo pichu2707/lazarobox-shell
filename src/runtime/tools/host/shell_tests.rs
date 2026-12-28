@@ -6,7 +6,10 @@ use std::sync::Mutex;
 
 use super::exec::shell;
 use super::exec_tests::{HELPER, World, exec_set, gate, key, runnable, script};
+use std::time::Duration;
+
 use super::*;
+use crate::core::ai::chat::engine::CallId;
 use crate::core::ai::chat::approval::ApprovalAsk;
 use crate::core::ai::tools::allow::Program;
 use crate::core::ai::tools::shell::Class;
@@ -78,7 +81,7 @@ async fn call_in(
     scope.families = exec_set().with(crate::core::ai::tools::registry::Family::Shell);
     scope.stage_key = Some(key());
     with(&mut scope);
-    let (out, _) = shell::call(&w.host, &scope, &call).await;
+    let (out, _) = shell::call(&w.host, &scope, ROW, &call).await;
     drop(scope);
     (out.0, super::tests::events(&mut rx))
 }
@@ -679,7 +682,7 @@ async fn a_block_that_starts_while_the_prompt_is_open_runs_nothing() {
     });
     let scope = Arc::new(scope);
     flag.set(scope.clone()).ok().unwrap();
-    let (out, _) = shell::call(&w.host, &scope, &line("touch made")).await;
+    let (out, _) = shell::call(&w.host, &scope, ROW, &line("touch made")).await;
     assert!(out.0.is_error, "{out:?}");
     assert!(!w.proj.join("made").exists());
 }
@@ -844,4 +847,101 @@ async fn a_new_conversation_forgets_the_approvals() {
 /// [`why`] with nothing typed, running nothing.
 async fn why_run(w: &World, command: &str) -> Option<&'static str> {
     why(w, command, "").await
+}
+
+/// The chat's row the lines of a command are told under.
+const ROW: CallId = CallId(77);
+
+/// A turn that runs `command` after a `y`, on its own task.
+fn running(
+    w: &World,
+    command: &str,
+    timeout_secs: Option<u64>,
+) -> (
+    tokio::task::JoinHandle<Outcome>,
+    mpsc::Receiver<StreamEvent>,
+) {
+    let (tx, rx) = mpsc::channel(32);
+    let mut scope = TurnScope::new(tx, Locality::Local, w.proj.clone());
+    scope.approver = User::yes();
+    scope.families = exec_set().with(crate::core::ai::tools::registry::Family::Shell);
+    scope.stage_key = Some(key());
+    let host = w.host.clone();
+    let call = shell::ShellCall {
+        timeout_secs,
+        ..line(command)
+    };
+    let task = tokio::spawn(async move { shell::call(&host, &scope, ROW, &call).await.0.0 });
+    (task, rx)
+}
+
+/// The next lines told under the row, waiting at most a while.
+async fn told(rx: &mut mpsc::Receiver<StreamEvent>) -> Vec<String> {
+    loop {
+        let event = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .expect("lines while the command runs")
+            .expect("the turn is alive");
+        if let StreamEvent::ToolLive { id, lines } = event {
+            assert_eq!(id, ROW);
+            return lines;
+        }
+    }
+}
+
+/// Whether the file a command keeps writing still grows.
+async fn still_writes(file: &std::path::Path) -> bool {
+    let size = || std::fs::metadata(file).map_or(0, |meta| meta.len());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let before = size();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    size() != before
+}
+
+/// Prints a line and then writes for ever, from a background process too.
+const FOREVER: &str =
+    "echo up; (while :; do echo x >> beat; sleep 0.02; done) & while :; do sleep 0.02; done";
+
+#[tokio::test]
+async fn a_running_line_tells_its_last_lines_cleaned_and_redacted() {
+    let w = world();
+    let command = "printf 'a\\033[31mred\\n'; printf 'token=ghp_'; sleep 0.3; \
+                   echo AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAZZZZZZ; \
+                   while [ ! -e go ]; do sleep 0.02; done; echo end";
+    let (task, mut rx) = running(&w, command, None);
+    let lines = loop {
+        let lines = told(&mut rx).await;
+        if lines.len() > 1 {
+            break lines;
+        }
+    };
+    let all = lines.join("\n");
+    assert!(!all.contains('\u{1b}') && !all.contains("AAAAAAAA"), "{all:?}");
+    assert!(all.contains("red"), "{all:?}");
+    std::fs::write(w.proj.join("go"), "").unwrap();
+    let out = task.await.unwrap();
+    assert!(out.text.contains("end"), "{out:?}");
+}
+
+// Esc, Ctrl+C, a closed pane and quitting all drop the turn's task.
+#[tokio::test]
+async fn a_turn_that_is_dropped_kills_the_line_and_what_it_started() {
+    let w = world();
+    let (task, mut rx) = running(&w, FOREVER, None);
+    while told(&mut rx).await != ["up"] {}
+    let beat = w.proj.join("beat");
+    assert!(still_writes(&beat).await);
+    task.abort();
+    let _ = task.await;
+    assert!(!still_writes(&beat).await);
+}
+
+#[tokio::test]
+async fn the_limit_kills_the_line_and_what_it_started() {
+    let w = world();
+    let (task, mut rx) = running(&w, FOREVER, Some(1));
+    while told(&mut rx).await != ["up"] {}
+    let out = task.await.unwrap();
+    assert!(out.text.contains("limit") || out.text.contains("timed out"), "{out:?}");
+    assert!(!still_writes(&w.proj.join("beat")).await);
 }
