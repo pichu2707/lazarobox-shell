@@ -150,7 +150,11 @@ impl LiveTail {
         // Fillers do not count: a marker is looked for without them too.
         let seen = line.char_indices().rev().filter(|&(_, c)| !is_filler(c));
         let from = { seen }.nth(CARRY - 1).map_or(0, |(at, _)| at);
-        self.partial = line[from.max(line.len().saturating_sub(LINE_CAP / 2))..].to_owned();
+        let mut from = from.max(line.len().saturating_sub(LINE_CAP / 2));
+        while !line.is_char_boundary(from) {
+            from += 1;
+        }
+        self.partial = line[from..].to_owned();
         self.long = true;
     }
 
@@ -320,7 +324,19 @@ fn find_ci(text: &str, pattern: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::ai::memory::redact::redact;
+    use crate::core::ai::sanitize::clean;
     use crate::core::ai::tools::run::Capture;
+
+    /// The same numbers on every run.
+    fn seeded(mut seed: u64) -> impl FnMut(usize) -> usize {
+        move |below| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % below as u64) as usize
+        }
+    }
 
     fn fed(chunks: &[&[u8]]) -> Vec<String> {
         let mut tail = LiveTail::default();
@@ -478,13 +494,7 @@ mod tests {
             "</private>",
             "://u:",
         ];
-        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
-        let mut next = move |below: usize| {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            (seed % below as u64) as usize
-        };
+        let mut next = seeded(0x2545_f491_4f6c_dd1d);
         let strip = |text: &str| text.chars().filter(|&c| !is_filler(c)).collect::<String>();
         for round in 0..5000 {
             let mut text: String = (0..next(30)).map(|_| PARTS[next(PARTS.len())]).collect();
@@ -504,6 +514,75 @@ mod tests {
                             result.contains(shown),
                             "round {round}: {shown:?} of {text:?}; result {result:?}"
                         );
+                    }
+                }
+            }
+        }
+    }
+
+    // An unfinished line over the limit is cut where a character starts.
+    #[test]
+    fn a_long_unfinished_line_of_wide_bytes_is_cut_between_characters() {
+        for unit in [
+            "\u{2800}",
+            "\u{3164}",
+            "é",
+            "\u{2800}é",
+            "é\u{3164}\u{3164}",
+        ] {
+            for pad in 0..16 {
+                let line = "a".repeat(pad) + &unit.repeat(3000);
+                let data = format!("working\n{line}");
+                for size in [data.len(), 997, 4096] {
+                    let mut tail = LiveTail::default();
+                    data.as_bytes()
+                        .chunks(size)
+                        .for_each(|chunk| tail.push(chunk));
+                    assert_eq!(tail.lines(), ["working"], "{unit:?} {pad} {size}");
+                    assert!(tail.held() < 32 * 1024);
+                }
+            }
+        }
+    }
+
+    // The same, over generated text with lines past the limit and outputs past
+    // what the result keeps.
+    #[test]
+    fn long_and_unfinished_lines_show_nothing_the_result_hides() {
+        const PARTS: [&str; 10] = [
+            "\n",
+            " ",
+            "é",
+            "\u{2800}",
+            "\u{3164}",
+            "token=",
+            "AAAAZZZZ",
+            "Bearer ",
+            "-----BEGIN PRIVATE KEY-----",
+            "-----END PRIVATE KEY-----",
+        ];
+        let mut next = seeded(0x2545_f491_4f6c_dd1d);
+        let strip = |text: &str| text.chars().filter(|&c| !is_filler(c)).collect::<String>();
+        for round in 0..300 {
+            let mut text = String::new();
+            for _ in 0..next(40) {
+                let part = PARTS[next(PARTS.len())];
+                let times = if next(8) == 0 { 1 + next(9000) } else { 1 };
+                text.push_str(&part.repeat(times));
+            }
+            let mut capture = Capture::new();
+            capture.push(text.as_bytes());
+            capture.text();
+            let result = strip(&redact(&clean(&text)).text);
+            let mut tail = LiveTail::default();
+            let mut rest = text.as_bytes();
+            while !rest.is_empty() {
+                let (chunk, more) = rest.split_at(1 + next(rest.len().min(12_000)));
+                tail.push(chunk);
+                rest = more;
+                for row in tail.lines().iter().filter(|row| *row != LONG_LINE) {
+                    for shown in row.split(MASK) {
+                        assert!(result.contains(shown), "round {round}: {shown:?}");
                     }
                 }
             }
