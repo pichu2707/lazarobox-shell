@@ -2426,7 +2426,8 @@ async fn a_command_line_runs_under_the_containment() {
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let base = fs::canonicalize(dir.path()).unwrap();
     let (home, root) = (base.join("home"), base.join("proj"));
-    fs::create_dir_all(root.join(".git/hooks")).unwrap();
+    // No repository: the run reserves the name, so no hook can be planted.
+    fs::create_dir_all(&root).unwrap();
     fs::create_dir_all(&home).unwrap();
     fs::write(home.join("secret"), "kept").unwrap();
     let bash = fs::canonicalize("/usr/bin/bash").unwrap();
@@ -2446,7 +2447,7 @@ async fn a_command_line_runs_under_the_containment() {
     spec.contain = true;
     spec.home = Some(home.clone());
     spec.locked = vec![root.join(".git")];
-    let line = "echo hi | tr a-z A-Z && echo \"$0\"; echo x > .git/hooks/h || echo locked; \
+    let line = "echo hi | tr a-z A-Z && echo \"$0\"; mkdir -p .git/hooks || echo locked; \
                 cat \"$HOME/secret\" || echo covered";
     let job = runner::Job {
         helper: PathBuf::from(env!("CARGO_BIN_EXE_lazarobox-shell")),
@@ -2476,5 +2477,5 @@ async fn a_command_line_runs_under_the_containment() {
         assert!(said.contains(part), "{part:?}: {said}");
     }
     assert!(!said.contains("kept"), "{said}");
-    assert!(!root.join(".git/hooks/h").exists());
+    assert!(!root.join(".git").exists());
 }

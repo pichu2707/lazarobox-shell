@@ -22,9 +22,9 @@ fn a_plain_checkout_locks_git_and_lazarobox_s_folder() {
 }
 
 #[test]
-fn a_folder_without_git_locks_only_lazarobox_s_folder() {
+fn a_folder_without_git_has_both_names_reserved() {
     let (_dir, root) = project();
-    assert_eq!(places(&root).locked, [root.join(".lzr")]);
+    assert_eq!(places(&root).locked, [root.join(".git"), root.join(".lzr")]);
 }
 
 // A bare repository beside its worktrees, inside the project.

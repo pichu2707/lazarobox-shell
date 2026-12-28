@@ -1816,6 +1816,11 @@ fn a_shell_command_is_shown_as_it_is_with_its_folder_scripts_and_notices() {
         cloud: true,
         earlier: None,
         unprotected: Some("sockets stay reachable".into()),
+        effects: crate::core::ai::tools::shell::Effects {
+            publishes: true,
+            ..Default::default()
+        },
+        non_latin: true,
         unasked: None,
     };
     let prompt = shown(ask);
@@ -1849,6 +1854,8 @@ fn a_marked_shell_command_is_answered_alone_in_run_mode_only() {
         cloud: false,
         earlier: None,
         unprotected: None,
+        effects: Default::default(),
+        non_latin: false,
         unasked,
     };
     let (mut a, turn) = live();

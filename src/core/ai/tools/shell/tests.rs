@@ -514,13 +514,16 @@ fn only_reading_and_declared_work_may_run_unasked() {
         "npm test",
         "npm run build",
         "npm install",
-        "npm install --silent",
-        "npm ci",
+        "npm ci --ignore-scripts --prefer-offline",
         "pnpm install --frozen-lockfile",
         "yarn test",
-        "bun test --bail",
+        "bun test",
         "bun install",
         "bun run test",
+        "cargo test -p x --features a,b --locked --offline -q name::inner",
+        "cargo build --workspace --all-targets --all-features --lib --bins --tests -v",
+        "cargo test -- --nocapture --test-threads=4 --ignored --exact",
+        "cargo test -p push && cargo build",
         "go build ./...",
         "go test -v -run=TestX ./pkg",
         "go vet .",
@@ -542,7 +545,34 @@ fn only_reading_and_declared_work_may_run_unasked() {
         "npm run build -- --force",
         // Writes or deletes beyond the work itself.
         "cargo fmt",
+        "cargo fmt --all",
         "cargo fmt --check -- --emit=files",
+        "cargo test -- --logfile src/lib.rs",
+        "cargo test -- --logfile=src/lib.rs",
+        "cargo test -- -o x",
+        "cargo test -- name",
+        "cargo test one two",
+        "cargo build name",
+        "cargo clippy -- --emit=dep-info=x",
+        "cargo clippy -- -o x",
+        "cargo clippy -- --fix",
+        "cargo clippy -- -D dead_code",
+        "cargo build -- -D warnings",
+        "cargo build --target spec.json",
+        "cargo build --out-dir out",
+        "cargo build --lockfile-path x",
+        "cargo test -C sub",
+        "cargo build -p",
+        "cargo build --features --release",
+        "cargo test --test-threads=x",
+        "bun test --bail",
+        "bun test -u",
+        "npm install --silent",
+        "npm install --force",
+        "npm ci --dangerously-allow-all-builds",
+        "pnpm install --no-frozen-lockfile",
+        "yarn install --update-checksums",
+        "bun install --force",
         "pytest --basetemp=.",
         "pytest --junitxml=src/a.py",
         "go run .",
@@ -682,4 +712,117 @@ fn a_shift_has_its_own_text() {
     assert_eq!(refusal("echo $((1<<2))"), Some(Refusal::Shift));
     assert_eq!(refusal("(( x <<= 2 ))"), Some(Refusal::Shift));
     assert!(!Refusal::Shift.text().contains("write_file"));
+}
+
+// Each of these once changed nothing the other tests saw.
+#[test]
+fn the_text_check_reads_hashes_redirects_and_brackets_as_bash_does() {
+    // A `#` inside a word starts no comment.
+    assert_eq!(check_text("echo a#; sudo ls"), Err(Refusal::Sudo));
+    assert_eq!(check_text("! sudo ls"), Err(Refusal::Sudo));
+    // The word of `<<<` goes to the program, not to a file.
+    assert!(marks("sh <<< 'rm x'").1);
+    // A `)` closes a bracket only.
+    assert_eq!(refusal("echo `case x in x) ls;; esac`"), None);
+}
+
+#[test]
+fn marks_read_quoted_words_and_leave_other_commands_alone() {
+    for command in ["sh -c 'true;rm x'", "sh -c 'x=$(rm y)'", "sh -c 'a|rm'"] {
+        assert!(marks(command).1, "{command:?}");
+    }
+    assert!(!marks("make clean").1);
+    for command in ["npm install --silent && ls", "cd a && npm install -D"] {
+        assert!(!marks(command).0, "{command:?}");
+    }
+    // Declared work carries no mark, whatever its words are.
+    let none = (false, false, false, false);
+    assert_eq!(marks("cargo test push && cargo build"), none);
+}
+
+// M3 and M4: what goes unasked says what to check, the programs of a chain and
+// a folder inside the project included.
+#[test]
+fn what_may_run_unasked_names_its_parts() {
+    let kind = |command: &str| judge(command, false, "").unwrap().unasked();
+    let chain = kind("cargo fmt --check && npm run build").unwrap();
+    let Work::Parts(parts) = chain.work() else {
+        panic!("{chain:?}")
+    };
+    let programs: Vec<Program> = parts.iter().map(|(program, _)| *program).collect();
+    assert_eq!(programs, [Program::Cargo, Program::Npm]);
+    let read = kind("cat a").unwrap();
+    assert!(matches!(read.work(), Work::Read { .. }), "{read:?}");
+    assert!(kind("cargo run").is_none());
+    for cwd in ["..", "a/../.."] {
+        assert!(
+            judge("cargo test", false, cwd).unwrap().unasked().is_none(),
+            "{cwd}"
+        );
+    }
+}
+
+// O-4: hosts are named in any case, and git's network verbs bring GitHub's
+// text too.
+#[test]
+fn network_and_github_marks_see_what_fetches() {
+    for command in [
+        "curl https://GitHub.com/a",
+        "git fetch",
+        "git -C sub pull",
+        "git ls-remote origin",
+        "git submodule update",
+        "GH api x",
+    ] {
+        assert!(marks(command).3, "{command:?}");
+    }
+    assert!(!marks("git status").3);
+    let network = |command: &str| judge(command, false, "").unwrap().effects.network;
+    for command in [
+        "curl x",
+        "wget x",
+        "python3 x.py",
+        "node x.js",
+        "git clone u",
+        "./x",
+    ] {
+        assert!(network(command), "{command:?}");
+    }
+    for command in ["touch a", "git status", "cargo test", "mkdir d && rm a"] {
+        assert!(!network(command), "{command:?}");
+    }
+}
+
+// O-3(b): these say what a build or an install runs.
+#[test]
+fn the_files_that_steer_a_build_are_build_files() {
+    for name in [
+        "rust-toolchain",
+        "rust-toolchain.toml",
+        "Cargo.lock",
+        "clippy.toml",
+        "pytest.ini",
+        "setup.cfg",
+        "tox.ini",
+        "tests/conftest.py",
+        "go.work",
+        "go.sum",
+        "jest.config.ts",
+        "vite.config.js",
+        "vitest.config.mts",
+        "bunfig.toml",
+        "pnpm-workspace.yaml",
+        ".pnpmfile.cjs",
+        "package-lock.json",
+        "pnpm-lock.yaml",
+        "yarn.lock",
+        "bun.lockb",
+        ".npmrc",
+        ".yarnrc.yml",
+        "binding.gyp",
+        ".cargo/config.toml",
+    ] {
+        let path = std::path::Path::new(name);
+        assert!(crate::core::ai::tools::paths::is_build_file(path), "{name}");
+    }
 }

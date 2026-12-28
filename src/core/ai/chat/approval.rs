@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use crate::core::ai::tools::shell::Effects;
 use crate::core::ai::{
     chat::{
         BlockWhy,
@@ -179,6 +180,10 @@ pub enum ApprovalAsk {
         cloud: bool,
         earlier: Option<String>,
         unprotected: Option<String>,
+        /// What the words of the line say it may do.
+        effects: Effects,
+        /// It has a letter that may pass for a Latin one.
+        non_latin: bool,
         /// Why `run` mode may answer it with no prompt, as the row then says
         /// it; `None` asks in every mode. Only the host sets it.
         unasked: Option<&'static str>,
@@ -750,11 +755,29 @@ pub fn exec_notice(
 pub const SHELL_TARGET: &str = "run a shell command in the sandbox";
 
 /// What the user is told of a command line, whatever it says.
-pub fn shell_notice(timeout_secs: u64, cloud: bool, earlier: Option<&str>) -> String {
+pub fn shell_notice(
+    timeout_secs: u64,
+    cloud: bool,
+    earlier: Option<&str>,
+    effects: Effects,
+    non_latin: bool,
+) -> String {
     let mut lines = vec![
         format!("limit {timeout_secs} s"),
         "it can read the project, .env included, and use the network".to_owned(),
     ];
+    let marks = [
+        (effects.adds_package, "it may add a package"),
+        (effects.deletes, "it may delete files"),
+        (effects.publishes, "it may push or publish"),
+        (effects.reads_github, "it may read text from GitHub"),
+        (non_latin, "it has letters of another alphabet"),
+    ];
+    lines.extend(
+        (marks.iter())
+            .filter(|(holds, _)| *holds)
+            .map(|(_, line)| (*line).to_owned()),
+    );
     if cloud {
         lines.push("the output is sent to the model's provider".to_owned());
     }

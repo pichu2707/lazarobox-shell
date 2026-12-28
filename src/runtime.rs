@@ -4686,6 +4686,7 @@ mod tests {
             messages: Vec::new(),
             ollama: Default::default(),
             github_read: false,
+            shell_blocked: false,
             cloud: None,
         };
         let effects = vec![
@@ -6034,6 +6035,7 @@ mod tests {
             messages: Vec::new(),
             ollama: Default::default(),
             github_read: false,
+            shell_blocked: false,
             cloud: None,
         }
     }

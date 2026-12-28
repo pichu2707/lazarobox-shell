@@ -190,6 +190,11 @@ pub struct TurnScope {
     /// model, a tool, a file, GitHub or a paste. A command that adds or
     /// deletes goes unasked only for what it names. Empty asks.
     pub typed: Vec<String>,
+    /// Whether the GitHub block holds for `run_shell`: the user's lift counts
+    /// here, while [`Self::github_read`] stays.
+    pub shell_blocked: AtomicBool,
+    /// A command of this turn may have brought text from outside.
+    pub fetched: AtomicBool,
 }
 
 impl TurnScope {
@@ -214,6 +219,8 @@ impl TurnScope {
             github_read: AtomicBool::new(false),
             guard: SessionGuard::default(),
             typed: Vec::new(),
+            shell_blocked: AtomicBool::new(false),
+            fetched: AtomicBool::new(false),
         }
     }
 

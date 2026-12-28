@@ -1047,6 +1047,8 @@ impl App {
                 cloud,
                 earlier,
                 unprotected,
+                effects,
+                non_latin,
                 unasked: _,
             } => {
                 let folder = display_word(cwd);
@@ -1058,7 +1060,13 @@ impl App {
                     armed,
                     why,
                     notice: Some(with_line(
-                        shell_notice(*timeout_secs, *cloud, earlier.as_deref()),
+                        shell_notice(
+                            *timeout_secs,
+                            *cloud,
+                            earlier.as_deref(),
+                            *effects,
+                            *non_latin,
+                        ),
                         unprotected.as_deref(),
                     )),
                 })

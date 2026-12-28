@@ -1,17 +1,22 @@
 //! The chat tool `run_shell`: one whole shell command line, run in the
 //! background. Pure: no IO. Nothing offers or runs the tool yet.
 
+mod asked;
 mod effects;
 mod lex;
+mod permit;
 mod unasked;
 
 use std::path::{Path, PathBuf};
 
+pub use asked::{Asked, user_asked};
 pub use effects::Effects;
+pub use exec::Verb;
+pub use permit::{DECLARED, DiskChecks, ONLY_READS, Permit, Unasked, Work, YOU_ASKED};
 
 use super::allow::{self, Program, TIMEOUT_MAX};
 use super::command::{MAX_COMMAND_BYTES, UNBALANCED, is_invisible};
-use super::exec::{self, Verb};
+use super::exec;
 use super::paths::{PathVerdict, Want, check_path, is_git_secret, normalize};
 use super::registry::{ArgDef, ArgKind};
 use crate::core::ai::sanitize::is_format;
@@ -194,7 +199,7 @@ pub struct Classified {
     pub effects: Effects,
     /// A letter of another alphabet, which may pass for a Latin one.
     pub non_latin: bool,
-    unasked: bool,
+    unasked: Option<Unasked>,
 }
 
 impl Classified {
@@ -204,7 +209,12 @@ impl Classified {
     /// what a package script, a build file or an edited manifest does: the
     /// caller still has to judge those.
     pub fn may_run_unasked(&self) -> bool {
-        self.unasked
+        self.unasked.is_some()
+    }
+
+    /// The same as what there is to check on the disk before it does.
+    pub fn unasked(&self) -> Option<Unasked> {
+        self.unasked.clone()
     }
 }
 
@@ -233,13 +243,25 @@ pub fn classify(
         None => listed(command, scripts).unwrap_or(Class::Free),
     };
     // Each part is one command of plain words, so nothing but `&&` joins them.
-    let declared = |part: &str| {
-        matches!(
-            listed(part, scripts),
-            Some(Class::Listed { program, args }) if unasked::declared_work(program, &args)
-        )
+    let declared = |part: &str| match listed(part, scripts) {
+        Some(Class::Listed { program, args }) if unasked::declared_work(program, &args) => {
+            Some((program, args))
+        }
+        _ => None,
     };
-    let unasked = matches!(class, Class::ReadOnly { .. }) || command.split(" && ").all(declared);
+    let inside = normalize(&place.root.join(place.cwd)).starts_with(normalize(place.root));
+    let work = match &class {
+        Class::ReadOnly { verb, targets } => Some(Work::Read {
+            verb: *verb,
+            targets: targets.clone(),
+        }),
+        _ => (command.split(" && ").map(declared))
+            .collect::<Option<Vec<_>>>()
+            .map(Work::Parts),
+    };
+    let unasked = work
+        .filter(|_| inside)
+        .map(|work| Unasked::new(command, work));
     let effects = match &class {
         Class::ReadOnly { .. } => Effects::default(),
         // The verbs of the table delete and publish nothing by themselves;
@@ -249,7 +271,7 @@ pub fn classify(
                 || *program == Program::Go && args.iter().any(|a| a.contains('@')),
             ..Effects::default()
         },
-        Class::Free if unasked => Effects::default(),
+        Class::Free if unasked.is_some() => Effects::default(),
         Class::Free => effects::of(&line.commands),
     };
     let latin = |c: char| c.is_ascii() || ('\u{c0}'..='\u{24f}').contains(&c);

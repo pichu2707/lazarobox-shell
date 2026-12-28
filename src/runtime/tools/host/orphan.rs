@@ -82,6 +82,15 @@ impl ToolHost {
             .is_some_and(|batch| batch.state() == State::Staging && !batch.entries().is_empty())
     }
 
+    /// A new conversation on `pane`: what the user approved in the last one,
+    /// and what was changed in it, count no more.
+    pub fn forget_conversation(&self, pane: PaneId) {
+        use crate::runtime::tools::host::files::lock_set;
+        lock_set(&self.exec.approved).retain(|(chat, ..)| chat.pane() != pane);
+        lock_set(&self.exec.changed).retain(|chat| chat.pane() != pane);
+        lock(&self.stages).forget_edited(pane);
+    }
+
     /// The oldest orphan of `pane` for the user to review, one batch at a
     /// time. A batch the turn never proposed is sealed now, so the model can
     /// no longer add to it. `turn_live`: a turn of the chat still runs, so

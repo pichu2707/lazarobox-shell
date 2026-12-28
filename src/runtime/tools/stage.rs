@@ -250,6 +250,11 @@ impl Stages {
             .collect()
     }
 
+    /// Forgets what the model wrote on `pane`: its conversation is over.
+    pub fn forget_edited(&mut self, pane: PaneId) {
+        self.edited.retain(|writer, _| writer.pane() != pane);
+    }
+
     /// Whether the last batch `key` closed was applied, and none is open
     /// since: what a worker's command needs (W6).
     pub fn applied(&self, key: StageKey) -> bool {

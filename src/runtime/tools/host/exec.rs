@@ -225,8 +225,11 @@ pub(super) struct Exec {
     /// The projects already told where their package caches are, each with
     /// whether they had grown past [`BIG_CACHE`] when told.
     pub(super) caches_told: Mutex<HashMap<PathBuf, bool>>,
-    /// The `scripts` objects the user approved a run of, by chat and folder.
+    /// The script lines the user approved a run of, by chat and folder.
     pub(super) approved: Mutex<HashSet<(StageKey, PathBuf, String)>>,
+    /// The chats in which a command that may have changed what a build runs
+    /// started, until the user looks at the next such run.
+    pub(super) changed: Mutex<HashSet<StageKey>>,
     pub(super) gate: RunGate,
     /// What the jail probe says now.
     pub(super) jail: Box<dyn Fn() -> JailSupport + Send + Sync>,
@@ -257,6 +260,7 @@ impl Exec {
             hooks_told: Mutex::default(),
             caches_told: Mutex::default(),
             approved: Mutex::default(),
+            changed: Mutex::default(),
             gate: RunGate::default(),
             jail: Box::new(crate::runtime::jail::probe),
             helper: std::env::current_exe().and_then(fs::canonicalize).ok(),

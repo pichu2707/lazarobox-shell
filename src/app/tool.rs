@@ -879,6 +879,8 @@ impl App {
         request.connectors = connectors.filter(|_| request.tools != Tools::Off);
         debug_assert!(request.tools != Tools::Off || request.connectors.is_none());
         request.github_read = request.tools != Tools::Off && chat.github_read();
+        // What `run_shell` goes by: the user's lift counts.
+        request.shell_blocked = request.tools != Tools::Off && chat.run_block().is_some();
         // Read on every send, so a change of the mode applies to the next turn.
         request.local_only = (request.tools != Tools::Off)
             .then(|| rule.by().cloned())

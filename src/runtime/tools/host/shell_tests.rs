@@ -75,7 +75,7 @@ async fn call_in(
     let (tx, mut rx) = mpsc::channel(32);
     let mut scope = TurnScope::new(tx, Locality::Local, w.proj.clone());
     scope.approver = user;
-    scope.families = exec_set();
+    scope.families = exec_set().with(crate::core::ai::tools::registry::Family::Shell);
     scope.stage_key = Some(key());
     with(&mut scope);
     let (out, _) = shell::call(&w.host, &scope, &call).await;
@@ -454,10 +454,16 @@ async fn read_why(w: &World, command: &str) -> Option<&'static str> {
 async fn reading_and_declared_work_go_unasked_and_the_rest_asks() {
     let w = world();
     std::fs::write(w.proj.join("a.txt"), "hello\n").unwrap();
-    assert_eq!(read_why(&w, "cat a.txt").await, Some(shell::ONLY_READS));
+    assert_eq!(
+        read_why(&w, "cat a.txt").await,
+        Some(crate::core::ai::tools::shell::ONLY_READS)
+    );
     // A local engine gets the base reading commands only, as in the pane.
     assert_eq!(why(&w, "cat a.txt", "").await, None);
-    assert_eq!(why(&w, "cargo test", "").await, Some(shell::DECLARED));
+    assert_eq!(
+        why(&w, "cargo test", "").await,
+        Some(crate::core::ai::tools::shell::DECLARED)
+    );
     for command in [
         "touch x",
         "rm a.txt",
@@ -479,7 +485,10 @@ async fn a_read_the_disk_check_refuses_asks() {
     std::fs::create_dir(w.proj.join("conf")).unwrap();
     std::fs::write(w.proj.join("conf/.env"), "T=1").unwrap();
     std::fs::write(w.proj.join("plain"), "T\n").unwrap();
-    assert_eq!(read_why(&w, "cat plain").await, Some(shell::ONLY_READS));
+    assert_eq!(
+        read_why(&w, "cat plain").await,
+        Some(crate::core::ai::tools::shell::ONLY_READS)
+    );
     for command in ["cat link", "grep -r T conf"] {
         assert_eq!(read_why(&w, command).await, None, "{command}");
     }
@@ -496,11 +505,15 @@ async fn an_answer_without_a_prompt_counts_only_where_the_host_allowed_it() {
     let w = world();
     let (out, events) = call(&w, User::run_mode(), line("cargo test")).await;
     assert!(!out.is_error, "{out:?}");
-    assert!(out.text.contains(shell::DECLARED), "{}", out.text);
+    assert!(
+        out.text.contains(crate::core::ai::tools::shell::DECLARED),
+        "{}",
+        out.text
+    );
     assert!(
         events
             .iter()
-            .any(|e| matches!(e, StreamEvent::Notice(n) if n.contains(shell::DECLARED))),
+            .any(|e| matches!(e, StreamEvent::Notice(n) if n.contains(crate::core::ai::tools::shell::DECLARED))),
         "{events:?}"
     );
     let (out, _) = call(&w, User::run_mode(), line("touch made")).await;
@@ -520,7 +533,10 @@ async fn package_scripts_go_unasked_only_after_the_user_approved_those_same_ones
     assert_eq!(user.unasked(), None);
     let script = shown(&user).1.unwrap();
     assert!(script.contains("without asking"), "{script}");
-    assert_eq!(why(&w, "npm run build", "").await, Some(shell::DECLARED));
+    assert_eq!(
+        why(&w, "npm run build", "").await,
+        Some(crate::core::ai::tools::shell::DECLARED)
+    );
     std::fs::write(
         &manifest,
         r#"{"scripts":{"build":"true","postbuild":"true"}}"#,
@@ -558,7 +574,10 @@ async fn model_edit(w: &World, path: &str) {
 async fn a_file_the_model_edited_that_a_build_runs_asks() {
     let w = world();
     model_edit(&w, "src/lib.rs").await;
-    assert_eq!(why(&w, "cargo test", "").await, Some(shell::DECLARED));
+    assert_eq!(
+        why(&w, "cargo test", "").await,
+        Some(crate::core::ai::tools::shell::DECLARED)
+    );
     model_edit(&w, "build.rs").await;
     assert_eq!(why(&w, "cargo test", "").await, None);
 }
@@ -580,13 +599,16 @@ async fn a_file_a_script_starts_with_asks_after_the_model_edited_it() {
 async fn what_the_user_asked_for_in_this_turn_goes_unasked_and_says_so() {
     let w = world();
     std::fs::write(w.proj.join("old.txt"), "x").unwrap();
+    // No project of cargo's yet: the manager has to be named.
+    assert_eq!(why(&w, "cargo add serde", "add serde").await, None);
+    std::fs::write(w.proj.join("Cargo.toml"), "[package]").unwrap();
     assert_eq!(
         why(&w, "rm old.txt", "delete old.txt").await,
-        Some(shell::YOU_ASKED)
+        Some(crate::core::ai::tools::shell::YOU_ASKED)
     );
     assert_eq!(
         why(&w, "cargo add serde", "add serde").await,
-        Some(shell::YOU_ASKED)
+        Some(crate::core::ai::tools::shell::YOU_ASKED)
     );
     assert_eq!(why(&w, "rm old.txt", "").await, None);
     let user = User::run_mode();
@@ -594,7 +616,11 @@ async fn what_the_user_asked_for_in_this_turn_goes_unasked_and_says_so() {
         scope.typed = vec!["delete old.txt".to_owned()];
     })
     .await;
-    assert!(out.text.contains(shell::YOU_ASKED), "{}", out.text);
+    assert!(
+        out.text.contains(crate::core::ai::tools::shell::YOU_ASKED),
+        "{}",
+        out.text
+    );
     assert!(!w.proj.join("old.txt").exists());
 }
 
@@ -608,7 +634,7 @@ async fn a_deletion_is_of_those_files_inside_the_project_only() {
     std::os::unix::fs::symlink(w.home.join("keep"), w.proj.join("link")).unwrap();
     assert_eq!(
         why(&w, "rm -r dist", "delete dist").await,
-        Some(shell::YOU_ASKED)
+        Some(crate::core::ai::tools::shell::YOU_ASKED)
     );
     for path in [
         "link/f",
@@ -627,7 +653,7 @@ async fn a_deletion_is_of_those_files_inside_the_project_only() {
 #[tokio::test]
 async fn after_github_text_free_commands_are_refused_and_the_rest_ask() {
     let w = world();
-    let blocked = |scope: &mut TurnScope| scope.github_read.store(true, Ordering::Relaxed);
+    let blocked = |scope: &mut TurnScope| scope.shell_blocked.store(true, Ordering::Relaxed);
     let user = User::yes();
     let (out, _) = call_in(&w, user.clone(), line("touch made"), blocked).await;
     assert!(out.is_error && out.text.contains("GitHub"), "{out:?}");
@@ -643,13 +669,13 @@ async fn a_block_that_starts_while_the_prompt_is_open_runs_nothing() {
     let w = world();
     let (tx, _rx) = mpsc::channel(32);
     let mut scope = TurnScope::new(tx, Locality::Local, w.proj.clone());
-    scope.families = exec_set();
+    scope.families = exec_set().with(crate::core::ai::tools::registry::Family::Shell);
     scope.stage_key = Some(key());
     let flag = Arc::new(std::sync::OnceLock::<Arc<TurnScope>>::new());
     let seen = flag.clone();
     scope.approver = User::after(move || {
         let scope = seen.get().unwrap();
-        scope.github_read.store(true, Ordering::Relaxed);
+        scope.shell_blocked.store(true, Ordering::Relaxed);
     });
     let scope = Arc::new(scope);
     flag.set(scope.clone()).ok().unwrap();
@@ -687,4 +713,135 @@ fn without_the_containment_a_command_gets_no_other_tools_folders() {
     assert_eq!(shell::tools_of(false, &listed), [Program::Cargo]);
     assert_eq!(shell::tools_of(false, &Class::Free), []);
     assert_eq!(shell::tools_of(true, &listed).len(), 8);
+}
+
+// O-5: the user's lift counts here, while the chat stays marked.
+#[tokio::test]
+async fn a_lifted_block_lets_a_free_command_ask() {
+    let w = world();
+    let lifted = |scope: &mut TurnScope| scope.github_read.store(true, Ordering::Relaxed);
+    let (out, _) = call_in(&w, User::yes(), line("touch made"), lifted).await;
+    assert!(!out.is_error, "{out:?}");
+}
+
+// O-1: a `y` approves the lines that were shown, and no others.
+#[tokio::test]
+async fn approving_one_script_approves_no_other() {
+    let w = world();
+    let package = r#"{"scripts":{"build":"true","test":"true","pretest":"true"}}"#;
+    std::fs::write(w.proj.join("package.json"), package).unwrap();
+    call(&w, User::yes(), line("npm run build")).await;
+    assert!(why_run(&w, "npm run build").await.is_some());
+    for command in [
+        "npm test",
+        "npm t",
+        "npm run-script test",
+        "npm --silent run test",
+    ] {
+        assert_eq!(why_run(&w, command).await, None, "{command}");
+    }
+}
+
+// O-6: every way of naming a script shows its line, and what cannot be shown
+// is said.
+#[tokio::test]
+async fn the_prompt_shows_the_script_lines_or_says_it_cannot() {
+    let w = world();
+    let package = r#"{"scripts":{"start":"echo started","test":"echo tested","x":"echo short"}}"#;
+    std::fs::write(w.proj.join("package.json"), package).unwrap();
+    for (command, line_shown) in [
+        ("npm start", "echo started"),
+        ("npm t", "echo tested"),
+        ("npm run-script start", "echo started"),
+        ("npm --silent run start", "echo started"),
+        ("pnpm x", "echo short"),
+        ("yarn start", "echo started"),
+        ("bash -c 'npm start'", "echo started"),
+        ("make", "not shown here"),
+        ("bash x.sh", "not shown here"),
+        ("node x.js", "not shown here"),
+        ("npx thing", "not shown here"),
+        ("yarn nothing", "not shown here"),
+    ] {
+        let user = User::no();
+        call(&w, user.clone(), line(command)).await;
+        let script = shown(&user).1.unwrap_or_default();
+        assert!(script.contains(line_shown), "{command}: {script}");
+    }
+}
+
+// O-8: a mention of a manager runs nothing of it.
+#[tokio::test]
+async fn a_line_that_only_mentions_a_manager_needs_no_package() {
+    let w = world();
+    let user = User::no();
+    let (out, _) = call(&w, user.clone(), line("grep npm README.md")).await;
+    assert_eq!(user.asked().len(), 1, "{out:?}");
+}
+
+// O-3: what a free command changed is looked at before the next unasked build.
+#[tokio::test]
+async fn after_a_free_command_the_next_build_asks() {
+    let w = world();
+    let declared = Some(crate::core::ai::tools::shell::DECLARED);
+    assert_eq!(why_run(&w, "cargo test").await, declared);
+    call(&w, User::yes(), line("touch build.rs")).await;
+    assert_eq!(why_run(&w, "cargo test").await, None);
+    call(&w, User::yes(), line("cargo test")).await;
+    assert_eq!(why_run(&w, "cargo test").await, declared);
+}
+
+// O-4: what a command may fetch keeps the rest of the turn asking.
+#[tokio::test]
+async fn after_a_command_that_may_fetch_nothing_of_the_turn_builds_unasked() {
+    let w = world();
+    std::fs::write(w.proj.join("old.txt"), "x").unwrap();
+    let after = |scope: &mut TurnScope| scope.fetched.store(true, Ordering::Relaxed);
+    for (command, typed) in [("cargo test", ""), ("rm old.txt", "delete old.txt")] {
+        let user = User::no();
+        call_in(&w, user.clone(), line(command), |scope| {
+            scope.typed = vec![typed.to_owned()];
+            after(scope);
+        })
+        .await;
+        assert_eq!(user.unasked(), None, "{command}");
+    }
+    let user = User::no();
+    call_in(&w, user.clone(), line("cat old.txt"), |scope| {
+        scope.locality = Locality::Cloud;
+        after(scope);
+    })
+    .await;
+    assert!(user.unasked().is_some());
+}
+
+// O-7: a command can make no repository, so no hook for git to run later.
+#[tokio::test]
+async fn without_a_repository_git_is_reserved_and_init_says_where_to_run_it() {
+    let w = world();
+    let git = w.proj.join(".git");
+    let _ = std::fs::remove_dir_all(&git);
+    let (out, _) = call(&w, User::yes(), line("git init")).await;
+    assert!(out.text.contains("run_in_pane"), "{out:?}");
+    assert!(!git.exists());
+}
+
+// A new conversation in the pane starts with nothing approved.
+#[tokio::test]
+async fn a_new_conversation_forgets_the_approvals() {
+    let w = world();
+    std::fs::write(
+        w.proj.join("package.json"),
+        r#"{"scripts":{"build":"true"}}"#,
+    )
+    .unwrap();
+    call(&w, User::yes(), line("npm run build")).await;
+    assert!(why_run(&w, "npm run build").await.is_some());
+    w.host.forget_conversation(key().pane());
+    assert_eq!(why_run(&w, "npm run build").await, None);
+}
+
+/// [`why`] with nothing typed, running nothing.
+async fn why_run(w: &World, command: &str) -> Option<&'static str> {
+    why(w, command, "").await
 }

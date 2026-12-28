@@ -916,6 +916,9 @@ impl Chats {
     /// against the new numbering. Says how many values the old one held;
     /// `None` when there were none, so the app has nothing to tell.
     pub fn reset_guard(&mut self, pane: PaneId) -> Option<usize> {
+        if let Some(tooling) = &self.tooling {
+            tooling.host.forget_conversation(pane);
+        }
         let held = guard::open(self.guards.get(&pane)?).len();
         self.guards.insert(pane, SessionGuard::default());
         (held > 0).then_some(held)
@@ -1219,6 +1222,8 @@ impl Chats {
             github_read: request.github_read.into(),
             guard: self.guards.entry(pane).or_default().clone(),
             typed: Vec::new(),
+            shell_blocked: request.shell_blocked.into(),
+            fetched: Default::default(),
         };
         let dispatch = tooling.host.dispatch(scope);
         if matches!(

@@ -774,6 +774,28 @@ const BUILD_FILES: &[&str] = &[
     ".zshrc",
     ".profile",
     ".bash_profile",
+    "rust-toolchain",
+    "rust-toolchain.toml",
+    "cargo.lock",
+    "clippy.toml",
+    ".clippy.toml",
+    "pytest.ini",
+    "setup.cfg",
+    "go.work",
+    "go.sum",
+    "bunfig.toml",
+    "pnpm-workspace.yaml",
+    ".pnpmfile.cjs",
+    "package-lock.json",
+    "npm-shrinkwrap.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "bun.lock",
+    "bun.lockb",
+    ".npmrc",
+    ".yarnrc",
+    ".yarnrc.yml",
+    "binding.gyp",
 ];
 
 /// Folders whose every file runs on a git event or when the project opens.
@@ -801,6 +823,14 @@ pub(crate) fn is_build_file(rel: &Path) -> bool {
     BUILD_FILES.contains(&name.as_str())
         || name.starts_with("dockerfile.")
         || name.starts_with("settings.gradle")
+        || [
+            "jest.config.",
+            "vite.config.",
+            "vitest.config.",
+            "vitest.workspace",
+        ]
+        .iter()
+        .any(|head| name.starts_with(head))
         || [".sh", ".ps1", ".bat", ".cmd"]
             .iter()
             .any(|ext| name.ends_with(ext))
@@ -2603,6 +2633,7 @@ mod write_tests {
             "package.json",
             "pyproject.toml",
             "setup.py",
+            "Cargo.lock",
             "tests/conftest.py",
             "go.mod",
             "run.sh",
@@ -2616,7 +2647,6 @@ mod write_tests {
         }
         for input in [
             "src/main.rs",
-            "Cargo.lock",
             "README.md",
             ".github/CODEOWNERS",
             "workflows/ci.yml",

@@ -10,6 +10,11 @@ baseline.
 
 ## [Unreleased]
 
+### Changed
+
+- **A command cannot create a repository.** In a chat folder with no `.git`, `run_command` now reserves the name while it runs, so nothing it runs can leave a `.git` with a hook for your own git to run later. Run `git init` yourself, in a terminal.
+- **More files count as build files.** Lockfiles, the settings of the Rust, Node, Python and Go tools and of the test runners, `.npmrc`, `.yarnrc` and `binding.gyp` now carry the warning in the batch review, and a batch with one of them always opens it.
+
 ### Added
 
 - **A running command shows what it is doing.** Under the `run_command` call the chat shows how long the command has run and its last 5 lines, cleaned and redacted like the result, without a pane. The quit question names a command that is running, and a cancelled one says it was stopped. What the model receives does not change.
