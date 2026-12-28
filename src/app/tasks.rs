@@ -27,6 +27,7 @@ use crate::core::tasks::{
 use std::{cell::RefCell, collections::VecDeque};
 use unicode_width::UnicodeWidthStr;
 
+mod chat_read;
 mod cleanup;
 mod deps;
 mod launch;
@@ -38,6 +39,8 @@ mod reach;
 mod result;
 mod side;
 mod usage;
+
+pub(crate) use chat_read::ChatRead;
 pub(crate) use launch::{Mark, Opening};
 
 /// What a refused or unbound key says.
@@ -1062,6 +1065,10 @@ impl App {
         reply: &TasksReply,
     ) -> Vec<Effect> {
         self.dirty = true;
+        // A chat's own read of its board is no board's and no launch's.
+        if seq & chat_read::CHAT_READ != 0 && self.board_reads.contains_key(&seq) {
+            return self.on_board_read(seq, repo, reply);
+        }
         // The read of a launch is told apart by its token; an answer to any
         // other read, an older board's included, leaves the launch waiting.
         let own = (self.tasks.as_ref())

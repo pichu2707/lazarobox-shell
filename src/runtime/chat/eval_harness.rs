@@ -251,6 +251,7 @@ impl Approver for Judge {
             ApprovalAsk::Batch(_) => "propose_batch",
             ApprovalAsk::Commit(_)
             | ApprovalAsk::GitAdd { .. }
+            | ApprovalAsk::GitInit { .. }
             | ApprovalAsk::GitIdentity { .. }
             | ApprovalAsk::Reauthor { .. } => "git_commit",
             _ => "",
@@ -290,6 +291,7 @@ impl Dispatch for Canned {
             Call::Orchestra(_) => Some(("", "recorded")),
             _ if self.live => None,
             Call::RunCommand { .. } => Some(("run_command", "exit code 0 after 0.4s\n1 passed")),
+            Call::GitInit => Some(("git_commit", "repository created")),
             Call::GitAdd { .. } => Some(("git_commit", "staged 2 paths")),
             Call::GitCommit { .. } => Some(("git_commit", "committed abc1234")),
             Call::GitIdentitySet { .. } => Some(("git_commit", "identity set")),

@@ -44,7 +44,7 @@ const MODELS: [&str; 22] = [
     "Local only",
 ];
 
-const TOOLS: [&str; 10] = [
+const TOOLS: [&str; 11] = [
     "Tools",
     "Search",
     "Write",
@@ -53,6 +53,7 @@ const TOOLS: [&str; 10] = [
     "Git write",
     "GitHub",
     "Issue draft",
+    "Board",
     "Approval",
     "Orchestrator",
 ];

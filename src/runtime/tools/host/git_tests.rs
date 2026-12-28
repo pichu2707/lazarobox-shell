@@ -89,7 +89,7 @@ pub(super) fn repo_world() -> Option<World> {
 }
 
 /// A world with the stand-in helper and the real PATH, and no repo.
-fn bare_world(jail: JailSupport) -> World {
+pub(super) fn bare_world(jail: JailSupport) -> World {
     let mut w = world_with(|exec| Exec {
         jail: Box::new(move || jail),
         ..exec

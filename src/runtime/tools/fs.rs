@@ -347,6 +347,7 @@ pub fn execute_within(
         | Call::GitDiff { .. }
         | Call::GitLog { .. }
         | Call::GitAdd { .. }
+        | Call::GitInit
         | Call::GitCommit { .. }
         | Call::GitIdentitySet { .. }
         | Call::GitCommitReauthor
@@ -358,6 +359,7 @@ pub fn execute_within(
         | Call::Github(_)
         | Call::IssueDraft(_)
         | Call::MemoryNote(_)
+        | Call::BoardRead
         | Call::NeedsSpecification { .. }
         | Call::Orchestra(_) => Err(Failure::NotReadTool),
     }

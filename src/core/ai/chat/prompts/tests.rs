@@ -753,7 +753,9 @@ fn the_draft_sentence_comes_only_with_the_draft_family() {
     for families in [
         draft,
         draft.with(Family::Write).with(Family::Exec),
-        FamilySet::ALL.without(Family::Orchestra),
+        FamilySet::ALL
+            .without(Family::Orchestra)
+            .without(Family::Board),
     ] {
         let got = with_tools(chat, families);
         assert_eq!(got.matches(DRAFT_OFFER).count(), 1, "{families:?}");
@@ -1213,4 +1215,14 @@ fn a_worker_with_remote_git_hears_how_it_works() {
     ] {
         assert!(!text.contains("git_fetch"), "{text}");
     }
+}
+
+// Spec (chat-board-tools): only a turn with `board_read` hears of it, and
+// that it changes nothing.
+#[test]
+fn a_turn_with_the_board_tool_is_told_it_reads_only() {
+    let without = with_tools("sys", FamilySet::LEGACY);
+    assert!(!without.contains("board read tool"), "{without}");
+    let with = with_tools("sys", FamilySet::LEGACY.with(Family::Board));
+    assert!(with.ends_with(BOARD_OFFER), "{with}");
 }

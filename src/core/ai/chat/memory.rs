@@ -340,6 +340,14 @@ impl ChatState {
         })
     }
 
+    /// A repository was made in the folder: the next send looks for it, as
+    /// for one made by hand.
+    pub fn repo_created(&mut self) {
+        if matches!(self.memory.repo, RepoWatch::Unknown | RepoWatch::Maybe) {
+            self.memory.repo = RepoWatch::Absent;
+        }
+    }
+
     /// Whether a send waits for the look at the folder or for the new notes.
     pub fn repo_gate(&self) -> bool {
         matches!(

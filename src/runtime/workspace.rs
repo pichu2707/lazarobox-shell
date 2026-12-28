@@ -194,6 +194,12 @@ fn inspect(dir: &Path) -> Option<Repo> {
     })
 }
 
+/// The git folder the `.git` file of `dir` names, if it names one.
+pub(super) fn gitdir_at(dir: &Path) -> Option<PathBuf> {
+    let bytes = read_regular(&dir.join(".git"), GIT_FILE_CAP).ok()?;
+    gitdir_of(&String::from_utf8_lossy(&bytes)).map(|path| dir.join(path))
+}
+
 /// The path of the first `gitdir:` line.
 fn gitdir_of(text: &str) -> Option<String> {
     text.lines()

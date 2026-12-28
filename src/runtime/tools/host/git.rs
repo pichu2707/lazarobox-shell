@@ -8,6 +8,7 @@ use std::{
     borrow::Cow,
     ffi::OsString,
     fs,
+    os::unix::fs::MetadataExt,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::Arc,
@@ -21,14 +22,15 @@ use super::{
 use crate::{
     core::ai::{
         chat::{
-            approval::{ApprovalAsk, add_line},
+            approval::{ApprovalAsk, add_line, flat},
             review::CommitReview,
         },
+        memory::local::gitignore,
         memory::redact::redact,
         orchestra::WorkerKey,
         toolchain::{SYSTEM_RX, env::scrub},
         tools::{
-            Call, ToolError,
+            Call, GIT_INIT_DONE, ToolError,
             git::{self as pure, GitError, remote::RemoteOp},
             hint::{Cond, Hint},
             label,
@@ -46,6 +48,12 @@ use crate::{
 
 pub(super) const COULD_NOT: &str = "could not run git";
 pub(super) const NOT_A_REPO: &str = "the project is not a git repository";
+/// [`NOT_A_REPO`] for a turn that can create one.
+pub(super) const NOT_A_REPO_INIT: &str =
+    "the project is not a git repository; call git_init to create one";
+/// How much of the folder and of the branch an init ask shows.
+const INIT_SHOWN: usize = 200;
+const INIT_NOT_ASKED: &str = "the repository was not the one the user approved; ask again";
 pub(super) const NO_GIT: &str =
     "git was not found in a place the sandbox can grant (such as /usr/bin)";
 pub(super) const TOO_OLD: &str = "git is too old (2.32 is needed) or its environment is not usable";
@@ -208,6 +216,7 @@ pub(super) async fn plan(
         });
     }
     match call {
+        Call::GitInit => plan_init(host, scope).await.map(Some),
         Call::GitFetch => super::git_remote::plan_remote(host, scope, RemoteOp::Fetch)
             .await
             .map(Some),
@@ -217,10 +226,15 @@ pub(super) async fn plan(
         Call::GitPush => super::git_remote::plan_remote(host, scope, RemoteOp::Push)
             .await
             .map(Some),
-        Call::GitAdd { paths } => plan_add(host, scope, paths).await.map(Some),
+        Call::GitAdd { paths } => (plan_add(host, scope, paths).await)
+            .map(Some)
+            .map_err(|why| {
+                let known = [NOT_A_REPO, REPO_REFUSED].into_iter().find(|k| *k == why);
+                known.map_or(why, |known| or_init(host, scope, known).to_owned())
+            }),
         Call::GitCommit { message } => (plan_commit(host, scope, message).await)
             .map(Some)
-            .map_err(String::from),
+            .map_err(|why| or_init(host, scope, why).to_owned()),
         Call::GitCommitReauthor => plan_reauthor(host, scope)
             .await
             .map(Some)
@@ -230,6 +244,245 @@ pub(super) async fn plan(
             .map_err(String::from),
         _ => Ok(None),
     }
+}
+
+/// `why`, naming `git_init` when the chat's folder can take a repository and
+/// the turn can create one.
+pub(super) fn or_init(host: &ToolHost, scope: &TurnScope, why: &'static str) -> &'static str {
+    // A plain folder reads as one of these two, by what git finds above it.
+    let no_repo = why == NOT_A_REPO || why == REPO_REFUSED;
+    if !no_repo || !scope.families.contains(Family::GitStage) {
+        return why;
+    }
+    let env = host.scope_env(scope);
+    let free =
+        root_of(&env, &scope.origin).is_ok_and(|(_, root)| init_refusal(&env, &root).is_ok());
+    match free {
+        true => NOT_A_REPO_INIT,
+        false => why,
+    }
+}
+
+/// What stands in a folder where a repository would be looked for.
+enum Occupant {
+    Nothing,
+    Repository,
+    LinkedWorktree,
+    Bare,
+    /// Something in the way that is no repository, said as it is.
+    Junk(&'static str),
+}
+
+/// What `dir` holds as a repository or in the place of one. An empty `.git`
+/// folder is nothing; a `.git` link never is, as git would write wherever it
+/// leads.
+fn occupant(dir: &Path) -> Occupant {
+    let is_bare =
+        || dir.join("HEAD").is_file() && dir.join("objects").is_dir() && dir.join("refs").is_dir();
+    let none = || match is_bare() {
+        true => Occupant::Bare,
+        false => Occupant::Nothing,
+    };
+    let dot_git = dir.join(".git");
+    let Ok(entry) = fs::symlink_metadata(&dot_git) else {
+        return none();
+    };
+    let Ok(meta) = fs::metadata(&dot_git) else {
+        return match entry.is_symlink() {
+            true => Occupant::Junk("is a link to nothing"),
+            false => Occupant::Junk("is a file or folder that cannot be read"),
+        };
+    };
+    let complete = |git: &Path| {
+        git.join("HEAD").is_file() && git.join("objects").is_dir() && git.join("refs").is_dir()
+    };
+    if entry.is_symlink() {
+        return match meta.is_dir() && complete(&dot_git) {
+            true => Occupant::Repository,
+            false => Occupant::Junk("is a link"),
+        };
+    }
+    if meta.is_dir() {
+        if fs::read_dir(&dot_git).is_ok_and(|mut e| e.next().is_none()) {
+            return none();
+        }
+        return match complete(&dot_git) {
+            true => Occupant::Repository,
+            false => Occupant::Junk("is a folder that is not a complete git repository"),
+        };
+    }
+    let named = meta
+        .is_file()
+        .then(|| crate::runtime::workspace::gitdir_at(dir))
+        .flatten();
+    match named.is_some_and(|git| git.join("HEAD").is_file()) {
+        true if crate::runtime::workspace::verified_common(dir, 4096).is_some() => {
+            Occupant::LinkedWorktree
+        }
+        true => Occupant::Repository,
+        false => Occupant::Junk("is a file that names no repository"),
+    }
+}
+
+/// The home folder, resolved.
+fn real_home(env: &crate::runtime::tools::ToolEnv) -> Option<PathBuf> {
+    env.home.as_ref().and_then(|h| fs::canonicalize(h).ok())
+}
+
+/// Why no repository can be created in `root`, the chat's real folder, and
+/// what to do.
+pub(super) fn init_refusal(
+    env: &crate::runtime::tools::ToolEnv,
+    root: &Path,
+) -> Result<(), String> {
+    let here = super::files::chat_folder(env);
+    let concrete = crate::runtime::folder::probe(env, root)
+        .is_ok_and(|p| p.verdict == crate::core::ai::chat::folder::Verdict::Concrete);
+    if !concrete {
+        return Err(format!(
+            "{here} cannot take a repository made from the chat: it is too broad or outside your home folder; ask the user to run /cd <project folder>, then call git_init"
+        ));
+    }
+    // The home folder and what is above it are never a project: a dotfiles
+    // repository there does not take this folder.
+    let home = real_home(env);
+    let below_home = |dir: &&Path| home.as_deref() != Some(*dir);
+    for dir in root.ancestors().take_while(below_home) {
+        let at = dir.display();
+        let is = match occupant(dir) {
+            Occupant::Nothing => continue,
+            Occupant::Repository => format!("is already in a git repository at {at}"),
+            Occupant::LinkedWorktree => {
+                format!("is a linked worktree of a repository, at {at}")
+            }
+            Occupant::Bare => format!("is in a bare repository at {at}"),
+            Occupant::Junk(what) => {
+                return Err(format!(
+                    "{here} cannot take a repository: {at}/.git {what}; nothing was created: the user moves it away or removes it, then call git_init"
+                ));
+            }
+        };
+        return Err(format!(
+            "{here} {is}; nothing was created: use git_add and git_commit there"
+        ));
+    }
+    Ok(())
+}
+
+/// What to add to a failed `git_init` about the `.git` it left in `root`.
+/// Nothing is deleted: a folder there may no longer be the one git made.
+pub(super) fn left_behind(root: &Path) -> String {
+    let dot_git = root.join(".git");
+    if !fs::read_dir(&dot_git).is_ok_and(|mut entries| entries.next().is_some()) {
+        return String::new();
+    }
+    let at = flat(&dot_git.to_string_lossy(), INIT_SHOWN).0;
+    format!(
+        "; {at} is left incomplete and nothing was deleted: the user can remove it, then call git_init"
+    )
+}
+
+/// The folder at `root` as it is now: its path, device and inode.
+fn folder_at(root: &Path) -> Result<(PathBuf, u64, u64), String> {
+    let meta = fs::symlink_metadata(root).map_err(|_| INIT_NOT_ASKED)?;
+    if !meta.is_dir() {
+        return Err(INIT_NOT_ASKED.to_owned());
+    }
+    Ok((root.to_path_buf(), meta.dev(), meta.ino()))
+}
+
+/// The run context of a `git_init`, once its folder can take a repository.
+async fn init_context(host: &ToolHost, scope: &TurnScope) -> Result<Ctx, String> {
+    let key = scope.git_key().ok_or(COULD_NOT)?;
+    let helper = host.exec.helper.clone().ok_or(COULD_NOT)?;
+    let parent = scratch_parent(host).ok_or(COULD_NOT)?;
+    let read = host.exec.read.clone();
+    let unreported = host.exec.sink(key);
+    let (env, origin, home) = (
+        host.scope_env(scope),
+        scope.origin.clone(),
+        host.home.clone(),
+    );
+    tokio::task::spawn_blocking(move || {
+        let ctx = context(&*read, &env, &origin, home, parent, helper, unreported)?;
+        init_refusal(&env, &ctx.root)?;
+        Ok(ctx)
+    })
+    .await
+    .map_err(|_| COULD_NOT)?
+}
+
+/// The branch a `git_init` would start on, refused when git would not take it.
+async fn init_branch(host: &ToolHost, ctx: &Ctx) -> Result<String, String> {
+    let read = &*host.exec.read;
+    let branch = runtime::default_branch(ctx, read)
+        .await
+        .map_err(fault_text)?;
+    if runtime::valid_branch(ctx, read, &branch)
+        .await
+        .map_err(fault_text)?
+    {
+        return Ok(branch);
+    }
+    Err(format!(
+        "your git setting init.defaultBranch is \"{}\", which is not a valid branch name; nothing was created: the user fixes it with git config --global init.defaultBranch main, then call git_init",
+        flat(&branch, INIT_SHOWN).0
+    ))
+}
+
+/// The ask of a `git_init`: the folder and the branch it would start on.
+async fn plan_init(host: &ToolHost, scope: &TurnScope) -> Result<ApprovalAsk, String> {
+    let ctx = init_context(host, scope).await?;
+    let branch = init_branch(host, &ctx).await?;
+    let home = real_home(&host.scope_env(scope));
+    Ok(ApprovalAsk::GitInit {
+        folder: flat(&ctx.root.to_string_lossy(), INIT_SHOWN).0,
+        branch: flat(&branch, INIT_SHOWN).0,
+        dotfiles: home.is_some_and(|home| matches!(occupant(&home), Occupant::Repository)),
+        at: folder_at(&ctx.root)?,
+        worker: worker_of(scope),
+    })
+}
+
+/// The approved `git_init`: everything is checked again, then lazarobox runs
+/// it itself, and keeps its own `.lzr/` out of the new repository.
+async fn init(
+    host: &ToolHost,
+    scope: &TurnScope,
+    reviewed: Option<ApprovalAsk>,
+) -> Result<(Outcome, ToolStatus, String), String> {
+    let Some(ApprovalAsk::GitInit { branch, at, .. }) = reviewed else {
+        return Err(INIT_NOT_ASKED.to_owned());
+    };
+    let ctx = init_context(host, scope).await?;
+    let now = init_branch(host, &ctx).await?;
+    // Last before the run: the same folder, not one now at its path.
+    if flat(&now, INIT_SHOWN).0 != branch || folder_at(&ctx.root)? != at {
+        return Err(INIT_NOT_ASKED.to_owned());
+    }
+    let done = runtime::init(&ctx, &*host.exec.read, &now).await;
+    let failed = match &done {
+        Ok(done) if done.ended.exit == Some(0) && !done.ended.timed_out => None,
+        Ok(done) => Some(failed_with(&done.capture.text(), FAILED)),
+        Err(_) => Some(COULD_NOT.to_owned()),
+    };
+    if let Some(why) = failed {
+        return Err(why + &left_behind(&ctx.root));
+    }
+    let root = ctx.root.clone();
+    let ignored = tokio::task::spawn_blocking(move || {
+        (root.join(".lzr").is_dir()).then(|| gitignore::ensure(&root).line())
+    })
+    .await
+    .map_err(|_| COULD_NOT)?;
+    let mut text = format!(
+        "created a git repository on branch {branch}, with no hooks; git_add and git_commit work now"
+    );
+    if let Some(line) = ignored.flatten() {
+        text.push('\n');
+        text.push_str(&line);
+    }
+    Ok(ended(ToolStatus::Ok, text, GIT_INIT_DONE))
 }
 
 /// The files an add of `paths` stages: modified, deleted and new files, the
@@ -377,7 +630,9 @@ pub(super) async fn run(
     // An add or a commit holds the lock from here: a commit's recheck of the
     // index and its `git commit` never interleave with an add (#986).
     let _writing = match call {
-        Call::GitAdd { .. } | Call::GitCommit { .. } => Some(host.git_write.lock().await),
+        Call::GitAdd { .. } | Call::GitCommit { .. } | Call::GitInit => {
+            Some(host.git_write.lock().await)
+        }
         _ => None,
     };
     if let Err(why) = ready(host, scope).await {
@@ -394,7 +649,11 @@ pub(super) async fn run(
         Call::GitBranchDelete { branch, force } => {
             branch_delete(host, scope, (branch, *force), reviewed, &nonce).await
         }
-        _ => go(host, scope, call, &nonce).await,
+        Call::GitInit => match init(host, scope, reviewed).await {
+            Ok(done) => Ok(done),
+            Err(why) => Ok(fail(&why)),
+        },
+        _ => (go(host, scope, call, &nonce).await).map_err(|why| or_init(host, scope, why)),
     };
     result.unwrap_or_else(fail)
 }

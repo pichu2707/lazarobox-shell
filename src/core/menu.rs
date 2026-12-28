@@ -744,6 +744,7 @@ pub static TOOLS_SECTION: Section = Section {
         // and these tools only read. The row has its own hint (`GITHUB_HINT`).
         family!("GitHub", Github, "github", 66, false, None),
         family!("Issue draft", IssueDraft, "issue_draft", 67, false, None),
+        family!("Board", Board, "board", 68, false, None),
         Item {
             label: "Approval",
             kind: ItemKind::Draft(AiChoice {

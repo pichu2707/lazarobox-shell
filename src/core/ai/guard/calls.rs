@@ -57,6 +57,7 @@ pub fn reaches_network(call: &Call) -> bool {
         | Call::GitDiff { .. }
         | Call::GitLog { .. }
         | Call::GitAdd { .. }
+        | Call::GitInit
         | Call::GitCommit { .. }
         | Call::GitIdentitySet { .. }
         | Call::GitCommitReauthor
@@ -66,7 +67,8 @@ pub fn reaches_network(call: &Call) -> bool {
         | Call::GitPush
         | Call::Orchestra(_)
         | Call::Github(_)
-        | Call::MemoryNote(_) => false,
+        | Call::MemoryNote(_)
+        | Call::BoardRead => false,
     }
 }
 

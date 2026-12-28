@@ -1142,7 +1142,7 @@ fn l_opens_view_on_chat_tile() {
         .map(|l| l.split_whitespace().collect())
         .collect();
     // Rows that are off come first, then the one that is on.
-    let expect: [&[&str]; 11] = [
+    let expect: [&[&str]; 12] = [
         &["item", "menu", "loadout", "effective", "why"],
         &["search", "off", "on", "off", "menu"],
         &["write", "off", "off", "off", "menu"],
@@ -1152,6 +1152,7 @@ fn l_opens_view_on_chat_tile() {
         &["github", "off", "off", "off", "menu"],
         &["issue_draft", "on", "off", "off", "loadout"],
         &["memory", "off", "off", "off", "menu"],
+        &["board", "off", "off", "off", "menu"],
         &["pane", "on", "off", "off", "loadout"],
         &["read", "on", "on", "on"],
     ];
@@ -1456,7 +1457,7 @@ fn a_short_view_says_how_many_rows_it_does_not_show() {
     let more: usize = more.trim().parse().expect("a count");
     assert_eq!(
         shown + more,
-        10,
+        11,
         "every family row is shown or counted: {text}"
     );
 }
