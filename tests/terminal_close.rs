@@ -73,9 +73,23 @@ impl Home {
         self.run(command)
     }
 
-    fn run(&self, mut command: Command) -> PtyHost {
+    fn run(&self, command: Command) -> PtyHost {
+        self.run_shell(command, PANE_SHELL)
+    }
+
+    fn run_shell(&self, command: Command, pane: &str) -> PtyHost {
+        let mut host = self.spawn(command, pane);
+        host.read_until("frame with a hidden cursor", |text| {
+            text.split_once(READY)
+                .is_some_and(|(_, after)| after.contains(HIDE_CURSOR))
+        });
+        host
+    }
+
+    /// Starts `command` in this home without waiting for a first frame.
+    fn spawn(&self, mut command: Command, pane: &str) -> PtyHost {
         let shell = self.0.join("pane-shell");
-        fs::write(&shell, PANE_SHELL).unwrap();
+        fs::write(&shell, pane).unwrap();
         fs::set_permissions(&shell, fs::Permissions::from_mode(0o700)).unwrap();
         command
             .current_dir(&self.0)
@@ -88,12 +102,7 @@ impl Home {
             .env("XDG_DATA_HOME", self.0.join(".local/share"))
             .env("XDG_STATE_HOME", self.0.join(".local/state"))
             .env("XDG_CACHE_HOME", self.0.join(".cache"));
-        let mut host = PtyHost::spawn(command);
-        host.read_until("frame with a hidden cursor", |text| {
-            text.split_once(READY)
-                .is_some_and(|(_, after)| after.contains(HIDE_CURSOR))
-        });
-        host
+        PtyHost::spawn(command)
     }
 }
 
@@ -123,8 +132,8 @@ fn closing_the_terminal_ends_without_a_panic_or_an_abort() {
     let status = host.wait();
 
     assert_eq!(status.signal(), None, "{status:?}");
-    // 101 is a panic; the loop may end with an error (1) or cleanly (0).
-    assert!(matches!(status.code(), Some(0 | 1)), "{status:?}");
+    // 101 is a panic. A write that meets the closed terminal is no error (1).
+    assert_eq!(status.code(), Some(0), "{status:?}");
 }
 
 #[test]
@@ -159,9 +168,9 @@ fn assert_quit_work_done(home: &Home) {
 fn closing_idle_without_sighup(name: &str, script: &str) {
     let home = Home::new(name);
     let mut host = home.start_without_sighup(script);
-    // A redraw still to come would fail and end the loop by itself. The only
-    // one is the first-run prefix check giving up, so answer it: Ctrl+Space,
-    // then Esc.
+    // A redraw still to come would end the loop by itself, and the input
+    // thread would not be the one to notice. The first-run prefix check giving
+    // up is one, so answer it: Ctrl+Space, then Esc.
     host.send(b"\0");
     host.read_until("the prefix mode", |text| text.contains("PREFIX"));
     host.send(b"\x1b");
@@ -188,6 +197,57 @@ fn closing_the_terminal_without_sighup_or_a_tty_on_stdin_runs_the_quit_work() {
     closing_idle_without_sighup("no-sighup-stdin", &script);
 }
 
+/// A pane that prints for as long as it lives.
+fn printing_pane() -> String {
+    let pane = PANE_SHELL.replace(
+        "LZRREADY'\nexec sleep 120",
+        "LZRREADY'\ni=0; while :; do i=$((i+1)); echo $i; sleep 0.01; done",
+    );
+    assert_ne!(pane, PANE_SHELL);
+    pane
+}
+
+/// Output that keeps coming redraws after the close, so a write fails before
+/// the hangup is noticed: that is the hangup too, not an error.
+#[test]
+fn closing_the_terminal_while_a_pane_prints_is_not_an_error() {
+    let pane = printing_pane();
+    for attempt in 0..5 {
+        let home = Home::new(&format!("printing-{attempt}"));
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", NO_SIGHUP, env!("CARGO_BIN_EXE_lazarobox-shell")]);
+        let mut host = home.run_shell(command, &pane);
+
+        host.close();
+        let status = host.wait();
+
+        assert_eq!(status.code(), Some(0), "attempt {attempt}: {status:?}");
+        assert_quit_work_done(&home);
+    }
+}
+
+/// An error with the terminal still there is not the hangup: it stays one.
+/// Here the output goes down a pipe whose reader leaves early.
+#[test]
+fn an_error_with_the_terminal_still_there_exits_1_and_says_why() {
+    let home = Home::new("write-error");
+    let mut command = Command::new("/bin/sh");
+    let script =
+        r#"{ "$0" 2> "$HOME/stderr"; echo $? > "$HOME/status"; } | head -c 20000 > /dev/null"#;
+    command.args(["-c", script, env!("CARGO_BIN_EXE_lazarobox-shell")]);
+    let mut host = home.spawn(command, &printing_pane());
+
+    host.wait();
+
+    let log = fs::read_to_string(home.0.join("stderr")).unwrap_or_default();
+    let status = fs::read_to_string(home.0.join("status")).unwrap_or_default();
+    assert_eq!(status.trim(), "1", "{log}");
+    assert!(
+        log.contains("Error:") && log.contains("Broken pipe"),
+        "{log}"
+    );
+}
+
 /// Input that arrives right before the close can leave the event loop itself,
 /// not its input thread, to meet the dead terminal. Which one does is a race,
 /// so it is run several times with the close at different moments.
@@ -203,11 +263,7 @@ fn closing_the_terminal_during_input_without_sighup_runs_the_quit_work() {
         host.close();
         let status = host.wait();
 
-        // A redraw may meet the closed terminal first (1).
-        assert!(
-            matches!(status.code(), Some(0 | 1)),
-            "attempt {attempt}: {status:?}"
-        );
+        assert_eq!(status.code(), Some(0), "attempt {attempt}: {status:?}");
         assert_quit_work_done(&home);
     }
 }

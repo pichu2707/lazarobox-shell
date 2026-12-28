@@ -122,6 +122,15 @@ impl ChatState {
         });
     }
 
+    /// The program of call `id` is over: nothing of it is running.
+    pub(super) fn tool_ended(&mut self, id: CallId) {
+        self.keeping_view(|chat| {
+            if let Some(row) = chat.tool_row(id) {
+                row.live = None;
+            }
+        });
+    }
+
     /// Since when the running command of the chat runs.
     pub fn live_since(&self) -> Option<Instant> {
         Some(self.running_row()?.live.as_ref()?.since)

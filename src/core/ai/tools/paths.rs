@@ -797,10 +797,13 @@ const BUILD_FILES: &[&str] = &[
     ".yarnrc",
     ".yarnrc.yml",
     "binding.gyp",
+    // Run by a shell or an agent when the folder is opened.
+    ".envrc",
+    ".mcp.json",
 ];
 
 /// Folders whose every file runs on a git event or when the project opens.
-const BUILD_DIRS: &[&str] = &[".husky", ".githooks", ".devcontainer"];
+const BUILD_DIRS: &[&str] = &[".husky", ".githooks", ".devcontainer", ".claude", ".lzr"];
 
 /// Where a write may land: the real path, and whether it is a build file.
 #[derive(Clone, PartialEq, Eq, Debug)]

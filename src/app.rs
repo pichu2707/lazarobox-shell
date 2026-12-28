@@ -423,6 +423,8 @@ pub enum AppEvent {
     ProbeTick,
     /// `Effect::SaveProbe` failed; the error is the one reason, safe to show.
     ProbeSaveFailed(String),
+    /// What a dropped command of the chat of a pane changed.
+    FilesLeft(PaneId, Vec<String>),
 }
 
 /// How the menu closed.
@@ -2659,6 +2661,15 @@ impl App {
                 effects
             }
             AppEvent::Chat(id, turn, event) => self.on_chat(id, turn, event),
+            AppEvent::FilesLeft(pane, lines) => {
+                let Some(chat) = self.panes.get_mut(&pane).and_then(PaneState::chat_mut) else {
+                    return Vec::new();
+                };
+                for line in lines {
+                    chat.push_system_line(line);
+                }
+                self.store_effects(pane)
+            }
             AppEvent::Memory(reply) => self.on_memory_reply(&reply),
             AppEvent::LocalMemory(reply) => self.on_local_reply(&reply),
             AppEvent::RepoChecked { pane, cwd, found } => self.on_repo_checked(pane, &cwd, found),

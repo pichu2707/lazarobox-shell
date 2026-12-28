@@ -29,7 +29,7 @@ pub fn go_on(text: &str) -> Option<(&'static str, &'static str)> {
         Some((EMPTY_NOTICE, EMPTY_REMINDER))
     } else if announced_step(text) {
         Some((NEXT_STEP_NOTICE, NEXT_STEP_REMINDER))
-    } else if signed_off(text) {
+    } else if signed_off(text) && !handed_over(text) {
         Some((STOPPED_NOTICE, STOPPED_REMINDER))
     } else {
         None
@@ -140,6 +140,142 @@ fn signed_off(text: &str) -> bool {
     SIGN_OFFS
         .iter()
         .any(|sign_off| words.starts_with(&format!(" {sign_off} ")))
+}
+
+/// What after a sign-off hands finished work over, or only offers help, as
+/// [`words`] has it. The whole rest of the sentence, nothing more.
+const HAND_OVERS: &[&str] = &[
+    "review",
+    "your review",
+    "your feedback",
+    "the next task",
+    "your next task",
+    "use",
+    "help",
+    "help with anything else",
+    "assist with your next task",
+    "revisar",
+    "tu revisión",
+    "usar",
+    "la siguiente tarea",
+    "ayudarte",
+];
+
+/// Whole statements that the work is done, lowercased.
+const DONE: &[&str] = &[
+    "done",
+    "all done",
+    "finished",
+    "committed",
+    "changes committed",
+    "commit created",
+    "tests pass",
+    "the tests pass",
+    "all tests pass",
+    "all the tests pass",
+    "tests passed",
+    "all tests passed",
+    "the script is complete",
+    "the task is complete",
+    "hecho",
+    "todo hecho",
+    "terminado",
+    "script terminado",
+    "commit hecho",
+    "commit creado",
+    "tests en verde",
+    "los tests pasan",
+    "todos los tests pasan",
+];
+
+/// The courtesy closings that may follow a hand-over, whole, as [`words`] has
+/// them. A longer one may admit what is left.
+const WHOLE_CLOSINGS: &[&str] = &[
+    "let me know if you need anything",
+    "let me know if you need anything else",
+    "let me know if you have any questions",
+    "let me know if there's anything else",
+    "let me know if there is anything else",
+    "feel free to ask",
+    "hope this helps",
+    "hope that helps",
+    "i hope this helps",
+    "happy to help",
+    "have a great day",
+    "have a nice day",
+    "si necesitas algo más",
+    "si necesitas algo más dímelo",
+    "si necesitas algo más avísame",
+    "no dudes en preguntar",
+    "espero que te sirva",
+    "quedo atento",
+    "quedo atenta",
+];
+
+/// The emoji that are only good news, with what modifies them.
+fn is_good_news(c: char) -> bool {
+    matches!(
+        c,
+        '✅' | '✔'
+            | '✨'
+            | '🎉'
+            | '🚀'
+            | '👍'
+            | '😊'
+            | '🙂'
+            | '💪'
+            | '🙌'
+            | '\u{FE0F}'
+            | '\u{1F3FB}'..='\u{1F3FF}'
+    )
+}
+
+/// Whether a sign-off only hands finished work to the user: its sentence is one
+/// of the [`HAND_OVERS`], and everything before it is made of [`DONE`]
+/// statements and nothing else. It is a list of what is known to be safe, not
+/// of what is not: any other word, mark, list or code block keeps the reminder.
+fn handed_over(text: &str) -> bool {
+    // Any other symbol, a cross or an hourglass, takes back what is said.
+    if !text
+        .chars()
+        .all(|c| c.is_ascii() || c.is_alphanumeric() || is_good_news(c))
+    {
+        return false;
+    }
+    let mut text = without_tail(text);
+    let mut last = last_sentence(text);
+    while WHOLE_CLOSINGS.contains(&words(last).trim()) {
+        let start = text.trim_end_matches(['.', '!']).len() - last.len();
+        text = without_tail(&text[..start]);
+        last = last_sentence(text);
+    }
+    let plain = |c: char| {
+        c.is_alphanumeric() || c.is_whitespace() || ".!?,*'".contains(c) || is_good_news(c)
+    };
+    if !last.chars().all(plain) {
+        return false;
+    }
+    let offered = words(last);
+    let hands_over = SIGN_OFFS.iter().any(|sign_off| {
+        offered
+            .strip_prefix(&format!(" {sign_off} "))
+            .is_some_and(|rest| HAND_OVERS.contains(&rest.trim_end()))
+    });
+    let is_done = |clause: &str| {
+        DONE.contains(&clause)
+            || clause
+                .strip_prefix("committed as ")
+                .is_some_and(|id| id.len() >= 4 && id.chars().all(|c| c.is_ascii_hexdigit()))
+    };
+    // `last` comes without its closing `.` or `!`.
+    let start = text.trim_end_matches(['.', '!']).len() - last.len();
+    let before = text[..start].to_lowercase();
+    let mut clauses = before
+        .split(['.', '!', ':', ';', ',', '\n'])
+        .map(|clause| without_tail(clause.trim().trim_matches('*')).trim())
+        .filter(|clause| !clause.is_empty() && !clause.chars().all(is_pictograph))
+        .peekable();
+    hands_over && clauses.peek().is_some() && clauses.all(is_done)
 }
 
 /// `text` without what trails the last real sentence, from a closed set:
@@ -389,6 +525,129 @@ mod tests {
             "Done: committed as abc123.",
         ] {
             assert_eq!(go_on(text), None, "{text}");
+        }
+    }
+
+    // #441: the reminder is dropped only for an answer that says, whole, that
+    // the work is done and then hands it over.
+    #[test]
+    fn a_hand_over_after_only_done_statements_is_left_alone() {
+        for text in [
+            "All tests pass. Ready for review.",
+            "Committed as abc123. Ready for the next task.",
+            "The script is complete. Ready to use!",
+            "Todo hecho: tests en verde. Listo para revisar.",
+            "Done. Ready to help with anything else! 🚀",
+            "**Done.** All tests passed.\n\nReady for your review.",
+            "Los tests pasan. Commit creado. Listo para revisar.",
+            "Tests pass, changes committed. Ready for review. Let me know if you need anything else.",
+        ] {
+            assert_eq!(go_on(text), None, "{text}");
+        }
+    }
+
+    // Never worse than without the exclusion: anything else still reminds.
+    #[test]
+    fn a_hand_over_with_anything_else_before_it_still_reminds() {
+        let before = [
+            "The tests still need to be run.",
+            "I haven't committed yet.",
+            "I'm about to run the tests.",
+            "Now running the tests...",
+            "Tests will follow.",
+            "Still to do: run pytest.",
+            "Todavía no he hecho el commit.",
+            "Ahora ejecutaré los tests.",
+            "Próximo paso: ejecutar pytest.",
+            "I will now run the tests.\n```\npytest\n```",
+            "I'll run the tests now. Would that be okay?",
+            "TODO:\n- [ ] run pytest",
+            "## Siguientes pasos:\n- Crear los tests",
+            "Falta:\n```\ngit commit -m done\n```",
+            "I will now run the tests.",
+            "Ahora voy a hacer el commit.",
+            "I still need to commit.",
+            "Next: run pytest.",
+            "Falta hacer el commit.",
+            "Pending:\n- commit the change\n- push it",
+            "Not done.",
+            "Almost done.",
+            "Done?",
+            "Done.\n- [ ] done",
+            "Done.\n```\ndone\n```",
+            "Pending: done.",
+        ];
+        let sign_offs = [
+            "Ready for review.",
+            "Listo para revisar.",
+            "Ready to help!",
+            "Listo para ayudarte.",
+        ];
+        for text in before {
+            for sign_off in sign_offs {
+                let answer = format!("{text}\n{sign_off}");
+                assert!(go_on(&answer).is_some(), "{answer}");
+            }
+        }
+        for text in [
+            "Ready for review.",
+            "Ready to help with anything else!",
+            "Done. Ready to commit.",
+            "Done. Ready for next steps.",
+            "Done. Ready for review?  Ready for commit.",
+            "Done. Ready to help commit the changes.",
+            "Done. Ready to assist once you run the migration.",
+            "Hecho. Listo para ayudarte a hacer el commit.",
+            "Done. Ready for review once I commit.",
+            "Done. Ready for review (not committed yet).",
+        ] {
+            assert!(go_on(text).is_some(), "{text}");
+        }
+        assert_eq!(go_on("Done. Ready for review?"), None);
+    }
+
+    // #441: a mark that says it failed or waits is no decoration.
+    #[test]
+    fn a_hand_over_with_an_emoji_that_is_not_good_news_still_reminds() {
+        for text in [
+            "Commit created ❌\nTests pass ✅\nReady for review.",
+            "Tests pass ❌\nReady for review.",
+            "Commit hecho ❌. Listo para revisar.",
+            "Committed: ❌. Ready for review.",
+            "Done. Ready for review ⚠️",
+            "Done ⏳. Ready for review.",
+            "Done. Ready for review :(",
+        ] {
+            assert!(go_on(text).is_some(), "{text}");
+        }
+        assert_eq!(go_on("Tests pass ✅\nDone 🎉. Ready for review. 👍🏽"), None);
+    }
+
+    // #441: only a whole known closing may follow the hand-over.
+    #[test]
+    fn a_closing_that_admits_something_still_reminds() {
+        for text in [
+            "Done. Ready for review. Let me know if you want me to fix the two failing tests.",
+            "Tests pass. Ready for review. Let me know if you'd like me to commit, I have not done it yet.",
+            "Hecho. Listo para revisar. Si necesitas que escriba los tests que faltan, dímelo.",
+        ] {
+            assert!(go_on(text).is_some(), "{text}");
+        }
+        for text in [
+            "Done. Ready for review. Let me know if you have any questions. Hope this helps!",
+            "Hecho. Listo para revisar. Si necesitas algo más, dímelo.",
+        ] {
+            assert_eq!(go_on(text), None, "{text}");
+        }
+    }
+
+    // #441: a commit is named by at least four hex digits.
+    #[test]
+    fn committed_as_needs_an_id() {
+        assert_eq!(go_on("Committed as abcd. Ready for review."), None);
+        for id in ["abc", "a", "soon", "face it"] {
+            let text = format!("Committed as {id}. Ready for review.");
+            assert!(go_on(&text).is_some(), "{text}");
         }
     }
 

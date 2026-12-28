@@ -88,7 +88,13 @@ impl ToolHost {
         use crate::runtime::tools::host::files::lock_set;
         lock_set(&self.exec.approved).retain(|(chat, ..)| chat.pane() != pane);
         lock_set(&self.exec.changed).remove(&pane);
+        lock_set(&self.exec.left).remove(&pane);
         lock(&self.stages).forget_edited(pane);
+    }
+
+    /// Where to say what a dropped run changed; the first one set stays.
+    pub(crate) fn tell_files(&self, tell: super::exec::Tell) {
+        let _ = self.exec.tell.set(tell);
     }
 
     /// The oldest orphan of `pane` for the user to review, one batch at a
