@@ -1991,3 +1991,19 @@ fn after_git_init_the_next_send_looks_at_the_folder_again() {
     type_text(&mut a, "again");
     assert_eq!(press_enter(&mut a), vec![check_repo()]);
 }
+
+// A second window still lists a note the first one deleted.
+#[test]
+fn a_delete_of_a_note_already_gone_says_so_on_the_panel_and_drops_it() {
+    use crate::core::ai::memory::local::port::NOTE_GONE;
+    let mut a = open_panel_on_two_notes();
+    a.update(AppEvent::LocalMemory(LocalReply::NoteFailed {
+        pane: chat_id(),
+        id: "n-2".into(),
+        store: "/srv/app".into(),
+        change: Change::Deleted,
+        reason: NOTE_GONE.into(),
+    }));
+    assert_eq!(panel(&a).and_then(|v| v.note()), Some(NOTE_GONE));
+    assert_eq!(panel(&a).map(|v| v.rows().len()), Some(1));
+}

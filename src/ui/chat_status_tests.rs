@@ -257,6 +257,7 @@ fn memory_ai() -> AiConfig {
     ai.memory = crate::core::ai::config::MemoryConfig {
         enabled: true,
         acknowledged: true,
+        mirror_acknowledged: true,
         ..Default::default()
     };
     ai

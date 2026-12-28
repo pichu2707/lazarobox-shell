@@ -9,6 +9,7 @@ use crate::core::ai::chat::{
     summary::SUMMARY_BUSY,
     yank,
 };
+use crate::core::ai::memory::local::port::LocalCmd;
 use crate::core::ai::memory::{port::Reason, reply::ProjectError};
 
 /// What a delete of a conversation says under local-only mode.
@@ -180,6 +181,18 @@ impl App {
     /// `on_memory_reply` for what the chat itself asked.
     fn on_chat_memory_reply(&mut self, reply: &MemReply) -> Vec<Effect> {
         match reply {
+            // The ledger takes it whether or not the pane is still there.
+            MemReply::Mirrored {
+                pane,
+                root,
+                outcomes,
+            } => {
+                return vec![Effect::LocalMemory(LocalCmd::Mirrored {
+                    pane: *pane,
+                    root: root.clone(),
+                    outcomes: outcomes.clone(),
+                })];
+            }
             MemReply::ServerOffer(offer) => return self.on_server_offer(offer),
             MemReply::Server(outcome) => return self.on_server_outcome(outcome),
             // The worker says once why it cannot offer a server; the pane's
@@ -299,7 +312,10 @@ impl App {
                 let links = self.link_effects(id);
                 return self.with_waiting_sends(links);
             }
-            MemReply::Health { .. } | MemReply::Server(_) | MemReply::ServerOffer(_) => {}
+            MemReply::Mirrored { .. }
+            | MemReply::Health { .. }
+            | MemReply::Server(_)
+            | MemReply::ServerOffer(_) => {}
         }
         Vec::new()
     }
@@ -334,7 +350,9 @@ impl App {
                 Readiness::Unknown | Readiness::Resolving { .. } => {}
             }
         }
-        self.on_project(id, result)
+        let mut effects = self.on_project(id, result);
+        effects.extend(self.mirror_notes(id));
+        effects
     }
 
     /// Memory cannot be used: a pane waiting for its project or its context

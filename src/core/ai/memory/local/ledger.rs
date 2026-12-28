@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, path::Path};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use super::note::LocalNote;
+use super::{mirror::Mirrored, note::LocalNote};
 
 /// Why a ledger file cannot be used.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -30,6 +30,8 @@ pub struct Ledger {
     pub trust: Option<bool>,
     /// `{id: content hash}` of the foreign notes the user trusted.
     pub trusted: BTreeMap<String, String>,
+    /// `{id: copy}` of the notes mirrored to engram.
+    pub mirrored: BTreeMap<String, Mirrored>,
     extra: Map<String, Value>,
 }
 
@@ -62,7 +64,18 @@ impl Ledger {
             Some(Value::Object(map)) => map,
             Some(_) => return Err(LedgerError::Damaged),
         };
+        // Only a record of what was sent: an entry that cannot be read is
+        // dropped, never a reason to distrust the notes. Sent again, it updates
+        // the same observation by its topic key.
+        let mirrored = match root.remove("mirrored") {
+            Some(Value::Object(map)) => map
+                .into_iter()
+                .filter_map(|(id, entry)| Some((id, read_mirrored(&entry)?)))
+                .collect(),
+            _ => BTreeMap::new(),
+        };
         let mut ledger = Ledger {
+            mirrored,
             own: BTreeMap::new(),
             trust,
             trusted: BTreeMap::new(),
@@ -88,6 +101,14 @@ impl Ledger {
         }
         if !self.trusted.is_empty() {
             root.insert("trusted".to_owned(), json!(self.trusted));
+        }
+        if !self.mirrored.is_empty() {
+            let entries: Map<String, Value> = self
+                .mirrored
+                .iter()
+                .map(|(id, m)| (id.clone(), mirrored_json(m)))
+                .collect();
+            root.insert("mirrored".to_owned(), entries.into());
         }
         let mut text = serde_json::to_string_pretty(&Value::Object(root)).unwrap_or_default();
         text.push('\n');
@@ -121,6 +142,28 @@ impl Ledger {
         disk.own.extend(self.own);
         disk
     }
+}
+
+fn read_mirrored(entry: &Value) -> Option<Mirrored> {
+    let text = |key: &str| Some(entry.get(key)?.as_str()?.to_owned());
+    let number = |key: &str| entry.get(key)?.as_u64();
+    Some(Mirrored {
+        sent: text("sent")?,
+        tried: text("tried")?,
+        obs: entry.get("obs").and_then(Value::as_i64),
+        project: text("project")?,
+        title: text("title")?,
+        after: number("after")?,
+        refused: u8::try_from(number("refused")?).ok()?,
+        gone: entry.get("gone")?.as_bool()?,
+    })
+}
+
+fn mirrored_json(m: &Mirrored) -> Value {
+    json!({
+        "sent": m.sent, "tried": m.tried, "obs": m.obs, "project": m.project,
+        "title": m.title, "after": m.after, "refused": m.refused, "gone": m.gone,
+    })
 }
 
 /// The hash a ledger keeps for a note: its canonical JSON.
@@ -227,11 +270,11 @@ mod tests {
 
     #[test]
     fn the_ledger_round_trips_with_its_version_and_keeps_unknown_keys() {
-        let mut ledger = Ledger::parse(r#"{"v":1,"own":{},"mirrored":{"x":1}}"#).unwrap();
+        let mut ledger = Ledger::parse(r#"{"v":1,"own":{},"later":{"x":1}}"#).unwrap();
         ledger.record(&note("a"));
         let text = ledger.to_json();
         assert!(
-            text.contains("\"v\": 1") && text.contains("\"mirrored\""),
+            text.contains("\"v\": 1") && text.contains("\"later\""),
             "{text}"
         );
         assert_eq!(Ledger::parse(&text), Ok(ledger));

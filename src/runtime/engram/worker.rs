@@ -4,6 +4,13 @@
 //! session is always registered before the note that needs it. The worker is
 //! generic over a `Transport`, so its logic is tested against a scripted fake.
 
+use crate::core::ai::memory::{
+    local::{
+        mirror::{Outcome, Plan},
+        port::Root,
+    },
+    slug::MIRROR_PREFIX,
+};
 use std::{
     collections::{HashMap, HashSet},
     panic::AssertUnwindSafe,
@@ -27,7 +34,7 @@ use crate::{
                 context::ContextBlock,
                 health::{Health, classify_health},
                 offer::{self, Binary, Decision, Facts, Offer},
-                port::{MemCmd, MemReply, Note, Reason, SaveId, ServerOutcome},
+                port::{MemCmd, MemReply, MirrorPermit, Note, Reason, SaveId, ServerOutcome},
                 reply::{
                     DeleteOutcome, ProjectError, parse_context, parse_delete, parse_end,
                     parse_owner, parse_project, parse_saved, parse_session, session_missing,
@@ -257,6 +264,21 @@ impl<T: Transport, L: Launcher> Worker<T, L> {
                 };
                 self.say(reply).await;
             }
+            MemCmd::Mirror {
+                pane,
+                root,
+                project,
+                plan,
+                permit,
+            } => {
+                let outcomes = self.mirror(&root, &project, &plan, &permit).await;
+                self.say(MemReply::Mirrored {
+                    pane,
+                    root,
+                    outcomes,
+                })
+                .await;
+            }
             MemCmd::StartServer => {
                 let outcome = self.start_server().await;
                 self.say(MemReply::Server(outcome)).await;
@@ -354,6 +376,7 @@ impl<T: Transport, L: Launcher> Worker<T, L> {
             port: self.port,
             save_summaries: false,
             local: true,
+            mirror_acknowledged: true,
         };
         let reason = self.probe.as_ref().and_then(|p| p.reason.clone());
         let facts = Facts {
@@ -609,6 +632,105 @@ impl<T: Transport, L: Launcher> Worker<T, L> {
         {
             self.registered.remove(session);
         }
+    }
+
+    /// Saves and deletes the copies of a plan, under one session that is
+    /// ended with no summary. The first call engram cannot take stops it: what
+    /// is left waits for another pass.
+    async fn mirror(
+        &mut self,
+        root: &Root,
+        project: &str,
+        plan: &Plan,
+        permit: &MirrorPermit,
+    ) -> Vec<(String, Outcome)> {
+        let mut done: HashMap<String, Outcome> = HashMap::new();
+        let _ = self
+            .try_mirror(root, project, plan, permit, &mut done)
+            .await;
+        plan.ids()
+            .map(|id| {
+                let outcome = done.get(&id).copied().unwrap_or(Outcome::Down);
+                (id, outcome)
+            })
+            .collect()
+    }
+
+    /// Whether observation `obs` is the copy of note `id`; `None` when engram
+    /// does not say.
+    async fn is_copy(&mut self, obs: i64, id: &str, project: &str) -> Result<Option<bool>, Reason> {
+        let reply = self.send(&route::observation(obs)).await?;
+        let topic = format!("{MIRROR_PREFIX}{id}");
+        Ok(parse_owner(reply.status, &reply.body, &topic, project))
+    }
+
+    /// One pass of the plan. `permit` is looked at before every note.
+    async fn try_mirror(
+        &mut self,
+        root: &Root,
+        project: &str,
+        plan: &Plan,
+        permit: &MirrorPermit,
+        done: &mut HashMap<String, Outcome>,
+    ) -> Result<(), Reason> {
+        if permit.revoked() {
+            return Ok(());
+        }
+        self.ready().await?;
+        for removal in &plan.deletes {
+            if permit.revoked() {
+                return Ok(());
+            }
+            // The id may name another note by now: a reset or swapped database.
+            let outcome = match self.is_copy(removal.obs, &removal.id, project).await? {
+                Some(false) => Outcome::NotOurs,
+                None => Outcome::Refused,
+                Some(true) => {
+                    let reply = self.send(&route::delete(removal.obs, project)).await?;
+                    match parse_delete(reply.status, &reply.body) {
+                        DeleteOutcome::Deleted => Outcome::Deleted,
+                        DeleteOutcome::Failed | DeleteOutcome::Refused => Outcome::Refused,
+                    }
+                }
+            };
+            done.insert(removal.id.clone(), outcome);
+        }
+        if plan.saves.is_empty() || permit.revoked() {
+            return Ok(());
+        }
+        let cwd = root.store.to_string_lossy();
+        let Some(session) = new_session_id() else {
+            return Ok(());
+        };
+        if self.register(&session, project, &cwd).await?.is_some() {
+            return Ok(());
+        }
+        for out in &plan.saves {
+            // Stopped here, the session is left open: its end is a request too.
+            if permit.revoked() {
+                return Ok(());
+            }
+            let note = Note {
+                kind: out.kind,
+                title: out.title.clone(),
+                content: out.text.clone(),
+            };
+            let key = format!("{MIRROR_PREFIX}{}", out.id);
+            let call = route::save(&session, project, &note, Some(&key));
+            let reply = self.send(&call).await?;
+            // engram's dedupe can answer with an identical note of the user's.
+            let outcome = match parse_saved(reply.status, &reply.body) {
+                Ok(saved) => match self.is_copy(saved.id, &out.id, project).await? {
+                    Some(true) => Outcome::Saved(saved.id),
+                    Some(false) => Outcome::NotOurs,
+                    None => Outcome::Down,
+                },
+                Err(_) => Outcome::Refused,
+            };
+            done.insert(out.id.clone(), outcome);
+        }
+        self.end(&session, project, None, "").await;
+        Ok(())
     }
 
     async fn delete(&mut self, pane: PaneId, notes: &[(String, i64, String)]) -> MemReply {

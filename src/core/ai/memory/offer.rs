@@ -262,6 +262,7 @@ mod tests {
             port: PORT,
             save_summaries: false,
             local: true,
+            mirror_acknowledged: true,
         }
     }
 

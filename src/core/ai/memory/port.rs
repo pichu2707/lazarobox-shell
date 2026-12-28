@@ -1,10 +1,18 @@
 //! The memory port: the commands the app sends to the engram worker and the
 //! replies that come back. Plain values, no IO.
 
+use super::local::{
+    mirror::{Outcome, Plan},
+    port::Root,
+};
 use super::{
     context::ContextBlock, health::Health, kind::MemKind, offer::Offer, reply::ProjectError,
 };
 use crate::core::layout::PaneId;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 /// A note ready to be saved. `title` and `content` are NOT yet redacted: the
 /// call builder redacts them (and cleans the title and caps the content), so
@@ -21,6 +29,29 @@ pub struct Note {
 /// is matched to its save by token and never by the order of the queue.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct SaveId(pub u64);
+
+/// Lets the app stop the mirror passes it has already handed out: a revoked
+/// pass sends nothing more.
+#[derive(Clone, Debug, Default)]
+pub struct MirrorPermit(Arc<AtomicBool>);
+
+impl MirrorPermit {
+    pub fn revoke(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    pub fn revoked(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+impl PartialEq for MirrorPermit {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for MirrorPermit {}
 
 /// What the worker is asked to do. Plain values: the app emits them, the
 /// runtime executes them.
@@ -70,6 +101,14 @@ pub enum MemCmd {
         pane: PaneId,
         notes: Vec<(String, i64, String)>,
     },
+    /// Carry out a mirror plan of the store at `root` in `project`.
+    Mirror {
+        pane: PaneId,
+        root: Root,
+        project: String,
+        plan: Plan,
+        permit: MirrorPermit,
+    },
     /// Start `engram serve` after the user confirmed it.
     StartServer,
     /// An orchestrator run needs memory for its own handoffs while the
@@ -90,7 +129,8 @@ impl MemCmd {
             MemCmd::Resolve { pane, .. }
             | MemCmd::Context { pane, .. }
             | MemCmd::Save { pane, .. }
-            | MemCmd::Delete { pane, .. } => Some(*pane),
+            | MemCmd::Delete { pane, .. }
+            | MemCmd::Mirror { pane, .. } => Some(*pane),
             MemCmd::Closed(cmd) => cmd.pane(),
             MemCmd::End { .. } | MemCmd::StartServer | MemCmd::EnableForRun | MemCmd::Quit => None,
         }
@@ -111,6 +151,19 @@ impl MemCmd {
                 reason,
             },
             MemCmd::Closed(cmd) => cmd.unavailable(reason),
+            MemCmd::Mirror {
+                pane, root, plan, ..
+            } => MemReply::Mirrored {
+                pane: *pane,
+                root: root.clone(),
+                outcomes: plan
+                    .ids()
+                    .map(|id| match reason {
+                        Reason::LocalOnly => (id, Outcome::Held),
+                        _ => (id, Outcome::Down),
+                    })
+                    .collect(),
+            },
             other => MemReply::Unavailable {
                 pane: other.pane(),
                 epoch: match other {
@@ -211,6 +264,12 @@ impl ServerOutcome {
 /// What the worker answers.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum MemReply {
+    /// What became of a mirror plan.
+    Mirrored {
+        pane: PaneId,
+        root: Root,
+        outcomes: Vec<(String, Outcome)>,
+    },
     /// The health state changed; `offer` is true when nothing runs on the port
     /// (the real offer, with the binary's path, follows as `ServerOffer`).
     Health { state: Health, offer: bool },
@@ -288,7 +347,8 @@ impl MemReply {
             | MemReply::SaveFailed { pane, .. }
             | MemReply::SaveUnavailable { pane, .. }
             | MemReply::NotesUnavailable { pane, .. }
-            | MemReply::Deleted { pane, .. } => Some(*pane),
+            | MemReply::Deleted { pane, .. }
+            | MemReply::Mirrored { pane, .. } => Some(*pane),
             MemReply::Unavailable { pane, .. } => *pane,
             MemReply::Health { .. } | MemReply::Server(_) | MemReply::ServerOffer(_) => None,
         }

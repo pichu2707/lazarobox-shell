@@ -8,16 +8,34 @@ use crate::core::ai::chat::{
     Phase, approval::ASK_ARM_DELAY, engine::NoteAnswer, folder::MemoryArg, memory::RepoAnswer,
     memory_view::MemoryKey,
 };
+use crate::core::ai::config::LocalRule;
+use crate::core::ai::memory::local::port::{Change, NOTE_GONE};
 use crate::core::ai::memory::local::{
     conflict::{self, Verdict},
+    mirror::{self, Plan},
     note::{NewNote, Origin},
     port::{Failure, LocalCmd, LocalReply, ModelCall, Replace, Root},
     screen::{masked, screen, screen_loaded, screen_trusted},
 };
+use crate::core::ai::memory::port::MemCmd;
 use crate::core::ai::tools::memory_note::{
     self as note_tool, DUPLICATE as NOTE_DUPLICATE, KEPT as NOTE_KEPT, MemoryNote,
     NO_PROJECT as NOTE_NO_PROJECT, OFF as NOTE_OFF, REPLACED as NOTE_REPLACED,
 };
+use std::path::Path;
+
+/// Said once a run: engram refuses to delete the copies `observations`.
+fn stuck_line(observations: &[i64]) -> String {
+    let by_hand: Vec<String> = observations
+        .iter()
+        .map(|id| format!("`engram delete {id}`"))
+        .collect();
+    format!(
+        "engram refuses to delete the copy of a note you deleted: set ENGRAM_HTTP_TOKEN to the \
+         engram server's token and restart lazarobox, or run {}",
+        by_hand.join(" and ")
+    )
+}
 
 /// The line that says a note reached `.lzr/`, once per chat.
 const SAVED_LINE: &str = "memory: saved to .lzr/ in this project";
@@ -34,6 +52,11 @@ const REPO_FOUND_PROJECT_LINE: &str =
 pub(super) const NOTES_LATE_LINE: &str =
     "memory: the notes are not loaded yet; this message goes without them";
 
+/// Why a ready memory copies no local note.
+const CONSENT_LINE: &str = "Your notes are not copied to engram yet: turn Memory off and on in \
+     the menu (Ctrl+Space m, Chat tab) to read and accept the new notice";
+const LOCAL_ONLY_LINE: &str = "Local-only mode: your notes are not copied to engram, since \
+     lazarobox cannot tell whether engram syncs them out";
 /// What `/memory` says when the local memory is off.
 const OFF_LINE: &str = "Memory is off; turn on Local memory in the menu (Ctrl+Space m, Chat tab)";
 
@@ -118,6 +141,8 @@ fn write_failure(failure: &Failure) -> &'static str {
         Failure::AfterExclude(_, cause) => write_failure(cause),
     }
 }
+
+const NOT_CHANGED: &str = "the note was not changed; the chat says why";
 
 impl App {
     /// The model asks to save a note (`memory_note`). No prompt: the note is
@@ -515,6 +540,16 @@ impl App {
         {
             return self.on_tasks_reply(*seq, (repo.as_deref(), *plain, other.as_deref()), reply);
         }
+        if let LocalReply::Mirror {
+            pane,
+            store,
+            plan,
+            titles,
+            stuck,
+        } = reply
+        {
+            return self.on_mirror_plan(*pane, store, plan, titles, stuck);
+        }
         let id = reply.pane();
         let now = (self.wall)();
         if let LocalReply::Loaded { epoch, .. } = reply
@@ -684,11 +719,21 @@ impl App {
             | LocalReply::TrustFailed { .. }
             | LocalReply::Cleaned { .. }
             | LocalReply::CleanFailed { .. }
-            | LocalReply::Tasks { .. } => {}
-            LocalReply::NoteFailed { id: note, .. } => {
+            | LocalReply::Tasks { .. }
+            | LocalReply::Mirror { .. } => {}
+            LocalReply::NoteFailed {
+                id: note, reason, ..
+            } => {
+                // The panel covers the transcript line, so it says it too.
+                let gone = reason == NOTE_GONE;
+                if gone {
+                    chat.apply_local_change(note, Change::Deleted, now);
+                }
                 if let Some(view) = chat.memory_panel_mut() {
                     view.forget_deleting(note);
+                    view.say(if gone { NOTE_GONE } else { NOT_CHANGED });
                 }
+                self.dirty = true;
             }
             LocalReply::Failed { failure, .. } => {
                 drop(chat.take_local_lines());
@@ -738,10 +783,119 @@ impl App {
         if let Some((text, approved)) = pending {
             effects.extend(self.save_local_summary(id, &text, approved));
         }
+        // The local write is done: what changed may go to engram now.
+        if matches!(
+            reply,
+            LocalReply::Loaded { .. }
+                | LocalReply::Saved { .. }
+                | LocalReply::Remembered { .. }
+                | LocalReply::Changed { .. }
+        ) {
+            effects.extend(self.mirror_notes(id));
+        }
         // A message that waited for the notes of a new repository goes now.
         if matches!(reply, LocalReply::Loaded { .. } | LocalReply::Failed { .. }) {
             effects.extend(self.run_waiting_sends());
         }
         effects
+    }
+
+    /// The engram project chat `id` mirrors to, when the mirror is allowed.
+    fn mirror_target(&self, id: PaneId) -> Option<(Root, String)> {
+        let chat = self.panes.get(&id).and_then(PaneState::chat_state)?;
+        let local_only = self.chat_rule(id).required();
+        let project = mirror::gate(&self.ai.memory, local_only, chat.project())?;
+        Some((chat.local_root()?.clone(), project.to_owned()))
+    }
+
+    /// Says once in chat `id` why the notes of a memory that is on and ready
+    /// are not copied.
+    fn say_why_no_mirror(&mut self, id: PaneId) {
+        let memory = self.ai.memory;
+        let local_only = self.chat_rule(id).required();
+        let line = match (memory.mirror_acknowledged, local_only) {
+            (_, true) => LOCAL_ONLY_LINE,
+            (false, false) => CONSENT_LINE,
+            (true, false) => return,
+        };
+        if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut)
+            && memory.active()
+            && memory.local
+            && chat.project().is_some()
+        {
+            chat.say_once(line.to_owned());
+            self.dirty = true;
+        }
+    }
+
+    /// The menu saved: a chat whose copy it may have allowed or forbidden (the
+    /// notice accepted, local-only mode changed) is looked at again now.
+    pub(super) fn mirror_after_save(
+        &mut self,
+        was: &AiConfig,
+        before: &[(PaneId, LocalRule)],
+    ) -> Vec<Effect> {
+        let switched = was.memory != self.ai.memory
+            || was.local_only() != self.ai.local_only()
+            || was.projects() != self.ai.projects();
+        if switched {
+            // The passes handed out under the old settings send nothing more.
+            std::mem::take(&mut self.mirror_permit).revoke();
+        }
+        let accepted = was.memory.mirror_acknowledged != self.ai.memory.mirror_acknowledged;
+        let changed: Vec<PaneId> = before
+            .iter()
+            .filter(|(id, rule)| accepted || rule.required() != self.chat_rule(*id).required())
+            .map(|(id, _)| *id)
+            .collect();
+        changed
+            .into_iter()
+            .filter_map(|id| self.mirror_notes(id))
+            .collect()
+    }
+
+    /// Asks for what is due for engram; nothing at all with the mirror off.
+    pub(super) fn mirror_notes(&mut self, id: PaneId) -> Option<Effect> {
+        self.say_why_no_mirror(id);
+        let (root, project) = self.mirror_target(id)?;
+        Some(Effect::LocalMemory(LocalCmd::Mirror {
+            pane: id,
+            root,
+            retry: self.mirror_retried.insert(project.clone()),
+            project,
+            summaries: self.ai.memory.save_summaries,
+        }))
+    }
+
+    fn on_mirror_plan(
+        &mut self,
+        id: PaneId,
+        store: &Path,
+        plan: &Plan,
+        titles: &[String],
+        stuck: &[i64],
+    ) -> Vec<Effect> {
+        // Checked again: the menu or the folder may have changed since.
+        let Some((root, project)) = self.mirror_target(id).filter(|(r, _)| r.store == store) else {
+            return Vec::new();
+        };
+        if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
+            chat.set_mirrored_titles(titles);
+            if !stuck.is_empty() && !self.mirror_stuck_said {
+                self.mirror_stuck_said = true;
+                chat.push_system(stuck_line(stuck));
+                self.dirty = true;
+            }
+        }
+        if plan.is_empty() {
+            return Vec::new();
+        }
+        vec![Effect::Memory(MemCmd::Mirror {
+            pane: id,
+            root,
+            project,
+            plan: plan.clone(),
+            permit: self.mirror_permit.clone(),
+        })]
     }
 }

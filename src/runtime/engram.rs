@@ -194,6 +194,7 @@ mod tests {
             port,
             save_summaries: false,
             local: true,
+            mirror_acknowledged: true,
         }
     }
 

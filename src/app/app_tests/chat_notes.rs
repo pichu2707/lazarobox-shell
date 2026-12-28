@@ -37,6 +37,7 @@ pub(super) fn ai(memory: bool) -> AiConfig {
     ai.memory = MemoryConfig {
         enabled: memory,
         acknowledged: memory,
+        mirror_acknowledged: memory,
         ..MemoryConfig::default()
     };
     ai
@@ -1510,4 +1511,27 @@ fn a_folder_change_out_of_a_local_only_project_sends_no_summary() {
             .any(|e| matches!(e, Effect::Memory(MemCmd::Closed(_)))),
         "{effects:?}"
     );
+}
+
+// A pass for a project that was local only stays held after leaving it.
+#[test]
+fn the_mirror_of_a_project_held_under_local_only_is_closed() {
+    use crate::core::ai::memory::{local::mirror::Plan, local::port::Root, port::MirrorPermit};
+    let mut a = ready("body");
+    a.ai.set_local_only(true);
+    a.update(AppEvent::AnimTick);
+    a.update(AppEvent::Resize { cols: 80, rows: 25 });
+    a.ai.set_local_only(false);
+    let mut effects = vec![Effect::Memory(MemCmd::Mirror {
+        pane: PaneId::FIRST,
+        root: Root {
+            store: "/srv/app".into(),
+            area: ".".into(),
+        },
+        project: PROJECT.into(),
+        plan: Plan::default(),
+        permit: MirrorPermit::default(),
+    })];
+    a.seal_engram(&mut effects);
+    assert!(open_to_engram(&effects).is_empty(), "{effects:?}");
 }

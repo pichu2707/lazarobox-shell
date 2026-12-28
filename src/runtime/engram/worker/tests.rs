@@ -12,11 +12,12 @@ use std::{
 use tokio::{sync::mpsc, time::Instant};
 
 use super::*;
+use crate::core::ai::memory::local::mirror::{Outgoing, Removal};
 use crate::core::{
     ai::memory::{
         health::Health,
         kind::MemKind,
-        port::{Note, Reason, SaveId},
+        port::{MirrorPermit, Note, Reason, SaveId},
         reply::ProjectError,
         testing::split,
     },
@@ -70,6 +71,8 @@ struct State {
     /// Acts used by the next matching call only.
     once: Vec<(String, Act)>,
     seen: Vec<Seen>,
+    /// Revoked when a call that starts with the prefix arrives.
+    revoke: Option<(String, MirrorPermit)>,
 }
 
 #[derive(Clone)]
@@ -82,6 +85,7 @@ impl Fake {
             overrides: Vec::new(),
             once: Vec::new(),
             seen: Vec::new(),
+            revoke: None,
         })))
     }
 
@@ -159,6 +163,11 @@ impl Transport for Fake {
                 body: String::from_utf8_lossy(call.body.as_deref().unwrap_or_default())
                     .into_owned(),
             });
+            if let Some((prefix, permit)) = &state.revoke
+                && key.starts_with(prefix.as_str())
+            {
+                permit.revoke();
+            }
             let first = state.once.iter().position(|(p, _)| key.starts_with(p));
             let over = first.map(|i| state.once.remove(i).1).or_else(|| {
                 state
@@ -1940,4 +1949,181 @@ async fn a_delete_reads_the_note_and_leaves_one_that_is_not_the_chats() {
     );
     assert_eq!(rig.fake.count("DELETE /observations/1"), 0);
     assert_eq!(rig.fake.count("DELETE /observations/2"), 1);
+}
+
+// ---- #927 mirror ----
+
+fn mirror_cmd(deletes: Vec<Removal>) -> MemCmd {
+    MemCmd::Mirror {
+        pane: pane(1),
+        root: Root {
+            store: CWD.into(),
+            area: ".".into(),
+        },
+        project: "widget".into(),
+        plan: Plan {
+            saves: vec![Outgoing {
+                id: "0123456789abcdef".into(),
+                kind: MemKind::Decision,
+                title: "Use tabs".into(),
+                text: "Use tabs".into(),
+            }],
+            deletes,
+        },
+        permit: MirrorPermit::default(),
+    }
+}
+
+fn outcomes(reply: &MemReply) -> Vec<Outcome> {
+    match reply {
+        MemReply::Mirrored { outcomes, .. } => outcomes.iter().map(|(_, o)| *o).collect(),
+        other => panic!("not mirrored: {other:?}"),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_mirror_saves_under_the_lzr_topic_and_deletes_the_removed() {
+    let mut rig = up();
+    rig.fake
+        .on("GET /observations/", observation("lzr/0123456789abcdef"));
+    rig.fake
+        .once("GET /observations/7", observation("lzr/gone"));
+    rig.link.send(mirror_cmd(vec![Removal {
+        id: "gone".into(),
+        obs: 7,
+    }]));
+    let done = outcomes(&rig.answer().await);
+    assert!(
+        matches!(done[..], [Outcome::Saved(_), Outcome::Deleted]),
+        "{done:?}"
+    );
+    let seen = rig.fake.0.lock().unwrap().seen.clone();
+    let sent = seen
+        .iter()
+        .find(|s| s.key.starts_with("POST /observations"))
+        .expect("a save");
+    assert!(
+        sent.body.contains(r#""topic_key":"lzr/0123456789abcdef""#),
+        "{}",
+        sent.body
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_mirror_with_engram_down_sends_nothing_and_waits() {
+    let mut rig = rig(Mode::Down);
+    rig.link.send(mirror_cmd(Vec::new()));
+    let done = loop {
+        match rig.answer().await {
+            reply @ MemReply::Mirrored { .. } => break outcomes(&reply),
+            _ => continue,
+        }
+    };
+    assert_eq!(done, [Outcome::Down]);
+    assert_eq!(rig.fake.count("POST "), 0);
+}
+
+/// What `GET /observations/{id}` says about a note.
+fn observation(topic: &str) -> Act {
+    let body = format!(r#"{{"id":1,"project":"widget","topic_key":"{topic}"}}"#);
+    Act::Reply(200, body.into_bytes())
+}
+
+fn gone_note() -> Vec<Removal> {
+    vec![Removal {
+        id: "gone".into(),
+        obs: 7,
+    }]
+}
+
+// After a reset or a swapped database the id may be a note of the user's.
+#[tokio::test(start_paused = true)]
+async fn a_delete_leaves_an_observation_that_is_not_the_copy() {
+    for other in ["chat/decision/use-axum", "lzr/another"] {
+        let mut rig = up();
+        rig.fake.on("GET /observations/7", observation(other));
+        rig.fake
+            .on("GET /observations/", observation("lzr/0123456789abcdef"));
+        rig.fake.once("GET /observations/7", observation(other));
+        rig.link.send(mirror_cmd(gone_note()));
+        let done = outcomes(&rig.answer().await);
+        assert_eq!(done[1], Outcome::NotOurs, "{other}");
+        assert_eq!(rig.fake.count("DELETE "), 0, "{other}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_delete_of_a_missing_observation_drops_the_copy() {
+    let mut rig = up();
+    let missing = br#"{"error":"observation not found"}"#.to_vec();
+    rig.fake
+        .on("GET /observations/", observation("lzr/0123456789abcdef"));
+    rig.fake
+        .once("GET /observations/7", Act::Reply(404, missing));
+    rig.link.send(mirror_cmd(gone_note()));
+    assert_eq!(outcomes(&rig.answer().await)[1], Outcome::NotOurs);
+    assert_eq!(rig.fake.count("DELETE "), 0);
+}
+
+// engram's dedupe matches content, not topic: the id may be the user's.
+#[tokio::test(start_paused = true)]
+async fn a_save_that_engram_answers_with_another_note_keeps_no_id() {
+    let mut rig = up();
+    rig.fake
+        .on("GET /observations/", observation("chat/decision/use-tabs"));
+    rig.link.send(mirror_cmd(Vec::new()));
+    assert_eq!(outcomes(&rig.answer().await), [Outcome::NotOurs]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_revoked_pass_sends_nothing_more() {
+    let mut rig = up();
+    let permit = MirrorPermit::default();
+    let mut cmd = mirror_cmd(gone_note());
+    if let MemCmd::Mirror { permit: held, .. } = &mut cmd {
+        held.clone_from(&permit);
+    }
+    rig.fake.on("GET /observations/", observation("lzr/gone"));
+    rig.fake.0.lock().unwrap().revoke = Some(("DELETE ".into(), permit.clone()));
+    rig.link.send(cmd.clone());
+    let done = outcomes(&rig.answer().await);
+    assert_eq!(done, [Outcome::Down, Outcome::Deleted]);
+    assert_eq!(rig.fake.count("POST "), 0, "no session, no save");
+    // Queued behind the revocation: not even looked at.
+    let before = rig.fake.keys().len();
+    rig.link.send(cmd);
+    assert_eq!(outcomes(&rig.answer().await), [Outcome::Down; 2]);
+    assert_eq!(rig.fake.keys().len(), before);
+}
+
+// Stopped between two saves: not even the session end goes.
+#[tokio::test(start_paused = true)]
+async fn a_pass_stopped_between_its_saves_posts_no_more_saves_and_no_end() {
+    let mut rig = up();
+    let permit = MirrorPermit::default();
+    let mut cmd = mirror_cmd(Vec::new());
+    if let MemCmd::Mirror {
+        permit: held, plan, ..
+    } = &mut cmd
+    {
+        held.clone_from(&permit);
+        let mut second = plan.saves[0].clone();
+        second.id = "fedcba9876543210".into();
+        plan.saves.push(second);
+    }
+    rig.fake
+        .on("GET /observations/", observation("lzr/0123456789abcdef"));
+    rig.fake.0.lock().unwrap().revoke = Some(("POST /observations".into(), permit));
+    rig.link.send(cmd);
+    let done = outcomes(&rig.answer().await);
+    assert!(
+        matches!(done[..], [Outcome::Saved(_), Outcome::Down]),
+        "{done:?}"
+    );
+    assert_eq!(rig.fake.count("POST /observations"), 1);
+    assert!(
+        rig.fake.keys().iter().all(|k| !k.ends_with("/end")),
+        "{:?}",
+        rig.fake.keys()
+    );
 }

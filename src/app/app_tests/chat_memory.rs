@@ -5,6 +5,15 @@ use super::chat_notes::{
     CWD, PROJECT, ai, ctrl, pause, ready, saved_reply, systems, type_text, with_answer,
 };
 use super::*;
+use crate::core::ai::memory::{
+    context::context_block,
+    kind::MemKind,
+    local::{
+        mirror::{Outcome, Outgoing, Plan},
+        port::{LocalCmd, LocalReply, Root},
+    },
+    port::MirrorPermit,
+};
 use crate::core::ai::{
     EngineState, Status,
     chat::{
@@ -1364,4 +1373,239 @@ fn local_only_mode_asks_engram_nothing_and_drops_what_it_read() {
     );
     let memory = send(&mut a, "which port?").memory.unwrap_or_default();
     assert!(!memory.contains("**Old**"), "{memory}");
+}
+
+// ---- #927: the mirror of local notes ----
+
+fn loaded_store() -> AppEvent {
+    AppEvent::LocalMemory(LocalReply::Loaded {
+        pane: chat_id(),
+        epoch: 0,
+        root: Some(Root {
+            store: CWD.into(),
+            area: ".".into(),
+        }),
+        notes: Vec::new(),
+        foreign: 0,
+        unreadable: 0,
+        newer: 0,
+        capped: 0,
+        ledger: None,
+        nonce: "abc123".into(),
+        weak_nonce: false,
+        others: Default::default(),
+    })
+}
+
+fn mirrors(effects: &[Effect]) -> usize {
+    effects
+        .iter()
+        .filter(|e| {
+            matches!(
+                e,
+                Effect::LocalMemory(LocalCmd::Mirror { .. })
+                    | Effect::Memory(MemCmd::Mirror { .. })
+            )
+        })
+        .count()
+}
+
+fn plan_reply(text: &str) -> AppEvent {
+    let saves = vec![Outgoing {
+        id: "n1".into(),
+        kind: MemKind::Decision,
+        title: text.into(),
+        text: text.into(),
+    }];
+    AppEvent::LocalMemory(LocalReply::Mirror {
+        pane: chat_id(),
+        store: CWD.into(),
+        plan: Plan {
+            saves,
+            deletes: Vec::new(),
+        },
+        titles: vec![text.into()],
+        stuck: Vec::new(),
+    })
+}
+
+#[test]
+fn the_mirror_is_asked_for_once_both_the_store_and_the_project_are_known() {
+    let (mut a, _) = opened(true);
+    assert_eq!(mirrors(&a.update(loaded_store())), 0, "no project yet");
+    assert_eq!(mirrors(&project(&mut a)), 1);
+    let effects = a.update(plan_reply("Use tabs"));
+    assert!(
+        matches!(
+            memory_cmds(&effects).as_slice(),
+            [MemCmd::Mirror { project, .. }] if project == PROJECT
+        ),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn with_memory_off_nothing_is_asked_sent_or_shown() {
+    let (mut a, _) = opened(false);
+    let mut effects = a.update(loaded_store());
+    effects.extend(project(&mut a));
+    effects.extend(a.update(plan_reply("Use tabs")));
+    assert_eq!(mirrors(&effects), 0, "{effects:?}");
+}
+
+fn system_lines_with(a: &App, needle: &str) -> usize {
+    let chat = a.panes.get(&chat_id()).and_then(PaneState::chat_state);
+    let lines = format!("{:?}", chat.expect("a chat").entries());
+    lines.matches(needle).count()
+}
+
+#[test]
+fn an_old_acknowledgement_copies_nothing_and_says_where_to_accept_once() {
+    let (mut a, _) = opened(true);
+    a.ai.memory.mirror_acknowledged = false;
+    let mut effects = a.update(loaded_store());
+    effects.extend(project(&mut a));
+    effects.extend(a.update(loaded_store()));
+    effects.extend(a.update(plan_reply("Use tabs")));
+    assert_eq!(mirrors(&effects), 0, "{effects:?}");
+    assert_eq!(system_lines_with(&a, "not copied to engram yet"), 1);
+}
+
+// Found in the live run: accepting the notice copied nothing until the next
+// note or chat.
+#[test]
+fn accepting_the_notice_in_the_menu_asks_for_the_copy_at_once() {
+    let (mut a, _) = opened(true);
+    a.ai.memory.mirror_acknowledged = false;
+    a.update(loaded_store());
+    project(&mut a);
+    for event in [
+        super::chat_notes::ctrl(' '),
+        super::chat_notes::plain(KeyCode::Char('m')),
+        super::chat_notes::plain(KeyCode::Char('5')),
+    ] {
+        a.update(event);
+    }
+    for key in ['j', 'j', 'l', 'l', 'y', 's'] {
+        a.update(super::chat_notes::plain(KeyCode::Char(key)));
+    }
+    let effects = a.update(AppEvent::ConfigSaved);
+    assert!(a.ai.memory.mirror_acknowledged, "the menu saved it");
+    assert_eq!(mirrors(&effects), 1, "{effects:?}");
+}
+
+#[test]
+fn local_only_mode_copies_nothing_and_says_so_once() {
+    let (mut a, _) = opened(true);
+    a.ai.set_local_only(true);
+    let mut effects = a.update(loaded_store());
+    effects.extend(project(&mut a));
+    effects.extend(a.update(loaded_store()));
+    effects.extend(a.update(plan_reply("Use tabs")));
+    assert_eq!(mirrors(&effects), 0, "{effects:?}");
+    assert_eq!(
+        system_lines_with(&a, "Local-only mode: your notes are not copied"),
+        1
+    );
+}
+
+fn permit_of(effects: &[Effect]) -> MirrorPermit {
+    memory_cmds(effects)
+        .iter()
+        .find_map(|cmd| match cmd {
+            MemCmd::Mirror { permit, .. } => Some(permit.clone()),
+            _ => None,
+        })
+        .expect("a mirror pass")
+}
+
+#[test]
+fn turning_local_only_on_stops_the_passes_already_handed_out() {
+    let (mut a, _) = opened(true);
+    a.update(loaded_store());
+    project(&mut a);
+    let permit = permit_of(&a.update(plan_reply("Use tabs")));
+    assert!(!permit.revoked());
+    let mut before = a.ai.clone();
+    before.set_local_only(false);
+    a.ai.set_local_only(true);
+    let rules = Vec::new();
+    a.mirror_after_save(&before, &rules);
+    assert!(permit.revoked());
+    a.ai.set_local_only(false);
+    let next = permit_of(&a.update(plan_reply("Use tabs")));
+    assert!(!next.revoked(), "a new permit for what comes later");
+}
+
+#[test]
+fn a_delete_engram_refuses_is_said_once_with_what_to_do() {
+    let (mut a, _) = opened(true);
+    a.update(loaded_store());
+    project(&mut a);
+    for _ in 0..2 {
+        a.update(AppEvent::LocalMemory(LocalReply::Mirror {
+            pane: chat_id(),
+            store: CWD.into(),
+            plan: Plan::default(),
+            titles: Vec::new(),
+            stuck: vec![12],
+        }));
+    }
+    assert_eq!(system_lines_with(&a, "ENGRAM_HTTP_TOKEN"), 1);
+    assert_eq!(system_lines_with(&a, "engram delete 12"), 1);
+}
+
+#[test]
+fn what_engram_did_goes_back_to_the_ledger() {
+    let (mut a, _) = opened(true);
+    let root = Root {
+        store: CWD.into(),
+        area: ".".into(),
+    };
+    let effects = a.update(AppEvent::Memory(MemReply::Mirrored {
+        pane: chat_id(),
+        root,
+        outcomes: vec![("n1".into(), Outcome::Down)],
+    }));
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::LocalMemory(LocalCmd::Mirrored { .. })]
+        ),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn engram_notes_join_the_local_block_without_the_mirrored_echo() {
+    let (mut a, _) = opened(true);
+    a.update(loaded_store());
+    project(&mut a);
+    a.update(plan_reply("Use tabs"));
+    let data = "### Recent Observations\n- [decision] **Use tabs**: old copy\n- [bugfix] **Port**: it is 9100";
+    context(&mut a, context_block(data, PROJECT));
+    let memory = send(&mut a, "which port?").memory.expect("memory");
+    assert!(memory.contains("source=\"lzr\" id=\"abc123\""), "{memory}");
+    assert!(
+        memory.contains("- (engram, untrusted) Port: it is 9100"),
+        "{memory}"
+    );
+    assert!(!memory.contains("old copy"), "{memory}");
+    assert!(!memory.contains("source=\"engram\""), "{memory}");
+}
+
+// Its own block held more than observations: that part still goes.
+#[test]
+fn the_session_summaries_of_engram_still_reach_the_turn_once_there_are_copies() {
+    let (mut a, _) = opened(true);
+    a.update(loaded_store());
+    project(&mut a);
+    a.update(plan_reply("Use tabs"));
+    let data = "### Recent Sessions\n- **widget** (now): Goal: pick Axum\n\n\
+                ### Recent Observations\n- [decision] **Use tabs**: old copy";
+    context(&mut a, context_block(data, PROJECT));
+    let memory = send(&mut a, "which port?").memory.expect("memory");
+    assert!(memory.contains("Goal: pick Axum"), "{memory}");
+    assert!(!memory.contains("old copy"), "{memory}");
+    assert!(!memory.contains("### Recent Observations"), "{memory}");
 }

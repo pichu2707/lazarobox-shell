@@ -27,6 +27,7 @@ baseline.
 - **The chat can open a pull request (#543).** `gh_pr_create` opens one from the current branch into the default branch of the repository, with the same rules as `gh_issue_comment`: only with the GitHub tools and Write on, and a question every time with the whole title and body, both branches and the commits. It is refused, with the reason, on a protected branch, a detached HEAD, a branch that is not pushed or not at your last commit, with no commits, or with a pull request already open.
 - **`github = true` with `write = true` now also offers writing to GitHub.** If you already have both on, the chat can propose a comment or a pull request from this version on. Nothing is sent without your `y` to that text.
 - **The chat can comment on an issue or a pull request (#543).** `gh_issue_comment` writes to the repository of the chat folder, and only while the GitHub tools and Write are both on. Every comment asks for your `y`, in every mode: the question shows the whole text with hidden characters written out, the repository and whether it is public, who is notified, and whether GitHub text was read in the chat. A text with a secret is refused before the question. A failure says whether nothing was sent or it may have been, and nothing is sent twice on its own. Workers and the coordinator never have it.
+- **Your local project notes are copied to engram.** With engram memory on and accepted, the notes in `.lzr/` that this machine wrote are also saved to engram, one way, and engram notes can join the ranked notes of a turn (#927). It starts only after you accept the new privacy warning, which names the copy (turn **Memory** off and on in the menu), and never in local-only mode.
 
 ### Fixed
 
@@ -34,6 +35,7 @@ baseline.
   longer stalls a command: lazarobox waits two seconds at most in all,
   off the interface thread, and says so. The sandbox helper holds these locks too, so
   they last as long as the command even if lazarobox is killed.
+- **Deleting a note that is already gone says so.** When another window deleted it first, `/memory` says the note is not in `.lzr/` any more and drops its row, instead of doing nothing you can see.
 - **The live lines of a command show progress bars and prompts.** Output redrawn with carriage returns or from the first column (npm, cargo, pip, curl) shows its latest state instead of staying hidden or ending as `[long line not shown]`, and an unfinished line such as `Password: ` shows too. A last word that could still turn out to be a secret is held back. What the model receives does not change.
 - **A git question is about one folder.** If the chat's folder or its repository changes while `git_add`, `git_commit`, `git_identity_set`, `git_commit_reauthor`, `git_branch_delete`, `git_init`, fetch, pull or push waits for your `y`, nothing runs and the model is told to ask again. When the chat's folder is a link, the question names the real folder.
 - **An Ollama cloud model under another name is treated as one.** The idle memory summary gives it the budget of a cloud model.
