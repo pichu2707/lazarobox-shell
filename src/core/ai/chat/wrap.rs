@@ -6,8 +6,19 @@
 
 use std::ops::Range;
 
+use ratatui::buffer::CellWidth;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
+
+/// The columns ratatui gives a cluster. It is not always its Unicode width: a
+/// halfwidth voiced mark takes a cell of its own. ratatui draws no cluster
+/// with a control character, and has no width for it.
+fn cell_cols(cluster: &str) -> usize {
+    if cluster.contains(char::is_control) {
+        return UnicodeWidthStr::width(cluster);
+    }
+    cluster.cell_width().into()
+}
 
 /// One grapheme cluster of a char slice.
 #[derive(Clone, Debug)]
@@ -29,7 +40,7 @@ pub fn clusters(chars: &[char]) -> Vec<Cluster> {
             let n = g.chars().count();
             let cluster = Cluster {
                 chars: at..at + n,
-                width: UnicodeWidthStr::width(g),
+                width: cell_cols(g),
                 space: g == " ",
             };
             at += n;
@@ -40,7 +51,7 @@ pub fn clusters(chars: &[char]) -> Vec<Cluster> {
 
 /// Display columns of `s`, summed per grapheme cluster like ratatui draws it.
 pub fn text_width(s: &str) -> usize {
-    s.graphemes(true).map(UnicodeWidthStr::width).sum()
+    s.graphemes(true).map(cell_cols).sum()
 }
 
 /// Columns between tab stops. Terminals draw nothing for a tab cell, so tabs
@@ -76,7 +87,7 @@ pub fn expand_tabs(s: &str) -> String {
             }
             _ => {
                 out.push_str(g);
-                col += UnicodeWidthStr::width(g);
+                col += cell_cols(g);
             }
         }
     }
@@ -239,6 +250,19 @@ mod tests {
         );
         assert_eq!(text_width("日a"), 3);
         assert_eq!(text_width("e\u{301}"), 1);
+    }
+
+    // Halfwidth voiced marks take a cell of their own in ratatui, unlike in
+    // `unicode-width`.
+    #[test]
+    fn a_halfwidth_voiced_mark_counts_its_cell() {
+        for mark in ['\u{ff9e}', '\u{ff9f}'] {
+            assert_eq!(text_width(&format!("\u{ff76}{mark}")), 2);
+            assert_eq!(rows(&format!("\u{ff76}{mark}x"), 2).len(), 2);
+        }
+        assert_eq!(expand_tabs("\u{ff76}\u{ff9e}\tx"), "\u{ff76}\u{ff9e}  x");
+        // A control character is measured as before and never panics.
+        assert_eq!(text_width("a\u{1b}b"), 3);
     }
 
     #[test]

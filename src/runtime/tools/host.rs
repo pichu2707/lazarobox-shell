@@ -186,6 +186,15 @@ pub struct TurnScope {
     /// The pane's vault of personal values: a tool call that comes back with
     /// placeholders is restored from it before it runs.
     pub guard: SessionGuard,
+    /// What the user typed in this turn, and only that: never text of the
+    /// model, a tool, a file, GitHub or a paste. A command that adds or
+    /// deletes goes unasked only for what it names. Empty asks.
+    pub typed: Vec<String>,
+    /// Whether the GitHub block holds for `run_shell`: the user's lift counts
+    /// here, while [`Self::github_read`] stays.
+    pub shell_blocked: AtomicBool,
+    /// A command of this turn may have brought text from outside.
+    pub fetched: AtomicBool,
 }
 
 impl TurnScope {
@@ -209,6 +218,9 @@ impl TurnScope {
             ollama_cloud: false,
             github_read: AtomicBool::new(false),
             guard: SessionGuard::default(),
+            typed: Vec::new(),
+            shell_blocked: AtomicBool::new(false),
+            fetched: AtomicBool::new(false),
         }
     }
 
@@ -1456,11 +1468,20 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                     NOT_COMMAND,
                 ),
                 (Decision::Typed(number), Call::RunInPane { .. }) => ended(
-                    ToolStatus::Ok,
+                    // What runs in a pane writes what a later build runs too.
+                    {
+                        if let Some(key) = scope.stage_key {
+                            host.exec.mark_changed(key);
+                        }
+                        ToolStatus::Ok
+                    },
                     typed_text(None),
                     &format!("typed into pane {number} \u{2014} not run"),
                 ),
                 (Decision::Sent | Decision::SentNotRun(_), Call::RunInPane { .. }) => {
+                    if let Some(key) = scope.stage_key {
+                        host.exec.mark_changed(key);
+                    }
                     let why = match decision {
                         Decision::SentNotRun(why) => Some(why),
                         _ => None,
@@ -1676,6 +1697,9 @@ mod limit;
 pub(crate) use git::locate_git;
 mod orphan;
 mod review;
+#[cfg(target_os = "linux")]
+#[cfg(test)]
+mod shell_tests;
 
 #[cfg(test)]
 mod exec_tests;

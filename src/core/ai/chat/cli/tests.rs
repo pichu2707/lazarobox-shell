@@ -447,6 +447,7 @@ fn the_known_flags_are_exactly_what_the_argv_builders_pass() {
             }],
             ollama: Default::default(),
             github_read: false,
+            shell_blocked: false,
             cloud: None,
         };
         let Invocation::Process(job) = adapter_for(engine).unwrap().build(&Guarded::raw(&request))

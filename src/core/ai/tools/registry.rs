@@ -51,6 +51,9 @@ pub enum Family {
     /// the user. It comes with `Github` ([`FamilySet::with`]) and is offered
     /// only while `Write` is on too: reading issues never lets a chat write.
     GithubWrite,
+    /// `run_shell`: a whole shell command line in the background. In no
+    /// menu set and no toolset: nothing offers it yet, and only a chat will.
+    Shell,
 }
 
 /// The bits `GitWrite` brings and takes away with it.
@@ -507,7 +510,7 @@ mod tests {
         assert!(without["properties"].get("timeout_secs").is_none());
     }
 
-    const EVERY_FAMILY: [Family; 17] = [
+    const EVERY_FAMILY: [Family; 18] = [
         Family::Read,
         Family::Search,
         Family::Write,
@@ -525,6 +528,7 @@ mod tests {
         Family::Clarify,
         Family::Memory,
         Family::GithubWrite,
+        Family::Shell,
     ];
 
     // Spec (agent-loadouts, effective set): the meet of two sets is in both.

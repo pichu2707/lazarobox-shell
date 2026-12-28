@@ -28,7 +28,12 @@ const IN_URL: &str = "a password in a URL";
 /// entities decoded and nothing hidden left to split a token.
 pub fn find(text: &str) -> Found {
     let plain = visible_only(&decoded(text)).replace("\\_", "_");
-    let bare: String = plain.replace("__", "").replace(['*', '`'], "");
+    // "`password =` alone": the code ends there, and a plain word after it is
+    // no value for sure. The mark keeps it a doubt.
+    static ENDS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?m)=`([ \t]+[a-z]+(?:[\s.,;:)]|$))").expect("valid"));
+    let bare = ENDS.replace_all(&plain, "=%%$1");
+    let bare: String = bare.replace("__", "").replace(['*', '`'], "");
     let known = [text, &plain, &bare].into_iter().find_map(known);
     known.map_or_else(
         || {
@@ -80,39 +85,80 @@ fn known(text: &str) -> Option<&'static str> {
     })
 }
 
-/// Whether what the shared detector took for the value of a name is plain
-/// words (`password: must be long`), a number (`tokens: 1200`) or a place for
-/// a value (`token: ${{ secrets.X }}`).
+/// Whether what the shared detector took for the value of a name is no sure
+/// secret: plain words (`password: must be long`), a number, a place for a
+/// value (`token: ${{ secrets.X }}`), a call or a piece of code. Such a value
+/// still warns ([`forms`]) unless it is [`harmless`].
 fn worded(text: &str, (start, end): (usize, usize)) -> bool {
     let value = &text[start..end];
-    if kind_of(&text[..start], value) != VALUE {
+    // The shape of a service stays a secret inside `{...}` or a call too.
+    let service = |&(from, to): &(usize, usize)| kind_of(&value[..from], &value[from..to]) != VALUE;
+    if kind_of(&text[..start], value) != VALUE || redact::spans(value).iter().any(service) {
         return false;
     }
-    let value = value.trim_end_matches(['.', ',', ';', ':', ')']);
+    let value = value.trim_end_matches(TRAILS);
     let word = |s: &str| !s.is_empty() && s.chars().skip(1).all(|c| c.is_ascii_lowercase());
     let next = text[end..].strip_prefix(' ').unwrap_or("");
     let more = next.starts_with(|c: char| c.is_alphabetic());
     let before = text[..start].trim_end();
     let scheme = !before.ends_with([':', '=', '"', '\'']);
-    placeholder(value)
-        || plain(value)
+    // `token=abc123 in the fixture`: too short to be the one of a service.
+    let short = counts(before) && value.len() < 8 && more;
+    harmless(text, (start, end))
+        || value.bytes().all(|b| b.is_ascii_digit())
+        || !value.contains(char::is_alphanumeric)
+        || value.starts_with(OPENERS)
+        || call(value)
+        || short
         || (word(value) && value.starts_with(|c: char| c.is_alphabetic()) && (more || scheme))
 }
 
-/// A number, or the word of a type or a schema.
+/// What may follow a value and is not part of it.
+const TRAILS: [char; 8] = ['.', ',', ';', ':', ')', '`', '"', '\''];
+/// How a variable or a piece of code starts, and also some passwords.
+const OPENERS: [char; 5] = ['<', '$', '{', '%', '['];
+
+/// `lexer.next_token()?`, `bcrypt.hash(password`: the value is computed.
+fn call(value: &str) -> bool {
+    static CALL: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^(?:[A-Za-z_]\w*(?:\.|::))*[a-z_]+!?\(").expect("valid"));
+    CALL.is_match(value)
+}
+
+/// Whether `before` ends with a name that also counts (`tokens: 1200`).
+fn counts(before: &str) -> bool {
+    let name = before.trim_end_matches([' ', '\t', ':', '=', '"', '\'']);
+    let name = name.to_ascii_lowercase();
+    name.ends_with("token") || name.ends_with("tokens")
+}
+
+/// A value that says nothing: a whole placeholder, the word of a type, or a
+/// small count.
+fn harmless(text: &str, (start, end): (usize, usize)) -> bool {
+    let value = text[start..end].trim_end_matches(TRAILS);
+    let count = value.len() < 8 && value.bytes().all(|b| b.is_ascii_digit());
+    placeholder(&text[start..]) || plain(value) || (count && counts(text[..start].trim_end()))
+}
+
+/// The word of a type or a schema.
 fn plain(value: &str) -> bool {
     const TYPES: [&str; 12] = [
         "string", "str", "text", "bytes", "bool", "number", "required", "optional", "true",
         "false", "none", "null",
     ];
-    value.bytes().all(|b| b.is_ascii_digit())
-        || TYPES.contains(&value.to_ascii_lowercase().as_str())
+    TYPES.contains(&value.to_ascii_lowercase().as_str())
 }
 
-fn placeholder(value: &str) -> bool {
-    value.is_empty()
-        || value.starts_with(['<', '$', '{', '%', '*', '[', '…'])
-        || value.starts_with("...")
+/// Whether `rest` starts with a whole placeholder and nothing glued to it:
+/// `<...>`, `${...}`, `{{...}}`, a row of stars or dots, or our own mask.
+fn placeholder(rest: &str) -> bool {
+    static WHOLE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"^(?:<[^<>\n]+>|\$?\{\{[\w. -]+\}\}|\$\{[\w.-]+\}|\[REDACTED\])(?:[\s"'’”`|,;:.)\]]|$)|^[*.…•]+(?:[\s"'’”`|,;:)\]]|$)"#,
+        )
+        .expect("valid")
+    });
+    WHOLE.is_match(rest)
 }
 
 /// The words that name a secret in a sentence or in a table.
@@ -123,19 +169,25 @@ const NAMES: &str = r"(?:password|passwd|passphrase|pwd|pass|contrase[ñÑ]a|cla
 fn forms(text: &str) -> Found {
     static NAMED: LazyLock<Regex> = LazyLock::new(|| {
         shape(&format!(
-            r#"(?i)\b{NAMES}\b[ \t]*(is\b|was\b|es\b|=>|->|→|[:=–—-])?[ \t]*(["'“‘])?"#
+            r#"(?i)\b({NAMES})\b[ \t]*(is\b|was\b|es\b|=>|->|→|[:=–—-])?[ \t]*(["'“‘])?"#
         ))
     });
-    let doubt = redact::spans(text).into_iter().any(|(start, end)| {
-        let value = &text[start..end];
-        !placeholder(value) && !plain(value) && value.len() > 3
-    });
+    let mut spans = redact::spans(text).into_iter();
+    let doubt = spans.any(|span| !harmless(text, span));
     let judged = NAMED.captures_iter(text).map(|c| {
-        let value = first_word(&text[c.get(0).map_or(0, |m| m.end())..]);
-        let found = strength(value);
+        let rest = &text[c.get(0).map_or(0, |m| m.end())..];
+        let value = first_word(rest);
+        let linked = c.get(2).is_some() && !placeholder(rest);
         // `the password is "x"`: words, but quoted as a value.
-        let quoted = c.get(1).is_some() && c.get(2).is_some() && value.len() >= 6;
-        found.max(if quoted { Found::Maybe } else { Found::Nothing })
+        let quoted = c.get(3).is_some() && value.len() >= 6;
+        let digits = value.trim_end_matches(TRAILS);
+        let number = digits.len() >= 6
+            && digits.bytes().all(|b| b.is_ascii_digit())
+            && !c.get(1).is_some_and(|name| counts(name.as_str()));
+        strength(rest).max(match linked && (quoted || number || loud(value)) {
+            true => Found::Maybe,
+            false => Found::Nothing,
+        })
     });
     let start = if doubt { Found::Maybe } else { Found::Nothing };
     judged.fold(start, Found::max)
@@ -146,15 +198,23 @@ fn first_word(text: &str) -> &str {
     &text[..text.find(stop).unwrap_or(text.len())]
 }
 
-/// How much a word beside the name of a secret looks like its value. Names of
+/// A word all in capitals, long enough to be a value: `AAAAZZZZ`.
+fn loud(word: &str) -> bool {
+    let word = word.trim_end_matches(TRAILS);
+    let capital = |b: u8| b.is_ascii_uppercase() || b.is_ascii_digit();
+    word.len() >= 8 && word.bytes().all(capital) && !plain(word)
+}
+
+/// How much the word `rest` starts with, beside the name of a secret, looks
+/// like its value. Names of
 /// algorithms, versions, paths and calls are words of ordinary prose.
-fn strength(word: &str) -> Found {
-    let word = word.trim_end_matches(['.', ',', ';', ':', ')']);
+fn strength(rest: &str) -> Found {
+    let word = first_word(rest).trim_end_matches(TRAILS);
     let has = |f: fn(char) -> bool| word.chars().any(f);
     let digits = word.chars().filter(char::is_ascii_digit).count();
     let symbol = has(|c| "!@#$%^&*~+=?".contains(c));
     let (lower, upper) = (has(|c| c.is_lowercase()), has(|c| c.is_uppercase()));
-    if placeholder(word) || word.contains(['/', '(', '.', '\\']) || !(lower || upper) {
+    if placeholder(rest) || word.contains(['/', '(', '.', '\\']) || !(lower || upper) {
         return Found::Nothing;
     }
     let low = word.to_ascii_lowercase();
@@ -194,7 +254,7 @@ fn keys(text: &str) -> Found {
             Found::Nothing
         } else if value.len() >= 16 && digits >= 2 {
             Found::Secret(VALUE)
-        } else if digits >= 1 || value.len() >= 16 {
+        } else if digits >= 1 || value.len() >= 16 || loud(value) {
             Found::Maybe
         } else {
             Found::Nothing
@@ -239,15 +299,18 @@ fn tables(text: &str) -> Found {
         let beside = named.iter().map(|(i, password)| (i + 1, *password));
         for (i, password) in under.iter().copied().chain(beside) {
             let Some(cell) = cells.get(i) else { continue };
-            let word = strength(first_word(cell));
+            let word = strength(cell);
             let short = password && word == Found::Maybe && !cell.contains(' ');
-            found = found.max(if short { Found::Secret(VALUE) } else { word });
+            let word = if short { Found::Secret(VALUE) } else { word };
+            let loud = loud(cell).then_some(Found::Maybe);
+            found = found.max(word).max(loud.unwrap_or(Found::Nothing));
         }
     }
     found
 }
 
-/// `https://X@host`: a user name is ordinary, a token is not.
+/// `https://X@host`: a user name is ordinary, a token is not. A password with
+/// a slash in it is no valid URL, and people write it.
 fn urls(text: &str) -> Found {
     static USER: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r#"\w://([^\s/?#@"'<>\[\]\\:]+)@"#).expect("valid"));
@@ -260,8 +323,18 @@ fn urls(text: &str) -> Found {
             _ => Found::Nothing,
         }
     };
+    static SLASHED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"\w://[^\s/?\#@:"'<>]*:([^\s/@"'<>]*)/[^\s@"'<>]*@"#).expect("valid")
+    });
+    // `h:8080/a@b` has a port there.
+    let slashed = SLASHED.captures_iter(text).any(|c| {
+        let first = c.get(1).map_or("", |m| m.as_str());
+        !first.bytes().all(|b| b.is_ascii_digit())
+    });
+    let slashed = [Found::Nothing, Found::Maybe][usize::from(slashed)];
     USER.captures_iter(text)
         .map(judge)
+        .chain([slashed])
         .max()
         .unwrap_or(Found::Nothing)
 }

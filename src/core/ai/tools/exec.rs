@@ -69,6 +69,13 @@ const CLASS: [u8; 128] = {
     table
 };
 
+/// Whether every byte of `word` is one a shell passes through as it is in an
+/// unquoted word: the grammar's own set, without `~`.
+pub(super) fn is_plain_word(word: &str) -> bool {
+    let plain = |b: u8| b < 0x80 && CLASS[usize::from(b)] & WORD != 0 && b != b'~';
+    !word.is_empty() && word.bytes().all(plain)
+}
+
 /// The verbs of the safe list.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Verb {

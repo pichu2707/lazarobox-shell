@@ -264,6 +264,24 @@ fn same(now: &WriteFacts, shown: &WriteFacts) -> bool {
     (&now.slug, now.visibility, &now.pull) == (&shown.slug, shown.visibility, &shown.pull)
 }
 
+/// Why the comment must not go out now: more people than the question said may
+/// read the repository, or it cannot be told any more.
+async fn reopened(host: &ToolHost, ready: &Ready) -> Option<String> {
+    let facts = ready.review.facts();
+    if facts.visibility == Visibility::Public {
+        return None;
+    }
+    let now = repo_facts(host, &ready.planned).await;
+    match now.map(|repo| repo.visibility) {
+        Ok(now) if now == facts.visibility || now == Visibility::Private => None,
+        Ok(_) => Some(format!(
+            "not sent: who can read {} changed while the question was open, or cannot be told now; ask again",
+            facts.slug
+        )),
+        Err(why) => Some(why),
+    }
+}
+
 /// Sends the write the user read. Called only after their `y`.
 pub(in crate::runtime::tools::host) async fn send(
     host: &ToolHost,
@@ -274,15 +292,17 @@ pub(in crate::runtime::tools::host) async fn send(
     let (write, facts) = (ready.review.write(), ready.review.facts());
     let (what, slug) = (write.what(), &facts.slug);
     // The branches are read again: the user said yes to these commits.
-    if facts.pull.is_some() {
-        let moved = match prepare(host, scope, write, &facts.restored).await {
+    let moved = if facts.pull.is_some() {
+        match prepare(host, scope, write, &facts.restored).await {
             Ok(now) if same(now.review.facts(), facts) => None,
             Ok(_) => Some(MOVED.to_owned()),
             Err(why) => Some(why),
-        };
-        if let Some(why) = moved {
-            return ended(ToolStatus::Error, why.clone(), &why);
         }
+    } else {
+        reopened(host, &ready).await
+    };
+    if let Some(why) = moved {
+        return ended(ToolStatus::Error, why.clone(), &why);
     }
     let Some((argv, stdin)) = write.request(slug, facts.pull.as_ref()) else {
         return ended(ToolStatus::Error, MOVED.to_owned(), MOVED);
