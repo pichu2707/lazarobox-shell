@@ -225,6 +225,32 @@ impl TurnScope {
         }
     }
 
+    /// The same turn with `origin` as its folder, for a git call that runs in
+    /// the folder its question was about.
+    fn at(&self, origin: PathBuf) -> Self {
+        Self {
+            events: self.events.clone(),
+            locality: self.locality,
+            origin,
+            approver: self.approver.clone(),
+            external: self.external.clone(),
+            families: self.families,
+            stage_key: self.stage_key,
+            git_key: self.git_key,
+            drive_grant: self.drive_grant.clone(),
+            allowed: Mutex::new(files::lock_set(&self.allowed).clone()),
+            orchestra: self.orchestra.clone(),
+            read_scope: self.read_scope.clone(),
+            cli: self.cli,
+            ollama_cloud: self.ollama_cloud,
+            github_read: AtomicBool::new(self.github_read.load(Ordering::Relaxed)),
+            guard: self.guard.clone(),
+            typed: self.typed.clone(),
+            shell_blocked: AtomicBool::new(self.shell_blocked.load(Ordering::Relaxed)),
+            fetched: AtomicBool::new(self.fetched.load(Ordering::Relaxed)),
+        }
+    }
+
     /// Whether what a tool returns leaves the machine: a cloud engine, or an
     /// Ollama `*-cloud` model behind a local adapter.
     fn cloud(&self) -> bool {
@@ -936,6 +962,8 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
     let mut approves = None;
     let mut asked = None;
     let mut reviewed = None;
+    // The folder a git question is about.
+    let mut git_folder = None;
     // The text of `list_panes`, as the ask showed it.
     let mut listed = None;
     // How an answer of the approval mode is taken: only as the facts this
@@ -1098,6 +1126,7 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
             // A git verb is judged before it asks: a refusal opens no prompt. An
             // add or a commit builds its own ask (a commit keeps it to compare).
             (call, locality, read_scope) if call.uses_git() => {
+                git_folder = git::asked_folder(&host, &scope).await;
                 match git::plan(&host, &scope, call).await {
                     Ok(planned) => {
                         reviewed = planned.clone();
@@ -1107,6 +1136,12 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                             (ask.as_mut(), read_scope.as_ref())
                         {
                             *worker = Some((w.key(), w.ask_label()));
+                        }
+                        // A linked chat folder: the question names the real one.
+                        let line = (git_folder.as_ref())
+                            .and_then(|f| git::folder_line(&scope.origin, f.root()));
+                        if let (Some(ask), Some(line)) = (ask.as_mut(), line) {
+                            ask.in_folder(line);
                         }
                     }
                     Err(why) => {
@@ -1597,7 +1632,8 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                 }
                 // Only after `y` on a cloud engine, at once on a local one.
                 (Decision::Sent, call) if call.uses_git() => {
-                    let result = git::run(&host, &scope, &call, reviewed.take()).await;
+                    let folder = git_folder.take();
+                    let result = git::run(&host, &scope, &call, reviewed.take(), folder).await;
                     // What a worker deleted, staged or committed, or why not,
                     // is told in the pane too: no silent failure (#979, #986).
                     if let (true, Some(worker)) = (worker_writes(&call), &scope.read_scope) {

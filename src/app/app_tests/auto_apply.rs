@@ -284,6 +284,7 @@ fn no_other_tool_is_covered() {
             files: Some(1),
             worker: None,
             listing: None,
+            folder: None,
         },
         ApprovalAsk::External {
             server: "fs".into(),

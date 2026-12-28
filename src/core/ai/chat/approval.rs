@@ -265,11 +265,19 @@ pub enum ApprovalAsk {
         /// exactly those (`None` before the host has looked).
         listing: Option<u64>,
         worker: Option<(WorkerKey, String)>,
+        /// The real folder, when the chat's folder is a link (see
+        /// [`ApprovalAsk::in_folder`]).
+        folder: Option<String>,
     },
     /// Write `name` and `email` as the repository's own `user.name` and
     /// `user.email`. Both passed `Identity::new` (one clean line each) before
     /// the ask. Never routed by the approval mode: every mode asks.
-    GitIdentity { name: String, email: String },
+    GitIdentity {
+        name: String,
+        email: String,
+        /// As for [`ApprovalAsk::GitAdd`].
+        folder: Option<String>,
+    },
     /// A repository to create in the chat's folder: the folder and the first
     /// branch, made one clean line each by the host.
     GitInit {
@@ -278,9 +286,6 @@ pub enum ApprovalAsk {
         /// The folder is under a dotfiles repository at home, which the new
         /// one is apart from.
         dotfiles: bool,
-        /// The folder that was asked about (path, device, inode): only that
-        /// one is initialised.
-        at: (std::path::PathBuf, u64, u64),
         worker: Option<(WorkerKey, String)>,
     },
     /// Rewrite the author of HEAD. The host builds it after its checks:
@@ -292,6 +297,8 @@ pub enum ApprovalAsk {
         subject: String,
         from: String,
         to: String,
+        /// As for [`ApprovalAsk::GitAdd`].
+        folder: Option<String>,
     },
     /// Delete the local branch `branch` (#979): with `git branch -d`, which
     /// git refuses unless it is merged, or, when `unmerged` holds the number
@@ -308,6 +315,8 @@ pub enum ApprovalAsk {
         commit: String,
         unmerged: Option<usize>,
         worker: Option<(WorkerKey, String)>,
+        /// As for [`ApprovalAsk::GitAdd`].
+        folder: Option<String>,
     },
     /// Reach `origin` with the user's own credentials (`git_fetch`, later
     /// pull and push, #973). The host builds it after its checks and keeps it
@@ -425,6 +434,19 @@ impl ApprovalAsk {
             path: path.into(),
             reach: Reach::Other,
             cloud: true,
+        }
+    }
+
+    /// Adds to a git question the line that names the real folder. A commit
+    /// says it among the lines of its review, which the host builds with it.
+    pub fn in_folder(&mut self, line: String) {
+        match self {
+            Self::GitAdd { folder, .. }
+            | Self::GitIdentity { folder, .. }
+            | Self::Reauthor { folder, .. }
+            | Self::GitBranchDelete { folder, .. } => *folder = Some(line),
+            Self::GitRemote(remote) => Arc::make_mut(remote).notes.insert(0, line),
+            _ => {}
         }
     }
 
@@ -585,13 +607,12 @@ pub fn ask_for(call: &Call, locality: Locality) -> Option<ApprovalAsk> {
         Call::GitAdd { paths } => Some(ApprovalAsk::GitAdd {
             paths: flat(&joined_paths(paths), GIT_ADD_SHOWN).0,
             files: None,
-            worker: None, listing: None, }),
+            worker: None, listing: None, folder: None }),
         // The identity changes the repo's config: it always asks. The host
         // refused a name or email that is not one clean line before this.
         Call::GitIdentitySet { name, email } => Some(ApprovalAsk::GitIdentity {
             name: flat(name, GIT_ADD_SHOWN).0,
-            email: flat(email, GIT_ADD_SHOWN).0,
-        }),
+            email: flat(email, GIT_ADD_SHOWN).0, folder: None }),
         // A user tool asks, on any engine and in any approval mode: lazarobox
         // cannot know what it does, and a read-only hint is ignored. The one
         // exception is its server's own level, which only the host sets, on
@@ -3398,6 +3419,7 @@ mod tests {
                     files: None,
                     worker: None,
                     listing: None,
+                    folder: None
                 })
             );
         }
@@ -3453,6 +3475,7 @@ mod tests {
             files: Some(1),
             worker: who(),
             listing: None,
+            folder: None,
         };
         let diff = b"diff --git a/a.txt b/a.txt\n@@ -1 +1 @@\n-a\n+b\n";
         let facts = ("m", None, &[][..], &diff[..]);
@@ -3477,6 +3500,7 @@ mod tests {
             files: Some(1),
             worker: None,
             listing: None,
+            folder: None,
         };
         let plain = ApprovalAsk::Commit(Arc::new(CommitReview::new("m", None, &[], diff)));
         for ask in [own, plain] {
@@ -3495,12 +3519,14 @@ mod tests {
             files: Some(1),
             worker,
             listing: None,
+            folder: None,
         };
         let delete = |worker| ApprovalAsk::GitBranchDelete {
             branch: "b".into(),
             commit: "c".into(),
             unmerged: None,
             worker,
+            folder: None,
         };
         assert!(add(who()).needs_full_view() && delete(who()).needs_full_view());
         assert!(!add(None).needs_full_view() && !delete(None).needs_full_view());
