@@ -56,7 +56,13 @@ impl App {
         if self.chat_rule(id).required() {
             set = set.without(Family::Github);
         }
-        self.narrow(id, set)
+        let mut set = self.narrow(id, set);
+        // Where commands can be contained, a chat with Exec on runs whole
+        // lines: `run_shell` takes the place of `run_command`.
+        if set.contains(Family::Exec) && self.jail.runs_commands() {
+            set = set.with(Family::Shell);
+        }
+        set
     }
 
     /// What chat `id` could be offered before its loadout and the local-only

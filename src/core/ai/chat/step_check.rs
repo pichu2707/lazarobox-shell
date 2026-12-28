@@ -5,6 +5,7 @@
 //! only names the missing step; the loop sends the one reminder.
 
 use super::adapters::ToolExchange;
+use crate::core::ai::orchestra::evidence;
 use crate::core::ai::tools::hint;
 
 /// The start of every text the host or the loop returns for a call that did
@@ -101,7 +102,7 @@ impl Step {
     fn tools(self) -> &'static [&'static str] {
         match self {
             Step::FileWrite => &["write_file", "edit_file", "propose_batch"],
-            Step::TestRun => &["run_command"],
+            Step::TestRun => &["run_command", "run_shell"],
             Step::Commit => &["git_commit"],
             Step::Push => &["git_push"],
         }
@@ -505,6 +506,13 @@ fn shows(step: Step, e: &ToolExchange) -> bool {
         && pane_pushes(e.arguments["command"].as_str().unwrap_or_default());
     if !in_pane && !step.tools().contains(&e.name.as_str()) {
         return false;
+    }
+    if step == Step::TestRun && e.name == "run_shell" {
+        // A whole line: one of its commands has to be a test run.
+        let line = e.arguments["command"].as_str().unwrap_or_default();
+        return line
+            .split([';', '&', '|', '\n'])
+            .any(|command| evidence::is_test(command.trim()));
     }
     step != Step::TestRun || {
         let args = e.arguments.to_string().to_lowercase();

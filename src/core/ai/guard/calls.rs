@@ -37,6 +37,7 @@ pub fn reaches_network(call: &Call) -> bool {
         // network, and approval every time is accepted.
         Call::RunInPane { .. }
         | Call::RunCommand { .. }
+        | Call::RunShell { .. }
         | Call::External { .. }
         | Call::GithubWrite(_)
         | Call::IssueDraft(_) => true,

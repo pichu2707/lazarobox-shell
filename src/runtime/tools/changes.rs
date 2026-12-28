@@ -87,6 +87,12 @@ pub struct Report {
 }
 
 impl Report {
+    /// Whether there is more to tell than what was not looked at.
+    pub fn changed_something(&self) -> bool {
+        let lists = [&self.created, &self.changed, &self.deleted, &self.later];
+        lists.iter().any(|list| !list.is_empty()) || self.modules.is_some() || self.cut
+    }
+
     /// The lines for the user; none when nothing changed.
     pub fn lines(&self) -> Vec<String> {
         let mut lines = Vec::new();
@@ -368,23 +374,34 @@ fn runs_later(rel: &Path) -> bool {
 
 /// Whether the link at `rel` of `root` names a place outside it.
 fn leads_out(root: &Path, rel: &Path, target: &Path) -> bool {
-    // Where it really goes: `..` after a link leaves from where that one is.
-    if let Ok(real) = fs::canonicalize(root.join(rel)) {
-        return !real.starts_with(root);
+    let from = root.join(rel.parent().unwrap_or(Path::new("")));
+    !follow(from, target, 0).is_some_and(|to| to.starts_with(root))
+}
+
+/// Where `target` goes from the folder `at`, link by link, also past what is
+/// not there: `..` after a link leaves from where that one leads. `None` for a
+/// chain too long to follow.
+fn follow(mut at: PathBuf, target: &Path, links: usize) -> Option<PathBuf> {
+    if links > 40 {
+        return None;
     }
-    if target.is_absolute() {
-        return !target.starts_with(root);
-    }
-    let mut depth = rel.parent().map_or(0, |dir| dir.components().count());
     for part in target.components() {
         match part {
-            Component::ParentDir if depth == 0 => return true,
-            Component::ParentDir => depth -= 1,
-            Component::Normal(_) => depth += 1,
+            Component::RootDir => at = PathBuf::from("/"),
+            Component::ParentDir => {
+                at.pop();
+            }
+            Component::Normal(name) => {
+                at.push(name);
+                if let Ok(next) = fs::read_link(&at) {
+                    at.pop();
+                    at = follow(at, &next, links + 1)?;
+                }
+            }
             _ => {}
         }
     }
-    false
+    Some(at)
 }
 
 /// `rel` in quotes, as it can be drawn on one line: no name reads as two, or
@@ -412,6 +429,12 @@ pub fn compare(before: &Files, after: &Files) -> Report {
             "{name} was {what}; it can run later outside the sandbox"
         ));
     };
+    // An install writes hundreds: one line counts them.
+    let program = |rel: &Path| {
+        let parts: Vec<_> = rel.iter().collect();
+        parts.windows(2).any(|w| w == ["node_modules", ".bin"])
+    };
+    let mut programs: Vec<String> = Vec::new();
     for (rel, stamp) in &after.entries {
         let old = before.entries.get(rel);
         let what = match old {
@@ -419,6 +442,10 @@ pub fn compare(before: &Files, after: &Files) -> Report {
             None if reached(before, rel) => "created",
             _ => continue,
         };
+        if program(rel) {
+            programs.push(format!("{} was {what}", quoted(rel, "")));
+            continue;
+        }
         let out = (stamp.link.as_deref()).is_some_and(|to| leads_out(&after.root, rel, to));
         let mut name = quoted(rel, "");
         if out {
@@ -442,12 +469,25 @@ pub fn compare(before: &Files, after: &Files) -> Report {
     }
     for rel in before.entries.keys() {
         if !after.entries.contains_key(rel) && reached(after, rel) {
+            if program(rel) {
+                programs.push(format!("{} was deleted", quoted(rel, "")));
+                continue;
+            }
             let name = quoted(rel, "");
             if runs_later(rel) {
                 later(&mut report.later, &name, "deleted");
             }
             report.deleted.push(name);
         }
+    }
+    let outside = "it can run later outside the sandbox";
+    match programs.as_slice() {
+        [] => {}
+        [one] => report.later.push(format!("{one}; {outside}")),
+        many => report.later.push(format!(
+            "{} programs in node_modules/.bin changed; they can run later outside the sandbox",
+            many.len()
+        )),
     }
     for (rel, mode) in &after.folders {
         match before.folders.get(rel) {
@@ -472,10 +512,17 @@ pub fn compare(before: &Files, after: &Files) -> Report {
         let names: Vec<&str> = skipped.into_iter().collect();
         report.unseen.push(names.join(", "));
     }
-    report.unseen.extend(
-        (after.unread.iter())
-            .map(|dir| format!("could not look inside {}", quoted(dir, "")))
-            .take(SHOWN),
-    );
+    let closed = before.unread.union(&after.unread);
+    let unseen = closed.map(|dir| {
+        let name = quoted(dir, "");
+        match (before.unread.contains(dir), after.unread.contains(dir)) {
+            (true, true) => format!("could still not look inside {name}"),
+            (false, _) => format!("could not look inside {name}"),
+            (true, false) => format!(
+                "could not look inside {name} before the command: what changed in it is not known"
+            ),
+        }
+    });
+    report.unseen.extend(unseen.take(SHOWN));
     report
 }

@@ -6,6 +6,7 @@
 use std::ffi::{CStr, CString};
 use std::fs::{self, DirBuilder, File};
 use std::io;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
@@ -309,7 +310,36 @@ fn entries(folder: &File) -> io::Result<Vec<CString>> {
 /// the folder cannot be held, it is still there to be locked for the command,
 /// and it is left in place afterwards.
 #[derive(Debug)]
-pub struct Reserved(Option<(PathBuf, Option<File>)>);
+pub struct Reserved {
+    /// The folder lazarobox keeps reserved, and its lock where it was taken.
+    held: Option<(PathBuf, Option<File>)>,
+    /// A lock someone else keeps was not waited for any longer.
+    waited_out: bool,
+}
+
+/// How long the locks of one run are waited for, all of them together: a
+/// command may hold one as long as it runs.
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
+const PAUSE: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// The end of a wait for locks that starts now.
+pub fn patience_ends() -> std::time::Instant {
+    std::time::Instant::now() + PATIENCE
+}
+
+/// Takes `how` without blocking in the kernel, trying until `until`; once at
+/// least.
+fn patiently(until: std::time::Instant, mut take: impl FnMut() -> bool) -> bool {
+    loop {
+        if take() {
+            return true;
+        }
+        if std::time::Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(PAUSE);
+    }
+}
 
 fn flock(folder: &File, how: libc::c_int) -> bool {
     // SAFETY: the descriptor is open while `folder` is borrowed.
@@ -318,71 +348,112 @@ fn flock(folder: &File, how: libc::c_int) -> bool {
 
 /// Held around making, joining and removing, so that none of them sees another
 /// half done. It does not wait for ever for a lock someone else keeps.
-fn turn(path: &Path) -> Option<File> {
+fn turn(path: &Path, until: std::time::Instant) -> Option<File> {
     let parent = File::open(path.parent()?).ok()?;
-    for _ in 0..200 {
-        if flock(&parent, libc::LOCK_EX | libc::LOCK_NB) {
-            return Some(parent);
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    None
+    patiently(until, || flock(&parent, libc::LOCK_EX | libc::LOCK_NB)).then_some(parent)
 }
 
 impl Reserved {
     pub fn new(path: &Path) -> io::Result<Self> {
-        Self::reserve(path, &flock)
+        Self::new_by(path, patience_ends())
     }
 
-    fn reserve(path: &Path, lock: &dyn Fn(&File, libc::c_int) -> bool) -> io::Result<Self> {
-        let _turn = turn(path);
+    /// [`Self::new`], for one of several folders of a run that share `until`.
+    pub fn new_by(path: &Path, until: std::time::Instant) -> io::Result<Self> {
+        Self::reserve(path, until, &flock)
+    }
+
+    fn reserve(
+        path: &Path,
+        until: std::time::Instant,
+        lock: &dyn Fn(&File, libc::c_int) -> bool,
+    ) -> io::Result<Self> {
+        let turn = turn(path, until);
+        let mut waited_out = turn.is_none() && path.parent().is_some_and(Path::is_dir);
         let made = match DirBuilder::new().create(path) {
             Ok(()) => true,
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => false,
             Err(e) => return Err(e),
         };
+        let users = |waited_out| Self {
+            held: None,
+            waited_out,
+        };
         if !fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()) {
-            return Ok(Self(None));
+            return Ok(users(waited_out));
         }
         let Ok(folder) = File::open(path) else {
-            return Ok(Self(made.then(|| (path.to_path_buf(), None))));
+            let held = made.then(|| (path.to_path_buf(), None));
+            return Ok(Self { held, waited_out });
         };
         let free = lock(&folder, libc::LOCK_EX | libc::LOCK_NB);
         let empty = fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none());
         let git = path.file_name().is_some_and(|name| name == ".git");
         // Another's reservation is joined; a folder of the user's is not.
         if !(made || empty && (git || !free)) {
-            return Ok(Self(None));
+            return Ok(users(waited_out));
         }
-        let held = lock(&folder, libc::LOCK_SH).then_some(folder);
-        Ok(Self(Some((path.to_path_buf(), held))))
+        let shared = patiently(until, || lock(&folder, libc::LOCK_SH | libc::LOCK_NB));
+        waited_out |= !shared;
+        Ok(Self {
+            held: Some((path.to_path_buf(), shared.then_some(folder))),
+            waited_out,
+        })
     }
 
     /// Whether this folder is one of lazarobox's, not the user's.
     pub fn ours(&self) -> bool {
-        self.0.is_some()
+        self.held.is_some()
+    }
+
+    /// Whether a lock was given up on, so that the folder may stay.
+    pub fn waited_out(&self) -> bool {
+        self.waited_out
+    }
+
+    /// The descriptor that carries the lock, for a process that has to go on
+    /// holding it.
+    pub fn lock_fd(&self) -> Option<BorrowedFd<'_>> {
+        let (_, folder) = self.held.as_ref()?;
+        folder.as_ref().map(AsFd::as_fd)
+    }
+}
+
+/// Removes the folder at `path` unless another still holds it.
+fn give_back(path: &Path, folder: &File) {
+    flock(folder, libc::LOCK_UN);
+    if !flock(folder, libc::LOCK_EX | libc::LOCK_NB) {
+        return;
+    }
+    let held = folder.metadata().map(|meta| (meta.dev(), meta.ino())).ok();
+    let there = fs::symlink_metadata(path)
+        .map(|meta| (meta.dev(), meta.ino()))
+        .ok();
+    if held == there {
+        // Only an empty folder: what something else put there stays.
+        let _ = fs::remove_dir(path);
     }
 }
 
 impl Drop for Reserved {
     fn drop(&mut self) {
         // Without the lock another may be using it: it stays.
-        let Some((path, Some(folder))) = self.0.take() else {
+        let Some((path, Some(folder))) = self.held.take() else {
             return;
         };
-        let _turn = turn(&path);
-        flock(&folder, libc::LOCK_UN);
-        if !flock(&folder, libc::LOCK_EX | libc::LOCK_NB) {
-            return;
+        let Some(parent) = path.parent().and_then(|dir| File::open(dir).ok()) else {
+            return give_back(&path, &folder);
+        };
+        if flock(&parent, libc::LOCK_EX | libc::LOCK_NB) {
+            return give_back(&path, &folder);
         }
-        let held = folder.metadata().map(|meta| (meta.dev(), meta.ino())).ok();
-        let there = fs::symlink_metadata(&path)
-            .map(|meta| (meta.dev(), meta.ino()))
-            .ok();
-        if held == there {
-            // Only an empty folder: what something else put there stays.
-            let _ = fs::remove_dir(&path);
-        }
+        // Waited for on a thread of its own: a drop may run where nothing
+        // may block.
+        let later = std::thread::Builder::new().name("lbx-reserved".into());
+        let _ = later.spawn(move || {
+            let _turn = turn(&path, patience_ends());
+            give_back(&path, &folder);
+        });
     }
 }
 

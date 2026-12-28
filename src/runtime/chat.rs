@@ -927,6 +927,9 @@ impl Chats {
 
     /// The pane closed: its vault goes (a running worker keeps its own).
     pub fn drop_guard(&mut self, pane: PaneId) {
+        if let Some(tooling) = &self.tooling {
+            tooling.host.forget_conversation(pane);
+        }
         self.guards.remove(&pane);
     }
 
@@ -1222,8 +1225,8 @@ impl Chats {
             ollama_cloud: cloud && locality == crate::core::ai::tools::Locality::Local,
             github_read: request.github_read.into(),
             guard: self.guards.entry(pane).or_default().clone(),
-            typed: Vec::new(),
             shell_blocked: request.shell_blocked.into(),
+            typed: request.typed.clone(),
             fetched: Default::default(),
         };
         let dispatch = tooling.host.dispatch(scope);
@@ -1344,6 +1347,12 @@ impl Chats {
     /// [`Chats::cancel`], which leaves a batch as an orphan for the user.
     pub fn close_batch(&mut self, pane: PaneId) -> Option<usize> {
         self.tooling.as_ref()?.host.close_batch(pane)
+    }
+
+    /// Whether what was told about `pane` belongs to a conversation that is
+    /// gone.
+    pub fn files_stale(&self, pane: PaneId, epoch: u64) -> bool {
+        (self.tooling.as_ref()).is_some_and(|t| t.host.files_epoch(pane) != epoch)
     }
 
     /// The job variables the chats' `run_command`s get from now on.

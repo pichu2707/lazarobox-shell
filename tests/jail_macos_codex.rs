@@ -187,6 +187,7 @@ fn a_real_codex_reaches_openai_through_the_jail() {
         ollama: Default::default(),
         github_read: false,
         shell_blocked: false,
+        typed: Vec::new(),
         cloud: None,
         drive_grant: None,
         local_only: None,

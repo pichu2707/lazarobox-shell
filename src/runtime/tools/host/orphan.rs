@@ -86,6 +86,9 @@ impl ToolHost {
     /// and what was changed in it, count no more.
     pub fn forget_conversation(&self, pane: PaneId) {
         use crate::runtime::tools::host::files::lock_set;
+        // Held while what is left goes, so no late run adds to it after.
+        let mut epochs = lock_set(&self.exec.epochs);
+        *epochs.entry(pane).or_default() += 1;
         lock_set(&self.exec.approved).retain(|(chat, ..)| chat.pane() != pane);
         lock_set(&self.exec.changed).remove(&pane);
         lock_set(&self.exec.left).remove(&pane);
@@ -95,6 +98,15 @@ impl ToolHost {
     /// Where to say what a dropped run changed; the first one set stays.
     pub(crate) fn tell_files(&self, tell: super::exec::Tell) {
         let _ = self.exec.tell.set(tell);
+    }
+
+    /// Which conversation of `pane` it is: one more after each that is gone.
+    pub(crate) fn files_epoch(&self, pane: PaneId) -> u64 {
+        use crate::runtime::tools::host::files::lock_set;
+        lock_set(&self.exec.epochs)
+            .get(&pane)
+            .copied()
+            .unwrap_or_default()
     }
 
     /// The oldest orphan of `pane` for the user to review, one batch at a

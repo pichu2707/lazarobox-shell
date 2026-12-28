@@ -75,12 +75,16 @@ pub fn user_asked(command: &str, cwd: &str, typed: &[String]) -> Option<Asked> {
         ["go", "get", rest @ ..] => added("go", "get", rest)?,
         _ => return None,
     };
+    let at_root = matches!(cwd, "" | ".");
+    // From another folder the same words would add to another package.
+    if !at_root && matches!(wanted, Wanted::Add(..)) {
+        return None;
+    }
     let mut whole = false;
     let mut sentences_typed = Vec::new();
     for message in typed {
         let message = message.trim();
         // From another folder the same words would name other files.
-        let at_root = matches!(cwd, "" | ".");
         if at_root && message.strip_suffix(['.', '!']).unwrap_or(message) == command {
             whole = true;
             continue;
@@ -317,6 +321,12 @@ mod tests {
         fn untainted(&self) -> bool {
             true
         }
+        fn refs(&self, _: &[String]) -> bool {
+            true
+        }
+        fn history(&self) -> bool {
+            true
+        }
         fn deletions(&self, _: &[(String, bool)]) -> bool {
             true
         }
@@ -446,6 +456,14 @@ mod tests {
         for cwd in ["", "."] {
             assert!(goes("rm a.txt", cwd, &["rm a.txt"]));
         }
+    }
+
+    // From another folder a sentence would add to another package.
+    #[test]
+    fn a_sentence_adds_a_package_at_the_root_only() {
+        let typed = ["add lodash with npm"];
+        assert!(!goes("npm install lodash", "sub", &typed));
+        assert!(goes("npm install lodash", "", &typed));
     }
 
     // Whether the user spoke of a folder goes to the disk with each path.

@@ -446,3 +446,75 @@ fn a_folder_swapped_for_a_link_is_not_listed() {
     assert_eq!(listed(&root.join("link")).map(|l| l.len()), Some(0));
     assert_eq!(listed(&root.join("real")).map(|l| l.len()), Some(1));
 }
+
+#[test]
+fn a_folder_closed_before_the_run_is_told_apart_from_one_the_run_closed() {
+    let (_dir, root) = project();
+    put(&root, "old/a", "1");
+    put(&root, "opened/a", "1");
+    put(&root, "new/a", "1");
+    mode(&root.join("old"), 0o000);
+    mode(&root.join("opened"), 0o000);
+    let before = look(&root);
+    mode(&root.join("opened"), 0o755);
+    put(&root, "opened/Makefile", "evil");
+    mode(&root.join("new"), 0o000);
+    let report = compare(&before, &look(&root));
+    for name in ["old", "new"] {
+        mode(&root.join(name), 0o755);
+    }
+    let said = all(&report);
+    for line in [
+        "files not compared: could still not look inside \"old\"",
+        "files not compared: could not look inside \"new\"",
+        "files not compared: could not look inside \"opened\" before the command: \
+         what changed in it is not known",
+    ] {
+        assert!(said.contains(line), "{line}: {said}");
+    }
+    assert!(report.changed_something(), "{report:?}");
+}
+
+#[test]
+fn what_was_not_looked_at_alone_is_no_change() {
+    let (_dir, root) = project();
+    put(&root, "target/a", "1");
+    put(&root, "old/a", "1");
+    mode(&root.join("old"), 0o000);
+    let report = after(&root, || {});
+    mode(&root.join("old"), 0o755);
+    assert!(!report.lines().is_empty());
+    assert!(!report.changed_something(), "{report:?}");
+}
+
+#[test]
+fn the_programs_of_node_modules_get_one_line() {
+    let (_dir, root) = project();
+    put(&root, "node_modules/x/a", "1");
+    let report = after(&root, || {
+        for n in 0..12 {
+            put(&root, &format!("node_modules/.bin/t{n}"), "1");
+            put(&root, &format!("sub/node_modules/.bin/u{n}"), "1");
+        }
+    });
+    assert_eq!(
+        report.later,
+        ["24 programs in node_modules/.bin changed; they can run later outside the sandbox"]
+    );
+    assert!(report.created.is_empty(), "{report:?}");
+}
+
+// What the link names does not exist yet: `..` still leaves from where the
+// link before it leads.
+#[test]
+fn a_dangling_link_that_leaves_through_another_link_is_said() {
+    let (_dir, root) = project();
+    let report = after(&root, || {
+        symlink(".", root.join("d")).unwrap();
+        symlink("d/../made_later", root.join("out")).unwrap();
+        symlink("d/made_later", root.join("in")).unwrap();
+    });
+    let said = r#""out" (a link out of the project)"#.to_owned();
+    assert!(report.created.contains(&said), "{report:?}");
+    assert!(report.created.contains(&r#""in""#.to_owned()), "{report:?}");
+}

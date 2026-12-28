@@ -1364,6 +1364,23 @@ async fn hook_installers_are_told_to_stand_down_only_under_the_lock() {
     }
 }
 
+// Both folders lazarobox reserves are waited for against one clock.
+#[tokio::test]
+async fn a_run_waits_two_seconds_in_all_for_the_locks_others_keep() {
+    use std::os::fd::AsRawFd;
+    let fx = fixture();
+    let kept = std::fs::File::open(&fx.root).unwrap();
+    // SAFETY: the descriptor is open while `kept` lives.
+    assert_eq!(unsafe { libc::flock(kept.as_raw_fd(), libc::LOCK_EX) }, 0);
+    let mut job = fx.job(Program::Cargo, "true");
+    job.spec.locked = vec![fx.root.join(".lzr"), fx.root.join(".git")];
+    let started = std::time::Instant::now();
+    let ran = run_jailed(job, &|_: &str| None).await.unwrap();
+    let took = started.elapsed();
+    assert!(ran.waited_out);
+    assert!(took < Duration::from_millis(3500), "{took:?}");
+}
+
 // Without Landlock's abstract socket scope (ABI 6) the mount namespace cannot
 // close them, and the prompt has to say so.
 #[cfg(target_os = "linux")]

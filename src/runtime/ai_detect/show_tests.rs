@@ -597,6 +597,7 @@ async fn a_finished_detection_feeds_the_windows_to_the_live_servers() {
         ollama: Default::default(),
         github_read: false,
         shell_blocked: false,
+        typed: Vec::new(),
         cloud: None,
         cache: Default::default(),
     };
@@ -650,6 +651,7 @@ async fn a_failed_probe_on_the_next_run_keeps_the_last_known_window() {
         ollama: Default::default(),
         github_read: false,
         shell_blocked: false,
+        typed: Vec::new(),
         cloud: None,
         cache: Default::default(),
     };

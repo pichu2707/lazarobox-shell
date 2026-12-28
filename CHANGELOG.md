@@ -12,6 +12,14 @@ baseline.
 
 ### Added
 
+- **`run_shell`: a chat runs shell lines in the background.** On Linux with a
+  working sandbox, a chat with Exec on gets it instead of `run_command`: one
+  `bash` line in the project folder, with no terminal. `ask` shows every line;
+  in `run` mode, reading, building, testing and installing what the project
+  declares need no `y`, and so does adding a package or deleting files that
+  you asked for by name in a message you typed by key. The chat lists the files
+  that changed while it ran. Code the model wrote can run in a build or a test
+  with no prompt, and the network is open: see the README.
 - **`lazarobox-shell --storage` says what lazarobox keeps on disk.** A read-only report of the places it writes to, with paths, size on disk, what it is, its limit and what deleting it would cost (this machine's id included), plus what it does not recognize in its folders. It deletes nothing (first part of #540). It never presents a file you may have made as disposable: a folder says that deleting it takes everything inside, names lazarobox does not write are listed apart, and only its exact temporary names count as its own.
 - **The chat knows when a pane is on another machine (Linux).** A pane running `ssh`, `mosh` or a simple `autossh` is told to the model and to you as being on that host, in `list_panes`, `read_pane`, the question of a command and the line of a typed one. Only the host and the user are taken from the arguments. A pane that changes machine while a question is open makes it arm again. In `run` mode a command for such a pane is never run without your `y`.
 - **The chat can read issues of another repository (#830).** `gh_issue_list` and `gh_issue_view` take an optional `repo` (`owner/name`). A repository other than `origin` always asks for your `y`, on every engine, once per repository and turn, and the question names it whole. If GitHub now has that repository under another name, nothing is read and the row gives the new name. Other owners and repositories share the limit of 3 per turn, and one rejection ends those questions for the turn. The tools that write to GitHub never take it.
@@ -22,6 +30,10 @@ baseline.
 
 ### Fixed
 
+- A lock another program keeps on the project folder, `.lzr` or `.git` no
+  longer stalls a command: lazarobox waits two seconds at most in all,
+  off the interface thread, and says so. The sandbox helper holds these locks too, so
+  they last as long as the command even if lazarobox is killed.
 - **The live lines of a command show progress bars and prompts.** Output redrawn with carriage returns or from the first column (npm, cargo, pip, curl) shows its latest state instead of staying hidden or ending as `[long line not shown]`, and an unfinished line such as `Password: ` shows too. A last word that could still turn out to be a secret is held back. What the model receives does not change.
 - **A git question is about one folder.** If the chat's folder or its repository changes while `git_add`, `git_commit`, `git_identity_set`, `git_commit_reauthor`, `git_branch_delete`, `git_init`, fetch, pull or push waits for your `y`, nothing runs and the model is told to ask again. When the chat's folder is a link, the question names the real folder.
 - **An Ollama cloud model under another name is treated as one.** The idle memory summary gives it the budget of a cloud model.

@@ -2839,6 +2839,107 @@ async fn go_builds_where_git_is_only_reserved() {
     assert!(!root.join(".git").exists());
 }
 
+// S-3: were lazarobox killed, the helper that stays with the command still
+// holds the reserved folder, and the command itself never has it.
+#[tokio::test]
+async fn the_helper_holds_the_reserved_folder_and_the_command_does_not() {
+    use lazarobox_shell::core::ai::toolchain::{
+        Layout, Vars, command_line_grants, toolchain_spec_listed,
+    };
+    use lazarobox_shell::core::ai::tools::allow::Program;
+    use lazarobox_shell::runtime::jail::{list, resolve};
+    use lazarobox_shell::runtime::tools::{runner, scratch::Scratch};
+    use std::ffi::OsString;
+    use std::sync::Arc;
+
+    if !jail_available() || !private_proc_available() {
+        return;
+    }
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let base = fs::canonicalize(dir.path()).unwrap();
+    let (home, root) = (base.join("home"), base.join("proj"));
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&root).unwrap();
+    let lzr = root.join(".lzr");
+    let bash = fs::canonicalize("/usr/bin/bash").unwrap();
+    let scratch = Scratch::unique(&base.join("run"), "run").unwrap();
+    let layout = Layout {
+        tool: Program::Go,
+        home: home.clone(),
+        root: root.clone(),
+        program: bash.clone(),
+        tmp: scratch.path().to_path_buf(),
+        vars: Vars::default(),
+        started: Vec::new(),
+    };
+    let mut spec = toolchain_spec_listed(&layout, &resolve, &list).unwrap();
+    let bins: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH").unwrap()).collect();
+    command_line_grants(&mut spec, &home, &bins, &resolve).unwrap();
+    spec.contain = true;
+    spec.home = Some(home.clone());
+    spec.locked = vec![lzr.clone()];
+    // It waits for the test to say it has looked.
+    let line = "ls -l /proc/$$/fd; echo up > up; while [ ! -e seen ]; do sleep 0.05; done";
+    let job = runner::Job {
+        helper: PathBuf::from(env!("CARGO_BIN_EXE_lazarobox-shell")),
+        spec,
+        tool: None,
+        program: bash,
+        argv: ["--noprofile", "--norc", "-c", line]
+            .map(OsString::from)
+            .to_vec(),
+        root: root.clone(),
+        cwd: root.clone(),
+        dir: Arc::new(fs::File::open(&root).unwrap().into()),
+        scratch,
+        timeout: std::time::Duration::from_secs(60),
+        build_env: Vec::new(),
+        unreported: runner::Unreported::default(),
+    };
+    let (up, seen) = (root.join("up"), root.join("seen"));
+    let looking = std::thread::spawn(move || {
+        for _ in 0..600 {
+            if up.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let me = std::process::id().to_string();
+        let holders = fs::read_dir("/proc")
+            .unwrap()
+            .flatten()
+            // Numbers only: `self` is this process again.
+            .filter(|process| {
+                let name = process.file_name().to_string_lossy().into_owned();
+                name != me && name.parse::<u32>().is_ok()
+            })
+            .filter(|process| {
+                fs::read_dir(process.path().join("fd")).is_ok_and(|fds| {
+                    fds.flatten().any(|fd| {
+                        // The descriptor that carries the lock, not one that
+                        // only names the folder.
+                        let about = process.path().join("fdinfo").join(fd.file_name());
+                        fs::read_link(fd.path()).is_ok_and(|to| to == lzr)
+                            && fs::read_to_string(about).is_ok_and(|info| info.contains("FLOCK"))
+                    })
+                })
+            })
+            .count();
+        fs::write(seen, "").unwrap();
+        holders
+    });
+    let read = |name: &str| match name {
+        "HOME" => Some(home.clone().into_os_string()),
+        "PATH" => Some(OsString::from("/usr/bin:/bin")),
+        _ => None,
+    };
+    let ran = runner::run_jailed(job, &read).await.unwrap();
+    let said = ran.done.capture.text();
+    assert_eq!(ran.not_enforced, None, "{said}");
+    assert!(!said.contains(".lzr"), "{said}");
+    assert!(looking.join().unwrap() >= 1, "{said}");
+}
+
 // H1: the name a run reserves where there is none is the pointer file of a
 // linked worktree elsewhere, which stays read-only.
 #[tokio::test]

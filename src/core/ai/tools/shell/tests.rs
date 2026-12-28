@@ -25,23 +25,60 @@ fn no_toolset_holds_the_shell_family() {
     assert!(!FamilySet::LEGACY.contains(Family::Shell));
 }
 
+// A chat with Exec on and a working jail holds `run_shell` in the place of
+// `run_command`; every other set keeps what it had.
 #[test]
-fn no_list_offers_run_shell_and_a_forged_call_is_unknown() {
-    let args = json!({"command": "ls"});
-    let named = |set| {
+fn a_set_with_the_shell_family_offers_run_shell_and_not_run_command() {
+    let shell = FamilySet::ALL.with(Family::Shell);
+    let none = servers::Qualified::default();
+    let names = |set| -> Vec<String> {
         registry_with(&[], set)
-            .iter()
-            .any(|t| t.name == "run_shell")
+            .into_iter()
+            .map(|t| t.name)
+            .collect()
     };
-    for set in [FamilySet::LEGACY, FamilySet::ALL] {
-        assert!(!named(set));
-        let call = parse_call_in("run_shell", &args, &servers::Qualified::default(), set);
-        assert_eq!(call, Err(ToolError::UnknownTool));
-    }
-    // Even a set that names the family parses no call: nothing runs it yet.
-    let set = FamilySet::ALL.with(Family::Shell);
-    let call = parse_call_in("run_shell", &args, &servers::Qualified::default(), set);
-    assert_eq!(call, Err(ToolError::UnknownTool));
+    let parse = |name, set| parse_call_in(name, &json!({"command": "ls"}), &none, set);
+    assert!(names(shell).contains(&"run_shell".to_owned()));
+    assert!(!names(shell).contains(&"run_command".to_owned()));
+    assert!(names(FamilySet::ALL).contains(&"run_command".to_owned()));
+    assert!(!names(FamilySet::ALL).contains(&"run_shell".to_owned()));
+    assert_eq!(parse("run_command", shell), Err(ToolError::UnknownTool));
+    assert_eq!(
+        parse("run_shell", FamilySet::ALL),
+        Err(ToolError::UnknownTool)
+    );
+    let call = parse_call_in(
+        "run_shell",
+        &json!({"command": "make", "cwd": "", "timeout_secs": 30}),
+        &none,
+        shell,
+    );
+    assert_eq!(
+        call,
+        Ok(crate::core::ai::tools::Call::RunShell {
+            command: "make".into(),
+            cwd: None,
+            timeout_secs: Some(30),
+        })
+    );
+}
+
+#[test]
+fn run_in_pane_is_described_as_the_narrow_tool_beside_run_shell() {
+    let described = |set| {
+        registry_with(&[], set)
+            .into_iter()
+            .find(|t| t.name == "run_in_pane")
+            .map(|t| t.description)
+            .unwrap()
+    };
+    let beside = "Run a shell command in the user's visible terminal pane, only when it needs a \
+        real terminal: sudo, a password, an interactive program, docker or ssh, or moving the \
+        user's pane to a folder. For any other command call run_shell. The user approves it with \
+        one key (a read-only command may run at once) and you receive its output. If a command \
+        asks for a password, the user types it in the pane and you never see it.";
+    assert_eq!(described(FamilySet::ALL.with(Family::Shell)), beside);
+    assert!(described(FamilySet::ALL).contains("Never print a command"));
 }
 
 #[test]
@@ -143,7 +180,8 @@ fn judge(command: &str, local: bool, cwd: &str) -> Result<Classified, Refusal> {
         cwd: Path::new(cwd),
     };
     let scripts = ["build", "test", "release"].map(String::from);
-    classify(command, &place, local, &scripts)
+    let _ = local;
+    classify(command, &place, &scripts)
 }
 
 fn class(command: &str) -> Class {
@@ -201,7 +239,6 @@ fn each_command_gets_its_class() {
         // Shell syntax of any kind.
         "git status; ls",
         "cargo test && cargo publish",
-        "ls | wc -l",
         "ls > out",
         "ls $HOME",
         "echo $(id)",
@@ -219,10 +256,7 @@ fn each_command_gets_its_class() {
         "git -c core.pager=x status",
         "git -C sub status",
         "git --no-pager diff --ext-diff --stat",
-        "git --no-pager diff",
-        "git --no-pager log -n 5 -p",
         "git --no-pager log -n 5 --output=x",
-        "git log",
         "git \"status\"",
         "rg --pre cat x",
         "rg -z x",
@@ -268,16 +302,314 @@ fn each_command_gets_its_class() {
     }
 }
 
+// In the jail, a chat in `run` reads alone on every engine.
 #[test]
-fn a_local_engine_reads_alone_only_the_base_tier() {
-    let local = |command| judge(command, true, "").unwrap().class;
-    assert!(matches!(
-        local("ls"),
-        Class::ReadOnly { verb: Verb::Ls, .. }
-    ));
-    assert_eq!(local("cat x"), Class::Free);
-    assert_eq!(local("git status"), Class::Free);
-    assert_eq!(local("cargo test"), listed(Program::Cargo, &["test"]));
+fn every_engine_reads_alone_what_only_reads() {
+    for command in [
+        "cat x",
+        "head -5 x",
+        "tail -n 3 x",
+        "less -N x",
+        "ls -la",
+        "eza -la src",
+        "bat -p x",
+        "rg -n TODO",
+        "grep -rn TODO src",
+        "fd rs src",
+        "fd -e rs main",
+        "find src -name Cargo.toml",
+        "wc -l x",
+        "diff -u a b",
+        "jq -r .name package.json",
+        "git status",
+        "git status -sb",
+        "git log --oneline -n 5",
+        "git log -p -3",
+        "git diff",
+        "git diff --cached --stat",
+        "git diff HEAD src",
+        "git show",
+        "git show HEAD --stat",
+        "git branch",
+        "git branch -a",
+        "git --no-pager log -n 5 -p",
+        "cat x | wc -l",
+        "git log --oneline | head -5",
+        "rg -n TODO src | grep -v test | wc -l",
+        "jq '.a.b' x.json",
+        "ls | wc -l",
+    ] {
+        for local in [true, false] {
+            let got = judge(command, local, "").unwrap();
+            assert!(
+                matches!(got.class, Class::ReadOnly { .. }),
+                "{command:?} local={local}: {:?}",
+                got.class
+            );
+            assert!(got.may_run_unasked(), "{command:?}");
+        }
+    }
+}
+
+// What writes, runs something or reads a secret is not a read, piped or not.
+#[test]
+fn what_only_looks_like_a_read_asks() {
+    for command in [
+        "cat x | sh",
+        "cat x | tee y",
+        "cat x | xargs rm",
+        "ls || rm x",
+        "ls |& cat",
+        "cat x |",
+        "| cat x",
+        "cat x > y",
+        "cat .env | wc -l",
+        "ls | cat .env",
+        "diff .env a",
+        "jq . .env",
+        "jq env x.json",
+        "jq '$ENV' x.json",
+        "jq 'include \"m\"; .' x.json",
+        "fd -x rm",
+        "fd a -X rm",
+        "less +F x",
+        "bat --pager=sh x",
+        "eza -R",
+        "git branch new",
+        "git branch -D old",
+        "git branch --edit-description",
+        "git diff --ext-diff",
+        "git diff --output=x",
+        "git diff --no-index a b",
+        "git log --output=x",
+        "git show --textconv",
+        "git stash list",
+        "sort x",
+    ] {
+        let got = judge(command, false, "");
+        assert!(
+            got.as_ref().map_or(true, |c| !c.may_run_unasked()),
+            "{command:?}: {got:?}"
+        );
+    }
+    // Outside the project a single read is refused; in a pipe it asks.
+    let outside = judge("diff /etc/hosts a", false, "");
+    assert_eq!(outside, Err(Refusal::OutsideRead));
+    let piped = judge("ls | diff /etc/hosts a", false, "").unwrap();
+    assert!(!piped.may_run_unasked());
+}
+
+// A revision and a quoted filter hold characters that no shell acts on.
+#[test]
+fn a_revision_or_a_quoted_jq_filter_reads_alone() {
+    for command in [
+        "git diff HEAD~1",
+        "git diff HEAD^",
+        "git diff HEAD~3..HEAD",
+        "git diff main...HEAD",
+        "git diff HEAD^2~1 src",
+        "git log main..HEAD --oneline",
+        "git show HEAD~2 --stat",
+        "git log feat/x-1.2..HEAD^ | head -5",
+        "jq '.a | .b' x.json",
+        "cat x.json | jq '.a|.b|.c'",
+    ] {
+        let got = judge(command, false, "").unwrap();
+        assert!(got.may_run_unasked(), "{command:?}: {:?}", got.class);
+    }
+    for command in [
+        "git diff HEAD~x",
+        "git diff ~1",
+        "git diff ^HEAD",
+        "git diff HEAD~1:.env",
+        "git diff HEAD~1 .env",
+        "git diff HEAD^{tree}",
+        "git diff HEAD^;rm x",
+        "git diff HEAD~1&",
+        "git diff $HEAD~1",
+        "git diff HEAD~1 ~/../x",
+        "git diff ../a..b",
+        "git diff ../a",
+        "cat src^",
+        "ls HEAD~1",
+        "git diff x=~/a",
+        "jq .a|sh x",
+        "jq .a|.b x.json",
+        "jq \".a | .b\" x.json",
+        "jq '.a | .b x.json",
+        "jq '.a | env' x.json",
+        "jq '.a' x.json | sh",
+        "rg 'a|b' src",
+        "cat 'a|b'",
+    ] {
+        let got = judge(command, false, "");
+        assert!(
+            got.as_ref().map_or(true, |c| !c.may_run_unasked()),
+            "{command:?}: {got:?}"
+        );
+    }
+}
+
+// Whether text is printed is read from the flags the grammar took, not from
+// the words of the line.
+#[test]
+fn only_a_parsed_summary_flag_keeps_git_from_printing_text() {
+    for (command, prints) in [
+        ("git log -pp", true),
+        ("git log -ppp -n 1", true),
+        ("git log --stat -p", true),
+        ("git show -s", false),
+        ("git show 'x --stat y'", true),
+        ("git diff 'a --name-only b'", true),
+        ("git log 'x -p y'", false),
+        ("git show --stat", false),
+    ] {
+        let got = judge(command, false, "").unwrap();
+        let goes = got.unasked().unwrap().clear(&Fails("history")).is_some();
+        assert_eq!(goes, !prints, "{command}");
+    }
+}
+
+// A name in a revision must be a ref, which only the disk can say.
+#[test]
+fn a_revision_by_name_asks_the_disk_for_the_ref() {
+    for (command, needs) in [
+        ("git show HEAD", false),
+        ("git diff HEAD~3..HEAD", false),
+        ("git diff main...HEAD", true),
+        ("git show abcd1234~1", true),
+        ("git show v1.0-3-gabcd123^", true),
+        ("git show ORIG_HEAD^", true),
+    ] {
+        let got = judge(command, false, "").unwrap();
+        let goes = got.unasked().unwrap().clear(&Fails("refs")).is_some();
+        assert_eq!(goes, !needs, "{command}");
+    }
+}
+
+// Every way git takes an object that is not a ref asks.
+#[test]
+fn an_object_named_any_other_way_asks() {
+    for command in [
+        "git show @",
+        "git show :0:a",
+        "git show :/fix",
+        "git show HEAD:a",
+        "git show @{1}",
+        "git show stash@{0}",
+        "git show HEAD^{/fix}",
+        "git log -g",
+        "git log --reflog -p",
+        "git log -S x",
+        "git log -L 1,2:a",
+        "git log -W",
+        "git log -c",
+        "git log -m -p",
+        "git log --cc",
+        "git log --raw -p",
+        "cat .git/logs/HEAD",
+        "bat .git/logs/HEAD",
+        "grep x .git/packed-refs",
+        "head .git/HEAD",
+    ] {
+        let got = judge(command, false, "");
+        assert!(
+            got.as_ref().map_or(true, |c| !c.may_run_unasked()),
+            "{command:?}: {got:?}"
+        );
+    }
+}
+
+#[test]
+fn the_everyday_forms_read_alone() {
+    for command in ["git log --oneline | sort", "cat a | sort -rn"] {
+        let got = judge(command, false, "").unwrap();
+        assert!(got.may_run_unasked(), "{command:?}: {:?}", got.class);
+    }
+    for command in [
+        "sort a",
+        "cat a | sort -o b",
+        "cat a | sort b",
+        "git log | sort -T x",
+    ] {
+        let got = judge(command, false, "").unwrap();
+        assert!(!got.may_run_unasked(), "{command:?}");
+    }
+}
+
+// With `--` git takes the word before it for a revision, whatever file has
+// its name, so such a line asks. So does one that cuts a secret from the name
+// that masks it.
+#[test]
+fn a_bare_dash_dash_or_a_reshaping_of_text_asks() {
+    for command in [
+        "git diff -- src/a",
+        "git log -p -- a",
+        "git show x --",
+        "git show ORIG_HEAD --",
+        "git log --oneline -- a",
+        "grep -o x a",
+        "grep -no x a",
+        "grep --only-matching x a",
+        "rg -o x",
+        "cat a | grep -o x",
+        "jq '@base64' x.json",
+        "jq '.a | @sh' x.json",
+    ] {
+        let got = judge(command, false, "");
+        assert!(
+            got.as_ref().map_or(true, |c| !c.may_run_unasked()),
+            "{command:?}: {got:?}"
+        );
+    }
+}
+
+// `jq -r` is raw output: only grep reads `-r` as a walk of folders.
+#[test]
+fn jq_raw_output_searches_no_folder() {
+    let searched = |command: &str| match judge(command, false, "").unwrap().class {
+        Class::ReadOnly { targets, .. } => targets.iter().any(|t| t.searched),
+        other => panic!("{command}: {other:?}"),
+    };
+    assert!(!searched("jq -r .a x.json"));
+    assert!(searched("grep -r a src"));
+}
+
+// A program that reads the disk whatever is piped into it is checked as ever.
+#[test]
+fn not_every_piped_command_reads_its_input() {
+    let walks = |command: &str| match judge(command, false, "").unwrap().class {
+        Class::ReadOnly { targets, .. } => targets.iter().any(|t| t.searched),
+        other => panic!("{command}: {other:?}"),
+    };
+    for command in ["cat x | find .", "cat x | grep -r a", "cat x | fd a"] {
+        assert!(walks(command), "{command}");
+    }
+    for command in ["cat x | grep a", "cat x | rg a", "cat x | wc -l"] {
+        assert!(!walks(command), "{command}");
+    }
+}
+
+// The history holds the text of files that are gone, secrets among them.
+#[test]
+fn a_git_command_that_prints_file_text_asks_the_disk_about_the_history() {
+    for (command, prints) in [
+        ("git diff", true),
+        ("git diff --stat", false),
+        ("git diff --name-only", false),
+        ("git show", true),
+        ("git show HEAD --stat", false),
+        ("git log", false),
+        ("git log -p", true),
+        ("git log --patch -n 2", true),
+        ("git status", false),
+        ("git log --oneline | head -5", false),
+        ("git diff | head -5", true),
+    ] {
+        let got = judge(command, false, "").unwrap();
+        let goes = got.unasked().unwrap().clear(&Fails("history")).is_some();
+        assert_eq!(goes, !prints, "{command}");
+    }
 }
 
 // No metacharacter, wherever it is put, leaves a command without a prompt.
@@ -672,7 +1004,7 @@ fn a_root_written_with_dots_holds_its_files() {
         root: Path::new("/home/u/x/../p"),
         cwd: Path::new(""),
     };
-    let got = classify("cat /home/u/p/a", &place, false, &[]).unwrap();
+    let got = classify("cat /home/u/p/a", &place, &[]).unwrap();
     assert!(matches!(got.class, Class::ReadOnly { .. }));
 }
 
@@ -872,5 +1204,158 @@ fn settings_that_tools_load_as_code_are_build_files() {
     ] {
         let path = std::path::Path::new(name);
         assert!(crate::core::ai::tools::paths::is_build_file(path), "{name}");
+    }
+}
+
+// pytest imports a file it is given by name whatever it is called, so only a
+// name it would collect by itself goes unasked.
+#[test]
+fn pytest_runs_unasked_only_what_it_would_collect() {
+    for command in [
+        "pytest",
+        "pytest tests",
+        "pytest tests/test_a.py",
+        "pytest tests/a_test.py::TestX::test_y",
+        "pytest -k release.py tests",
+        "pytest -m slow tests/unit",
+        "python3 -m pytest test_a.py",
+    ] {
+        assert!(unasked(command), "{command:?}");
+    }
+    for command in [
+        "pytest release.py",
+        "pytest tests/conftest.py",
+        "pytest scripts/publish.py::main",
+        "pytest 'release.py[x]'",
+        "pytest -q deploy.py",
+        "pytest -x test_a.py drop.py",
+        "python3 -m pytest release.py",
+        "pytest @args.txt",
+        "pytest -k @args.txt",
+        "pytest test_a/release.py",
+    ] {
+        assert!(!unasked(command), "{command:?}");
+    }
+}
+
+/// A disk that says no to one check, by name.
+struct Fails(&'static str);
+
+impl DiskChecks for Fails {
+    fn cwd(&self) -> bool {
+        self.0 != "cwd"
+    }
+    fn links(&self, _: &[ReadTarget]) -> bool {
+        self.0 != "links"
+    }
+    fn walk(&self, _: &[ReadTarget]) -> bool {
+        self.0 != "walk"
+    }
+    fn git_config(&self, _: Verb) -> bool {
+        self.0 != "git_config"
+    }
+    fn history(&self) -> bool {
+        self.0 != "history"
+    }
+    fn refs(&self, _: &[String]) -> bool {
+        self.0 != "refs"
+    }
+    fn script_bodies(&self, _: Program, _: &[String]) -> bool {
+        self.0 != "script_bodies"
+    }
+    fn model_edits(&self, _: Program) -> bool {
+        self.0 != "model_edits"
+    }
+    fn untainted(&self) -> bool {
+        self.0 != "untainted"
+    }
+    fn deletions(&self, _: &[(String, bool)]) -> bool {
+        self.0 != "deletions"
+    }
+}
+
+// Every check of a kind of work stops it alone, and no other does.
+#[test]
+fn each_disk_check_alone_stops_what_it_guards() {
+    const ALL: [&str; 10] = [
+        "refs",
+        "history",
+        "cwd",
+        "links",
+        "walk",
+        "git_config",
+        "script_bodies",
+        "model_edits",
+        "untainted",
+        "deletions",
+    ];
+    let read = |fails| {
+        let class = judge("cat a", false, "").unwrap();
+        class.unasked().unwrap().clear(&Fails(fails)).is_some()
+    };
+    let work = |fails| {
+        let class = judge("npm run build", false, "").unwrap();
+        class.unasked().unwrap().clear(&Fails(fails)).is_some()
+    };
+    let asked = |command: &str, typed: &str, fails| {
+        let typed = [typed.to_owned()];
+        let wanted = user_asked(command, "", &typed).unwrap();
+        wanted.clear(&Fails(fails)).is_some()
+    };
+    let add = |fails| asked("npm install lodash", "npm install lodash", fails);
+    let delete = |fails| asked("rm a.txt", "delete a.txt", fails);
+    type Guard<'a> = (&'a dyn Fn(&'static str) -> bool, &'a [&'a str]);
+    let guards: [Guard; 4] = [
+        (&read, &["cwd", "links", "walk", "git_config"]),
+        (&work, &["cwd", "script_bodies", "model_edits", "untainted"]),
+        (&add, &["cwd", "script_bodies", "model_edits", "untainted"]),
+        (&delete, &["cwd", "deletions", "untainted"]),
+    ];
+    for (kind, (goes, stops)) in guards.iter().enumerate() {
+        assert!(goes("nothing"), "{kind}");
+        for check in ALL {
+            assert_eq!(goes(check), !stops.contains(&check), "{kind} {check}");
+        }
+    }
+}
+
+// A quoted line or a question anywhere in the message takes nothing as asked.
+#[test]
+fn a_quoted_line_or_a_question_asks_for_nothing() {
+    for typed in [
+        "add lodash with npm\n>",
+        ">\nadd lodash with npm",
+        "add lodash with npm? thanks.",
+        "add lodash? thanks.",
+    ] {
+        let typed = [typed.to_owned()];
+        assert!(
+            user_asked("npm install lodash", "", &typed).is_none(),
+            "{typed:?}"
+        );
+    }
+    // A question beside a whole sentence that does name the file.
+    for typed in [
+        "delete a.txt. delete b.txt?",
+        "delete a.txt. delete b.txt >",
+    ] {
+        assert!(
+            user_asked("rm a.txt", "", &[typed.to_owned()]).is_none(),
+            "{typed}"
+        );
+    }
+}
+
+// What fetches taints the turn: network programs, git's network verbs, a host
+// of GitHub and a program named by its path.
+#[test]
+fn what_may_bring_text_from_outside_is_marked_as_network() {
+    for command in ["curl example.com", "npx x", "git pull", "./tool"] {
+        let class = judge(command, false, "").unwrap();
+        assert!(class.effects.network, "{command}");
+    }
+    for command in ["cargo test", "git status", "touch x"] {
+        let class = judge(command, false, "").unwrap();
+        assert!(!class.effects.network, "{command}");
     }
 }

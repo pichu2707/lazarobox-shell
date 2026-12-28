@@ -1,6 +1,7 @@
 use std::os::unix::fs::PermissionsExt;
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use super::*;
 
@@ -398,9 +399,83 @@ fn a_folder_that_cannot_be_held_stays_reserved_and_is_not_removed() {
     for name in [".git", ".lzr"] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(name);
-        let held = Reserved::reserve(&path, &|_, _| false).unwrap();
+        let held = Reserved::reserve(&path, patience_ends(), &|_, _| false).unwrap();
         assert!(held.ours() && path.is_dir(), "{name}");
         drop(held);
         assert!(path.is_dir(), "{name}");
     }
+}
+
+// A command may hold a lock on a folder another lazarobox reserves, or on the
+// project: nothing waits for it without an end.
+#[test]
+fn a_lock_someone_keeps_is_not_waited_for_past_the_limit() {
+    for which in ["folder", "project"] {
+        let dir = tempfile::tempdir().unwrap();
+        let lzr = dir.path().join(".lzr");
+        fs::create_dir(&lzr).unwrap();
+        let locked = if which == "folder" { &lzr } else { dir.path() };
+        let other = fs::File::open(locked).unwrap();
+        assert!(flock(&other, libc::LOCK_EX | libc::LOCK_NB));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = lzr.clone();
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            let held = Reserved::new(&path).unwrap();
+            let waited = held.waited_out();
+            drop(held);
+            tx.send((waited, started.elapsed())).unwrap();
+        });
+        let (waited, took) = rx.recv_timeout(Duration::from_secs(8)).expect(which);
+        assert!(waited, "{which}");
+        assert!(took < Duration::from_secs(5), "{which}: {took:?}");
+        assert!(lzr.is_dir(), "{which}");
+    }
+}
+
+#[test]
+fn a_folder_made_here_goes_once_the_project_is_free_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let lzr = dir.path().join(".lzr");
+    let held = Reserved::new(&lzr).unwrap();
+    let other = fs::File::open(dir.path()).unwrap();
+    assert!(flock(&other, libc::LOCK_EX | libc::LOCK_NB));
+    let started = Instant::now();
+    drop(held);
+    // The drop does not wait where it is called.
+    assert!(started.elapsed() < Duration::from_millis(500));
+    drop(other);
+    for _ in 0..300 {
+        if !lzr.exists() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the folder stayed");
+}
+
+// Every lock of one run is waited for against the same clock.
+#[test]
+fn the_locks_of_a_run_are_waited_for_two_seconds_in_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let folders = [dir.path().join(".lzr"), dir.path().join(".git")];
+    for folder in &folders {
+        fs::create_dir(folder).unwrap();
+    }
+    let kept: Vec<fs::File> = [dir.path(), &folders[0], &folders[1]]
+        .iter()
+        .map(|path| {
+            let file = fs::File::open(path).unwrap();
+            assert!(flock(&file, libc::LOCK_EX | libc::LOCK_NB));
+            file
+        })
+        .collect();
+    let started = Instant::now();
+    let until = patience_ends();
+    for folder in &folders {
+        assert!(Reserved::new_by(folder, until).unwrap().waited_out());
+    }
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(3), "{took:?}");
+    drop(kept);
 }

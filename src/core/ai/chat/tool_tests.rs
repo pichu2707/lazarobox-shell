@@ -302,6 +302,7 @@ fn the_locality_of_an_engine_comes_from_its_adapter_kind() {
         ollama: Default::default(),
         github_read: false,
         shell_blocked: false,
+        typed: Vec::new(),
         cloud: None,
     };
     for (req, want) in [
@@ -453,6 +454,21 @@ fn the_files_of_a_command_are_told_each_time() {
     assert_eq!((said("changed a"), said("other")), (2, 1));
 }
 
+// Every command says why it ran without a prompt, the same words or not.
+#[test]
+fn why_a_command_ran_without_asking_is_said_each_time() {
+    let mut state = chat();
+    let (turn, _) = running(&mut state);
+    for _ in 0..2 {
+        let why = "ran without asking: you asked for it".to_owned();
+        state.apply(turn, StreamEvent::Notice(why));
+        state.apply(turn, StreamEvent::Notice("other".to_owned()));
+    }
+    let shown = transcript::build(&state, 60);
+    let said = |part: &str| shown.iter().filter(|row| row.text.contains(part)).count();
+    assert_eq!((said("you asked for it"), said("other")), (2, 1));
+}
+
 // The program ended and its files are being looked at: a cancel stops nothing.
 #[test]
 fn a_cancel_after_the_program_ended_does_not_say_it_was_stopped() {
@@ -465,4 +481,38 @@ fn a_cancel_after_the_program_ended_does_not_say_it_was_stopped() {
         rows(&state)[0].result(),
         Some((ToolStatus::Error, tool::NO_RESULT))
     );
+}
+
+// A folder left out is there run after run: the user is told of it once, and
+// again only when another appears. What could not be looked into is said
+// every time.
+#[test]
+fn a_folder_left_out_is_told_once_a_conversation() {
+    let mut state = chat();
+    let (turn, _) = running(&mut state);
+    let skipped = |names: &str| format!("{FILES_SKIPPED}{names}");
+    let unread = skipped("could not look inside \"x\"");
+    let still = skipped("could still not look inside \"y, z\"");
+    for line in [
+        still.clone(),
+        still.clone(),
+        skipped("target"),
+        skipped("target"),
+        unread.clone(),
+        unread.clone(),
+        skipped(".venv, target"),
+        skipped(".venv"),
+        skipped("target"),
+    ] {
+        state.apply(turn, StreamEvent::Notice(line));
+    }
+    let said: Vec<&str> = (state.entries().iter())
+        .filter_map(|entry| match entry {
+            Entry::System(line) => line.strip_prefix(FILES_SKIPPED),
+            _ => None,
+        })
+        .collect();
+    let unread = "could not look inside \"x\"";
+    let still = "could still not look inside \"y, z\"";
+    assert_eq!(said, [still, "target", unread, unread, ".venv, target"]);
 }

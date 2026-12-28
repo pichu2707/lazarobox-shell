@@ -2,6 +2,7 @@
 //! of a safe command, against the shell's real directory. The disk work runs
 //! on the blocking pool under a bound; a failure or timeout is a refusal.
 
+use std::os::unix::ffi::OsStrExt;
 use std::{
     ffi::OsStr,
     io::Read as _,
@@ -143,10 +144,21 @@ pub fn check(
     scope: &RunScope,
 ) -> RunEvent {
     let refused = |reason| RunEvent::Refused { call, reason };
-    let safe = match parse_for(command, scope.local) {
-        Ok(safe) => safe,
-        Err(fallback) => return refused(fallback.why),
-    };
+    match parse_for(command, scope.local) {
+        Ok(safe) => check_parsed(env, call, cwd, safe, scope),
+        Err(fallback) => refused(fallback.why),
+    }
+}
+
+/// [`check`] for a command already parsed, whatever table accepted it.
+pub(crate) fn check_parsed(
+    env: &ToolEnv,
+    call: CallId,
+    cwd: PathBuf,
+    safe: crate::core::ai::tools::exec::SafeCommand<'_>,
+    scope: &RunScope,
+) -> RunEvent {
+    let refused = |reason| RunEvent::Refused { call, reason };
     let Ok(roots) = load_roots(env) else {
         return refused(NO_ROOTS);
     };
@@ -571,6 +583,72 @@ pub fn config_is_inert(dir: &Path, path: Option<std::ffi::OsString>) -> bool {
 
 /// The most bytes of the index listing the gate reads (about 100 000 files).
 const INDEX_CAP: u64 = 8 * 1024 * 1024;
+
+/// Whether each of `names` is a ref of the repository holding `dir` and leads
+/// to a commit, so that no id and no file of the git folder is meant. Fails
+/// closed.
+pub fn refs_are_commits(dir: &Path, path: Option<std::ffi::OsString>, names: &[String]) -> bool {
+    let args = [
+        "for-each-ref",
+        "--format=%(refname) %(objecttype) %(*objecttype)",
+    ];
+    let Some(out) = hardened_git(dir, path, &args, INDEX_CAP) else {
+        return false;
+    };
+    let Ok(refs) = std::str::from_utf8(&out) else {
+        return false;
+    };
+    names.iter().all(|name| {
+        // git looks in its folder first: `ORIG_HEAD`, `AUTO_MERGE`...
+        let pseudo =
+            name.ends_with("HEAD") || name.bytes().all(|b| b.is_ascii_uppercase() || b == b'_');
+        // And takes this for an object, whatever ref has the name.
+        let id = matches!(name.len(), 40 | 64) && name.bytes().all(|b| b.is_ascii_hexdigit());
+        let full = ["", "refs/", "refs/tags/", "refs/heads/", "refs/remotes/"]
+            .map(|at| format!("{at}{name}"));
+        let mut found = (refs.lines())
+            .map(|line| line.split(' ').collect::<Vec<_>>())
+            .filter(|words| full.iter().any(|full| words[0] == full))
+            .peekable();
+        !pseudo
+            && !id
+            && found.peek().is_some()
+            && found.all(|words| matches!(words[1..], ["commit", _] | ["tag", "commit"]))
+    })
+}
+
+/// Whether no file of the repository holding `dir`, in its index or in any
+/// commit, has a name that `secret` says. Fails closed.
+pub fn history_is_clean(
+    dir: &Path,
+    path: Option<std::ffi::OsString>,
+    secret: &dyn Fn(&Path) -> bool,
+) -> bool {
+    let listings: [&[&str]; 2] = [
+        &[
+            "log",
+            "--all",
+            // A merge lists no file without it.
+            "-m",
+            "--no-renames",
+            "--name-only",
+            "--pretty=format:",
+            "-z",
+        ],
+        &["ls-files", "-z", "--", ":/"],
+    ];
+    // A replacement is shown in the place of what the history lists.
+    let replaced = ["for-each-ref", "--count=1", "refs/replace"];
+    let none = hardened_git(dir, path.clone(), &replaced, INDEX_CAP);
+    none.is_some_and(|out| out.is_empty())
+        && listings.iter().all(|args| {
+            hardened_git(dir, path.clone(), args, INDEX_CAP).is_some_and(|out| {
+                out.split(|&b| b == 0 || b == b'\n')
+                    .filter(|name| !name.is_empty())
+                    .all(|name| !secret(Path::new(std::ffi::OsStr::from_bytes(name))))
+            })
+        })
+}
 
 /// Whether the repository holding `dir` has a gitlink in its index (mode
 /// 160000) or a `.gitmodules` at its top. `git status` and `git diff --stat`
@@ -2076,5 +2154,58 @@ mod tests {
         .await;
         assert_eq!(reason(&quick), Some("x"));
         assert_eq!(TIMEOUT, Duration::from_secs(2));
+    }
+
+    /// A throwaway repository with one commit.
+    fn committed() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        git(dir.path(), &["init", "-q", "-b", "main"]);
+        git(dir.path(), &["commit", "-qm", "a", "--allow-empty"]);
+        dir
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let done = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{args:?}: {done:?}");
+    }
+
+    fn a_ref(dir: &Path, name: &str) -> bool {
+        refs_are_commits(dir, std::env::var_os("PATH"), &[name.to_owned()])
+    }
+
+    // git looks for these in its own folder before any branch of the name,
+    // and takes 40 or 64 hex digits for an object.
+    #[test]
+    fn a_name_git_reads_as_something_else_is_no_ref() {
+        let dir = committed();
+        let ids = ["a".repeat(40), "B1".repeat(32)];
+        let others = ["ORIG_HEAD", "x/HEAD", "AUTO_MERGE"].map(str::to_owned);
+        for name in ids.iter().chain(&others) {
+            git(
+                dir.path(),
+                &["update-ref", &format!("refs/heads/{name}"), "HEAD"],
+            );
+            assert!(!a_ref(dir.path(), name), "{name}");
+        }
+        git(dir.path(), &["branch", "abcd1234"]);
+        for name in ["main", "abcd1234", "refs/heads/main"] {
+            assert!(a_ref(dir.path(), name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_history_with_a_replacement_is_not_taken_for_clean() {
+        let dir = committed();
+        git(dir.path(), &["commit", "-qm", "b", "--allow-empty"]);
+        let clean = || history_is_clean(dir.path(), std::env::var_os("PATH"), &|_| false);
+        assert!(clean());
+        git(dir.path(), &["replace", "HEAD", "HEAD~1"]);
+        assert!(!clean());
     }
 }

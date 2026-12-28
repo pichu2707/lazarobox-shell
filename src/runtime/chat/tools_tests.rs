@@ -1253,3 +1253,14 @@ async fn the_github_cloud_consent_covers_a_remote_listed_model_and_not_a_local_o
     );
     assert!(!read_asks_with("mine:7b", false).await, "local stays free");
 }
+
+// A closed pane leaves no conversation behind in the host: a late run of its
+// own tells nothing to the next one.
+#[tokio::test]
+async fn closing_a_pane_forgets_its_conversation_in_the_host() {
+    let lab = lab();
+    let (mut chats, _rx) = tooled(&lab, scripted(vec![]));
+    assert!(!chats.files_stale(pane(1), 0));
+    chats.drop_guard(pane(1));
+    assert!(chats.files_stale(pane(1), 0));
+}

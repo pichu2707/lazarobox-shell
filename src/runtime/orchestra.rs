@@ -2021,6 +2021,7 @@ impl RunManager {
             ollama: Default::default(),
             github_read: false,
             shell_blocked: false,
+            typed: Vec::new(),
             cloud: None,
         };
         // Judged once for this worker turn: the session and the runner use it.

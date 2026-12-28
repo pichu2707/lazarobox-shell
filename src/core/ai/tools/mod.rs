@@ -157,6 +157,12 @@ pub enum Call {
     },
     /// Closes the batch and asks the user to review it.
     ProposeBatch,
+    /// Runs one shell command line in the project folder, in the jail.
+    RunShell {
+        command: String,
+        cwd: Option<String>,
+        timeout_secs: Option<u64>,
+    },
     /// Runs a build or test program in the sandbox. `args` is the model's
     /// object, already shaped by the `run_command` table (types, keys, sizes);
     /// the allow-list needs the project's `package.json`, so the host judges
@@ -319,6 +325,16 @@ impl std::fmt::Debug for Call {
                 .field("text_len", &note.text.len())
                 .finish(),
             Call::RunCommand { args } => f.debug_struct("RunCommand").field("args", args).finish(),
+            // The line may hold anything the model was told.
+            Call::RunShell {
+                command,
+                timeout_secs,
+                ..
+            } => f
+                .debug_struct("RunShell")
+                .field("command_len", &command.len())
+                .field("timeout_secs", timeout_secs)
+                .finish(),
             Call::ListPanes => f.write_str("ListPanes"),
             Call::ReadPane { pane, scrollback } => f
                 .debug_struct("ReadPane")
@@ -439,6 +455,15 @@ impl Call {
             Call::RunCommand { args } => Call::RunCommand {
                 args: map_json(args, f),
             },
+            Call::RunShell {
+                command,
+                cwd,
+                timeout_secs,
+            } => Call::RunShell {
+                command: f(command),
+                cwd: opt(cwd, f),
+                timeout_secs,
+            },
             Call::NeedsSpecification { what } => Call::NeedsSpecification { what: f(what) },
             Call::GitDiff { staged, path } => Call::GitDiff {
                 staged,
@@ -517,6 +542,7 @@ impl Call {
             Call::ProposeBatch => "propose_batch",
             Call::NeedsSpecification { .. } => "needs_specification",
             Call::RunCommand { .. } => "run_command",
+            Call::RunShell { .. } => "run_shell",
             Call::ListPanes => "list_panes",
             Call::ReadPane { .. } => "read_pane",
             Call::GitStatus => "git_status",
@@ -590,7 +616,7 @@ impl Call {
 
     /// Whether the call belongs to the Exec family.
     pub fn is_exec(&self) -> bool {
-        matches!(self, Call::RunCommand { .. })
+        matches!(self, Call::RunCommand { .. } | Call::RunShell { .. })
     }
 
     /// The program, the arguments and the folder of a `run_command` call, as
@@ -651,7 +677,7 @@ impl Call {
                 Some(dir) => Cow::Owned(format!("{pattern} in {dir}")),
                 None => Cow::Borrowed(pattern),
             },
-            Call::RunInPane { command } => Cow::Borrowed(command),
+            Call::RunInPane { command } | Call::RunShell { command, .. } => Cow::Borrowed(command),
             Call::External { args, .. } => Cow::Owned(args.to_string()),
             Call::RunCommand { .. } => {
                 let (program, args, _) = self.command().unwrap_or_default();
@@ -1404,6 +1430,22 @@ pub fn registry_for(toolset: Toolset) -> Vec<ToolSpec> {
     registry_with(&[], toolset.families())
 }
 
+/// Whether `set` offers `def`: `run_shell` takes the place of `run_command`.
+fn offered(def: &ToolDef, set: FamilySet) -> bool {
+    set.contains(def.family) && !(def.name == "run_command" && set.contains(Family::Shell))
+}
+
+/// `run_in_pane` beside `run_shell` is only for what needs a real terminal.
+const PANE_BESIDE_SHELL: &str = "Run a shell command in the user's visible terminal pane, only when it needs a real terminal: sudo, a password, an interactive program, docker or ssh, or moving the user's pane to a folder. For any other command call run_shell. The user approves it with one key (a read-only command may run at once) and you receive its output. If a command asks for a password, the user types it in the pane and you never see it.";
+
+fn description(def: &ToolDef, set: FamilySet) -> &'static str {
+    if def.name == "run_in_pane" && set.contains(Family::Shell) {
+        PANE_BESIDE_SHELL
+    } else {
+        def.description
+    }
+}
+
 /// The tools offered to an engine: the built-ins whose family is in `set`,
 /// then the external ones (which belong to no family: pass `&[]` to drop
 /// them), each name once and none shadowing a built-in. The names are expected to be
@@ -1413,10 +1455,10 @@ pub fn registry_for(toolset: Toolset) -> Vec<ToolSpec> {
 pub fn registry_with(external: &[ExternalTool], set: FamilySet) -> Vec<ToolSpec> {
     let built_in = BUILT_INS
         .iter()
-        .filter(|def| set.contains(def.family))
+        .filter(|def| offered(def, set))
         .map(|def| ToolSpec {
             name: def.name.to_owned(),
-            description: def.description.to_owned(),
+            description: description(def, set).to_owned(),
             schema: schema(def, set),
             access: def.access,
         });
@@ -1465,7 +1507,7 @@ fn is_simple_spawn(object: &Map<String, Value>) -> bool {
 fn parse_built_in(name: &str, args: &Value, set: FamilySet) -> Result<Call, ToolError> {
     let def = BUILT_INS
         .iter()
-        .filter(|def| set.contains(def.family))
+        .filter(|def| offered(def, set))
         .find(|def| def.name == name)
         .ok_or(ToolError::UnknownTool)?;
     if name == "read_pane" {
@@ -1611,9 +1653,11 @@ fn parse_built_in(name: &str, args: &Value, set: FamilySet) -> Result<Call, Tool
             name: text,
             email: field("email"),
         }),
-        // `run_shell` has a definition and no call yet: nothing runs it, so
-        // it parses as unknown even in a set that names its family.
-        "run_shell" => Err(ToolError::UnknownTool),
+        "run_shell" => Ok(Call::RunShell {
+            command: text,
+            cwd: optional(&parsed, "cwd").filter(|cwd| !cwd.is_empty()),
+            timeout_secs: int(&parsed, "timeout_secs").map(u64::from),
+        }),
         // Unreachable: the name was found in `BUILT_INS` above and every
         // other built-in has an arm. Kept so a new built-in cannot become a
         // `run_in_pane` by falling through.

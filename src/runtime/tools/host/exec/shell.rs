@@ -8,19 +8,23 @@
 
 use super::*;
 use crate::app::{RunEvent, RunScope};
-use crate::core::ai::chat::engine::{Answer, CallId, Decision};
+use crate::core::ai::chat::{
+    RAN_UNASKED,
+    engine::{Answer, CallId, Decision},
+};
 use crate::core::ai::toolchain::{command_line_grants, join_grants};
 use crate::core::ai::tools::allow::{TIMEOUT_DEFAULT, TIMEOUT_MAX};
 use crate::core::ai::tools::paths::is_build_file;
 use crate::core::ai::tools::shell::{
     Class, Classified, DiskChecks, Permit, Place, ReadTarget, Verb, Work as Does, check_text,
-    classify, user_asked,
+    classify, is_secret_path, read_parts, user_asked,
 };
 use crate::runtime::run_check;
 use crate::runtime::tools::changes::{self, Files, Report};
 use crate::runtime::tools::host::Locality;
 use crate::runtime::tools::host::exec::Tell;
 use crate::runtime::tools::host::files::lock_set;
+use std::cell::Cell;
 
 /// Whether `root` has a repository: an empty `.git` is what a killed run left.
 fn is_repository(root: &Path) -> bool {
@@ -101,6 +105,7 @@ struct ShellPlan {
     locked: Option<Vec<PathBuf>>,
     /// What may start it with no prompt in `run` mode.
     permit: Option<Permit>,
+    history: Option<bool>,
 }
 
 impl ShellPlan {
@@ -113,15 +118,34 @@ impl ShellPlan {
     }
 }
 
-/// Judges the call, asks, judges it again and runs it.
-pub(in crate::runtime::tools::host) async fn call(
+/// A command line that was judged and waits for its answer.
+pub(in crate::runtime::tools::host) struct Prepared(ShellPlan);
+
+/// Judges the call: the refusal the model gets, or what to ask.
+pub(in crate::runtime::tools::host) async fn prepare(
+    host: &ToolHost,
+    scope: &TurnScope,
+    call: &ShellCall,
+) -> Result<(Prepared, ApprovalAsk), String> {
+    let asked = plan(host, scope, call, None).await?;
+    if host.exec.gate.is_busy(asked.key) {
+        return Err(CHAT_BUSY.to_owned());
+    }
+    let ask = ask_for(host, scope, call, &asked);
+    Ok((Prepared(asked), ask))
+}
+
+/// Judges an answered call again and runs it.
+pub(in crate::runtime::tools::host) async fn finish(
     host: &ToolHost,
     scope: &TurnScope,
     id: CallId,
     call: &ShellCall,
+    prepared: Prepared,
+    answer: Answer,
 ) -> ((Outcome, ToolStatus, String), Option<Work>) {
     let mut notices = Vec::new();
-    let done = attempt(host, scope, id, call, &mut notices).await;
+    let done = attempt(host, scope, id, call, prepared.0, answer, &mut notices).await;
     for line in notices {
         let _ = scope.events.send(StreamEvent::Notice(line)).await;
     }
@@ -129,19 +153,33 @@ pub(in crate::runtime::tools::host) async fn call(
     (end, ran.map(|(_, work)| work))
 }
 
+/// [`prepare`], the question and [`finish`], as the host does them around the
+/// announcement of the call.
+#[cfg(test)]
+pub(in crate::runtime::tools::host) async fn call(
+    host: &ToolHost,
+    scope: &TurnScope,
+    id: CallId,
+    call: &ShellCall,
+) -> ((Outcome, ToolStatus, String), Option<Work>) {
+    match prepare(host, scope, call).await {
+        Ok((prepared, ask)) => {
+            let answer = scope.approver.ask(id, &ask).await;
+            finish(host, scope, id, call, prepared, answer).await
+        }
+        Err(why) => (ended(ToolStatus::Error, why.clone(), &why), None),
+    }
+}
+
 async fn attempt(
     host: &ToolHost,
     scope: &TurnScope,
     id: CallId,
     call: &ShellCall,
+    asked: ShellPlan,
+    answer: Answer,
     notices: &mut Vec<String>,
 ) -> Result<Done, String> {
-    let asked = plan(host, scope, call).await?;
-    if host.exec.gate.is_busy(asked.key) {
-        return Err(CHAT_BUSY.to_owned());
-    }
-    let ask = ask_for(host, scope, call, &asked);
-    let answer = scope.approver.ask(id, &ask).await;
     // An answer with no prompt counts only where this host's own ask allowed
     // it.
     let prompted = answer != Answer::Decided(Decision::Unprompted);
@@ -157,7 +195,7 @@ async fn attempt(
     }
     let still =
         |now: &ShellPlan| asked.same_as(now) && (prompted || now.permit.as_ref() == Some(&permit));
-    let now = plan(host, scope, call).await?;
+    let now = plan(host, scope, call, asked.history).await?;
     if !still(&now) {
         return Err(CHANGED.to_owned());
     }
@@ -167,7 +205,7 @@ async fn attempt(
         let _ = scope.events.send(StreamEvent::GithubStarted).await;
     }
     // The wait for a slot may be long.
-    let last = plan(host, scope, call).await;
+    let last = plan(host, scope, call, asked.history).await;
     if !last.is_ok_and(|last| still(&last)) || !asked.folder.unchanged() {
         return Err(CHANGED.to_owned());
     }
@@ -181,7 +219,7 @@ async fn attempt(
     let mut done = start(host, permit, asked, now.locked, notices, (&live, row)).await;
     drop(slot);
     if let (Some(why), Ok((end, _))) = (why, &mut done) {
-        let note = format!("ran without asking: {why}");
+        let note = format!("{RAN_UNASKED}{why}");
         end.0.text.push('\n');
         end.0.text.push_str(&note);
         notices.push(note);
@@ -271,7 +309,12 @@ fn ask_for(host: &ToolHost, scope: &TurnScope, call: &ShellCall, plan: &ShellPla
 
 /// The checks of `run_command`, in its order; the first refusal is the text
 /// the model gets.
-async fn plan(host: &ToolHost, scope: &TurnScope, call: &ShellCall) -> Result<ShellPlan, String> {
+async fn plan(
+    host: &ToolHost,
+    scope: &TurnScope,
+    call: &ShellCall,
+    seen: Option<bool>,
+) -> Result<ShellPlan, String> {
     // A chat's tool: no worker has it.
     let (Some(key), None) = (scope.stage_key, &scope.read_scope) else {
         return Err(refusal_text(ToolError::UnknownTool).into());
@@ -286,7 +329,6 @@ async fn plan(host: &ToolHost, scope: &TurnScope, call: &ShellCall) -> Result<Sh
     staged(&host.stages, key)?;
     let env = host.scope_env(scope);
     let origin = scope.origin.clone();
-    let local = scope.locality == Locality::Local && !scope.ollama_cloud;
     let (command, cwd) = (call.command.clone(), call.cwd.clone());
     let (helper, probe) = (host.exec.helper.clone(), host.exec.containment.clone());
     let (read, home) = (host.exec.read.clone(), host.home.clone());
@@ -296,6 +338,7 @@ async fn plan(host: &ToolHost, scope: &TurnScope, call: &ShellCall) -> Result<Sh
     let timeout = Duration::from_secs(seconds.clamp(1, TIMEOUT_MAX as u64));
     let blocked = scope.shell_blocked.load(Ordering::Relaxed);
     let cloud = scope.cloud();
+    let local = scope.locality == Locality::Local && !scope.ollama_cloud;
     let typed = scope.typed.clone();
     let fetched = scope.fetched.load(Ordering::Relaxed);
     let edited = lock(&host.stages).edited(key);
@@ -324,7 +367,7 @@ async fn plan(host: &ToolHost, scope: &TurnScope, call: &ShellCall) -> Result<Sh
             cwd: &rel,
         };
         let class =
-            classify(&command, &place, local, &names).map_err(|why| Cow::Borrowed(why.text()))?;
+            classify(&command, &place, &names).map_err(|why| Cow::Borrowed(why.text()))?;
         if blocked && class.class == Class::Free {
             return Err(BLOCKED.into());
         }
@@ -385,6 +428,7 @@ async fn plan(host: &ToolHost, scope: &TurnScope, call: &ShellCall) -> Result<Sh
             }
         };
         // What the text of a command cannot show is judged on the disk.
+        let history = Cell::new(seen);
         let permit = (!blocked && locked.is_some())
             .then(|| {
                 let disk = Disk {
@@ -402,6 +446,7 @@ async fn plan(host: &ToolHost, scope: &TurnScope, call: &ShellCall) -> Result<Sh
                     approved: &approved,
                     changed: changed.as_ref(),
                     fetched,
+                    history: &history,
                 };
                 let from_root = folder.cwd.strip_prefix(&folder.root).ok()?.to_str()?;
                 match class.unasked() {
@@ -412,6 +457,7 @@ async fn plan(host: &ToolHost, scope: &TurnScope, call: &ShellCall) -> Result<Sh
             .flatten();
         Ok(ShellPlan {
             permit,
+            history: history.get(),
             folder,
             timeout,
             class,
@@ -443,6 +489,8 @@ struct Disk<'a> {
     /// `None` while nothing has.
     changed: Option<&'a Vec<Program>>,
     fetched: bool,
+    /// What the history check said, once asked.
+    history: &'a Cell<Option<bool>>,
 }
 
 impl DiskChecks for Disk<'_> {
@@ -452,26 +500,41 @@ impl DiskChecks for Disk<'_> {
 
     fn links(&self, targets: &[ReadTarget]) -> bool {
         targets.iter().all(|target| {
-            fs::canonicalize(self.folder.cwd.join(&target.input))
-                .is_ok_and(|real| real.starts_with(&self.folder.root))
+            fs::canonicalize(self.folder.cwd.join(&target.input)).is_ok_and(|real| {
+                real.strip_prefix(&self.folder.root)
+                    .is_ok_and(|inside| inside.components().all(|c| c.as_os_str() != ".git"))
+            })
         })
     }
 
     // The pane's own check of a read: refused places and what a search walks.
     fn walk(&self, _: &[ReadTarget]) -> bool {
-        let checked = run_check::check(
-            self.env,
-            CallId(0),
-            self.folder.cwd.clone(),
-            self.command,
-            &self.scope,
-        );
-        matches!(checked, RunEvent::Checked { .. })
+        read_parts(self.command).is_some_and(|parts| {
+            parts.into_iter().all(|part| {
+                let cwd = self.folder.cwd.clone();
+                let checked = run_check::check_parsed(self.env, CallId(0), cwd, part, &self.scope);
+                matches!(checked, RunEvent::Checked { .. })
+            })
+        })
     }
 
     fn git_config(&self, verb: Verb) -> bool {
         !matches!(verb, Verb::GitStatus | Verb::GitLog | Verb::GitDiff)
             || run_check::config_is_inert(&self.folder.cwd, std::env::var_os("PATH"))
+    }
+
+    fn refs(&self, names: &[String]) -> bool {
+        run_check::refs_are_commits(&self.folder.cwd, std::env::var_os("PATH"), names)
+    }
+
+    // Once a command: the looks before the start take what was seen.
+    fn history(&self) -> bool {
+        let seen = self.history.get().unwrap_or_else(|| {
+            let path = std::env::var_os("PATH");
+            run_check::history_is_clean(&self.folder.cwd, path, &is_secret_path)
+        });
+        self.history.set(Some(seen));
+        seen
     }
 
     fn script_bodies(&self, program: Program, args: &[String]) -> bool {
@@ -542,7 +605,11 @@ fn runs_edited(edited: &[PathBuf], root: &Path, cwd: &Path, shown: Option<&str>)
 /// Whether every path is something of the project's own that a deletion can
 /// reach by no link: not the project, and nothing of `.git` or `.lzr`, in a
 /// named folder included.
-fn may_delete(root: &Path, cwd: &Path, paths: &[String]) -> bool {
+pub(in crate::runtime::tools::host) fn may_delete(
+    root: &Path,
+    cwd: &Path,
+    paths: &[String],
+) -> bool {
     let kept =
         |name: &OsStr| name.eq_ignore_ascii_case(".git") || name.eq_ignore_ascii_case(locked::LZR);
     let mut seen = 0;
@@ -843,6 +910,9 @@ async fn look(root: PathBuf) -> Result<Files, String> {
 /// Holds the look before a run: a run that is dropped is looked at as it
 /// goes, on a thread of its own, and told by a later one.
 struct Watch {
+    epochs: std::sync::Arc<std::sync::Mutex<HashMap<crate::runtime::PaneId, u64>>>,
+    /// The pane's conversation when the run started.
+    epoch: u64,
     tell: std::sync::Arc<std::sync::OnceLock<Tell>>,
     before: Option<Files>,
     root: PathBuf,
@@ -857,14 +927,23 @@ impl Drop for Watch {
         };
         let (root, pane, left) = (self.root.clone(), self.pane, self.left.clone());
         let tell = self.tell.clone();
+        let (epochs, epoch) = (self.epochs.clone(), self.epoch);
         std::thread::spawn(move || {
             let files = changes::compare(&before, &changes::look(&root));
             let lines = files.lines();
-            if !lines.is_empty() {
-                lock_set(&left).entry(pane).or_default().push(files);
-                if let Some(tell) = tell.get() {
-                    tell(pane, lines);
+            if !files.changed_something() {
+                return;
+            }
+            {
+                let now = lock_set(&epochs);
+                if now.get(&pane).copied().unwrap_or_default() != epoch {
+                    return;
                 }
+                lock_set(&left).entry(pane).or_default().push(files);
+            }
+            // Not under the lock: the channel may be full.
+            if let Some(tell) = tell.get() {
+                tell(pane, epoch, lines);
             }
         });
     }
@@ -968,6 +1047,8 @@ async fn start(
         pane: plan.key.pane(),
         left: host.exec.left.clone(),
         tell: host.exec.tell.clone(),
+        epochs: host.exec.epochs.clone(),
+        epoch: host.files_epoch(plan.key.pane()),
     };
     let (mut end, ran) = report(host, launch, &nonce, notices, Some(live)).await;
     // From here on a stop kills nothing.

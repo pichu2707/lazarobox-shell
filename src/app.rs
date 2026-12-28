@@ -428,7 +428,7 @@ pub enum AppEvent {
     /// `Effect::SaveProbe` failed; the error is the one reason, safe to show.
     ProbeSaveFailed(String),
     /// What a dropped command of the chat of a pane changed.
-    FilesLeft(PaneId, Vec<String>),
+    FilesLeft(PaneId, u64, Vec<String>),
 }
 
 /// How the menu closed.
@@ -1389,6 +1389,8 @@ pub struct App {
     mcp_probe_seq: u64,
     /// Monotonic clock, injected so `update` stays deterministic.
     clock: fn() -> Instant,
+    /// When the last key that writes in a message box arrived.
+    last_text_key: Option<Instant>,
     /// A fresh engram session id, injected so the core does no IO: the
     /// runtime passes the random one. `None` (the default) gives no id.
     session_id: fn() -> Option<String>,
@@ -1624,6 +1626,7 @@ impl App {
             mcp_probes: std::collections::HashMap::new(),
             mcp_probe_seq: 0,
             clock: Instant::now,
+            last_text_key: None,
             session_id: || None,
             token_check: || false,
             hf_tokens: TokenFacts::default,
@@ -1989,6 +1992,23 @@ impl App {
     /// columns. Three jobs at most, each shortened to [`JOB_NAME_MAX`]
     /// columns; fewer when they do not fit, then only how many.
     pub fn status_label(&self, room: usize) -> Option<String> {
+        // Closing kills a chat's `run_shell` line before its files are told.
+        let closed: Option<(&str, Vec<PaneId>)> = match self.input {
+            InputMode::Confirm(Confirm::ClosePane | Confirm::ClosePaneWaited) => {
+                Some(("pane", vec![self.tab().focus]))
+            }
+            InputMode::Confirm(Confirm::CloseTab | Confirm::CloseTabWaited) => {
+                Some(("tab", self.tab().tree.leaves()))
+            }
+            _ => None,
+        };
+        if let Some((what, ids)) = closed {
+            let unlisted = (ids.iter())
+                .filter_map(|id| self.panes.get(id).and_then(PaneState::chat_state))
+                .any(ChatState::runs_shell_line);
+            let label = format!("Close {what}? what its command changed will not be listed (y/n)");
+            return (unlisted && text_width(&label) <= room).then_some(label);
+        }
         // The commands the chats run die with the quit, like the pane jobs.
         let commands = (self.panes.values())
             .filter_map(PaneState::chat_state)
@@ -2019,7 +2039,19 @@ impl App {
             };
             format!("Quit? still running: {}{more} (y/n)", names.join(", "))
         });
-        named
+        // A quit leaves no time to compare what a `run_shell` line changed.
+        let unlisted = (self.panes.values())
+            .filter_map(PaneState::chat_state)
+            .any(ChatState::runs_shell_line);
+        let named: Vec<String> = named.collect();
+        let warned = unlisted.then(|| {
+            (named.iter())
+                .map(|label| label.replace(" (y/n)", "; what it changed will not be listed (y/n)"))
+                .collect::<Vec<_>>()
+        });
+        // The first name with the warning, before more names without it.
+        (warned.into_iter().flatten())
+            .chain(named)
             .chain([format!("Quit? {total} still running (y/n)")])
             .find(|label| text_width(label) <= room)
     }
@@ -2684,12 +2716,12 @@ impl App {
                 effects
             }
             AppEvent::Chat(id, turn, event) => self.on_chat(id, turn, event),
-            AppEvent::FilesLeft(pane, lines) => {
+            AppEvent::FilesLeft(pane, _, lines) => {
                 let Some(chat) = self.panes.get_mut(&pane).and_then(PaneState::chat_mut) else {
                     return Vec::new();
                 };
                 for line in lines {
-                    chat.push_system_line(line);
+                    chat.files_line(line);
                 }
                 self.store_effects(pane)
             }
@@ -10038,6 +10070,9 @@ mod app_tests {
 
     /// Run in pane: the confirm that types a chat's shell block.
     mod run_pane;
+
+    /// What of a turn's message counts as typed by the user.
+    mod typed_turn;
 
     /// Tool calls that need the user, answered through the same overlay.
     mod tool_approval;

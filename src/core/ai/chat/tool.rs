@@ -156,6 +156,12 @@ impl ChatState {
         })
     }
 
+    /// Whether that command is one whose changed files are listed after it.
+    pub fn runs_shell_line(&self) -> bool {
+        self.running_row()
+            .is_some_and(|row| row.name() == "run_shell")
+    }
+
     fn running_row(&self) -> Option<&ToolRow> {
         self.entries.iter().rev().find_map(|e| match e {
             Entry::Tool(row) if row.live.is_some() => Some(row),

@@ -30,6 +30,7 @@ fn request(system: &str) -> ChatRequest {
         ollama: OllamaWire::default(),
         github_read: false,
         shell_blocked: false,
+        typed: Vec::new(),
         cloud: None,
         messages: vec![
             message(Role::User, "hi"),

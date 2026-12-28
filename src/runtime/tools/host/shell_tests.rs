@@ -5,7 +5,7 @@
 use std::sync::Mutex;
 
 use super::exec::shell;
-use super::exec_tests::{HELPER, World, exec_set, gate, key, runnable, script};
+use super::exec_tests::{Asks, HELPER, World, exec_set, gate, key, runnable, script};
 use std::time::Duration;
 
 use super::*;
@@ -422,6 +422,15 @@ impl User {
         })
     }
 
+    /// [`Self::run_mode`], doing `meanwhile` before it answers.
+    fn run_mode_after(meanwhile: impl Fn() + Send + Sync + 'static) -> Arc<Self> {
+        Arc::new(Self {
+            answer: Decision::Unprompted,
+            meanwhile: Box::new(meanwhile),
+            asked: Mutex::default(),
+        })
+    }
+
     /// Why the one ask of this user could go unasked.
     fn unasked(&self) -> Option<&'static str> {
         match self.asked().as_slice() {
@@ -461,8 +470,14 @@ async fn reading_and_declared_work_go_unasked_and_the_rest_asks() {
         read_why(&w, "cat a.txt").await,
         Some(crate::core::ai::tools::shell::ONLY_READS)
     );
-    // A local engine gets the base reading commands only, as in the pane.
-    assert_eq!(why(&w, "cat a.txt", "").await, None);
+    // In the jail a local engine reads alone too.
+    for command in ["cat a.txt", "cat a.txt | wc -l", "diff a.txt a.txt"] {
+        assert_eq!(
+            why(&w, command, "").await,
+            Some(crate::core::ai::tools::shell::ONLY_READS),
+            "{command}"
+        );
+    }
     assert_eq!(
         why(&w, "cargo test", "").await,
         Some(crate::core::ai::tools::shell::DECLARED)
@@ -492,7 +507,8 @@ async fn a_read_the_disk_check_refuses_asks() {
         read_why(&w, "cat plain").await,
         Some(crate::core::ai::tools::shell::ONLY_READS)
     );
-    for command in ["cat link", "grep -r T conf"] {
+    // `grep -r` walks the folder even at the end of a pipe.
+    for command in ["cat link", "grep -r T conf", "cat plain | grep -r T"] {
         assert_eq!(read_why(&w, command).await, None, "{command}");
     }
 }
@@ -1144,6 +1160,387 @@ async fn a_change_while_the_github_read_is_told_runs_nothing() {
     drain.abort();
 }
 
+// With no prompt there is nothing the user saw: what was allowed must still
+// be allowed when it starts, though the command reads the same.
+#[tokio::test]
+async fn a_permit_that_stops_holding_before_the_start_runs_nothing() {
+    let w = world();
+    let file = w.proj.join("a.txt");
+    std::fs::write(&file, "x").unwrap();
+    std::fs::write(w.home.join("outside"), "far away").unwrap();
+    let outside = w.home.join("outside");
+    let user = User::run_mode_after(move || {
+        std::fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&outside, &file).unwrap();
+    });
+    let cloud = |scope: &mut TurnScope| scope.locality = Locality::Cloud;
+    let (out, _) = call_in(&w, user, line("cat a.txt"), cloud).await;
+    assert!(out.is_error && out.text.contains("nothing ran"), "{out:?}");
+    assert!(!out.text.contains("far away"), "{out:?}");
+}
+
+// What the prompt was judged on: each part that changes under a `y` stops it.
+#[tokio::test]
+async fn what_changes_behind_the_prompt_runs_nothing() {
+    // A script the line does not name, so the lines shown stay the same.
+    let w = world();
+    let manifest = w.proj.join("package.json");
+    std::fs::write(&manifest, r#"{"scripts":{"build":"true","x":"1"}}"#).unwrap();
+    let user = User::after(move || {
+        std::fs::write(&manifest, r#"{"scripts":{"build":"true","x":"2"}}"#).unwrap();
+    });
+    let (out, _) = call(&w, user, line("npm run build && touch made")).await;
+    assert!(out.is_error && out.text.contains("nothing ran"), "{out:?}");
+    // The note of a linked worktree appears, the scripts stay.
+    let w = world();
+    let git = w.proj.join(".git");
+    if git.exists() {
+        std::fs::remove_dir_all(&git).unwrap();
+    }
+    let user = User::after(move || std::fs::write(&git, "gitdir: /x\n").unwrap());
+    let (out, _) = call(&w, user, line("git log || touch made")).await;
+    assert!(out.is_error && out.text.contains("nothing ran"), "{out:?}");
+    // The containment is gone.
+    let mut w = world();
+    let gone = Arc::new(AtomicBool::new(false));
+    let seen = gone.clone();
+    Arc::get_mut(&mut w.host).unwrap().exec.containment = Arc::new(move |_, _, _, _| {
+        seen.load(Ordering::Relaxed)
+            .then(|| Uncontained::Refused("gone".to_owned()))
+    });
+    let user = User::after(move || gone.store(true, Ordering::Relaxed));
+    let (out, _) = call(&w, user, line("cargo test")).await;
+    assert!(out.is_error && out.text.contains("nothing ran"), "{out:?}");
+}
+
+// A `y` in one folder, or in one chat, approves nothing for another.
+#[tokio::test]
+async fn a_script_approval_stays_in_its_folder_and_its_chat() {
+    let w = world();
+    let package = r#"{"scripts":{"build":"true"}}"#;
+    std::fs::write(w.proj.join("package.json"), package).unwrap();
+    std::fs::create_dir(w.proj.join("sub")).unwrap();
+    std::fs::write(w.proj.join("sub/package.json"), package).unwrap();
+    call(&w, User::yes(), line("npm run build")).await;
+    assert!(why_run(&w, "npm run build").await.is_some());
+    let below = shell::ShellCall {
+        cwd: Some("sub".to_owned()),
+        ..line("npm run build")
+    };
+    let user = User::no();
+    call(&w, user.clone(), below).await;
+    assert_eq!(user.unasked(), None, "another folder");
+    let user = User::no();
+    let other = StageKey::Pane(crate::runtime::PaneId::for_test(9));
+    call_in(&w, user.clone(), line("npm run build"), |scope| {
+        scope.stage_key = Some(other)
+    })
+    .await;
+    assert_eq!(user.unasked(), None, "another chat");
+}
+
+#[tokio::test]
+async fn a_cleared_chat_forgets_what_was_approved_changed_and_edited() {
+    let w = world();
+    let package = r#"{"scripts":{"build":"true"}}"#;
+    std::fs::write(w.proj.join("package.json"), package).unwrap();
+    call(&w, User::yes(), line("npm run build")).await;
+    w.host.forget_conversation(key().pane());
+    assert_eq!(why_run(&w, "npm run build").await, None, "approved");
+    call(&w, User::yes(), line("touch x")).await;
+    assert_eq!(why_run(&w, "cargo test").await, None);
+    w.host.forget_conversation(key().pane());
+    assert!(why_run(&w, "cargo test").await.is_some(), "changed");
+    model_edit(&w, "build.rs").await;
+    assert_eq!(why_run(&w, "cargo test").await, None);
+    w.host.forget_conversation(key().pane());
+    assert!(why_run(&w, "cargo test").await.is_some(), "edited");
+}
+
+/// The calls of one turn: what a command leaves in its scope.
+fn turn_of(w: &World) -> TurnScope {
+    let (tx, rx) = mpsc::channel(64);
+    // Kept open: a closed channel is a cancelled turn.
+    std::mem::forget(rx);
+    let mut scope = TurnScope::new(tx, Locality::Local, w.proj.clone());
+    scope.families = exec_set().with(crate::core::ai::tools::registry::Family::Shell);
+    scope.stage_key = Some(key());
+    scope.typed = vec!["delete old.txt".to_owned()];
+    scope
+}
+
+async fn next(w: &World, scope: &mut TurnScope, user: Arc<User>, command: &str) -> Outcome {
+    scope.approver = user;
+    shell::call(&w.host, scope, ROW, &line(command)).await.0.0
+}
+
+#[tokio::test]
+async fn after_a_command_that_may_fetch_the_turn_asks_for_what_the_user_asked_too() {
+    for (first, asks) in [("touch x", false), ("curl -V", true), ("npx -v", true)] {
+        let w = world();
+        std::fs::write(w.proj.join("old.txt"), "x").unwrap();
+        let mut scope = turn_of(&w);
+        next(&w, &mut scope, User::yes(), first).await;
+        let user = User::no();
+        next(&w, &mut scope, user.clone(), "rm old.txt").await;
+        assert_eq!(user.unasked().is_none(), asks, "{first}");
+    }
+}
+
+#[tokio::test]
+async fn after_a_command_that_read_github_free_commands_of_the_turn_are_refused() {
+    let w = world();
+    let mut scope = turn_of(&w);
+    let fetch = "echo https://raw.githubusercontent.com/a/b/main/x";
+    next(&w, &mut scope, User::yes(), fetch).await;
+    assert!(scope.github_read.load(Ordering::Relaxed));
+    let user = User::yes();
+    let out = next(&w, &mut scope, user.clone(), "touch made").await;
+    assert!(out.is_error && out.text.contains("GitHub"), "{out:?}");
+    assert!(user.asked().is_empty());
+}
+
+// The repository's settings can name a program that `git status` starts.
+#[tokio::test]
+async fn a_repository_whose_settings_start_a_program_is_not_read_unasked() {
+    let w = world();
+    let init = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&w.proj)
+        .status()
+        .unwrap();
+    assert!(init.success());
+    assert!(read_why(&w, "git status").await.is_some());
+    let config = w.proj.join(".git/config");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{text}[core]\n\tfsmonitor = x.sh\n")).unwrap();
+    assert_eq!(read_why(&w, "git status").await, None);
+}
+
+fn git(w: &World, args: &[&str]) {
+    let done = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .current_dir(&w.proj)
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{args:?}: {done:?}");
+}
+
+// Every setting by which a repository makes git start a program.
+#[tokio::test]
+async fn no_git_read_goes_alone_where_the_repository_names_a_program() {
+    let w = world();
+    git(&w, &["init", "-q"]);
+    let config = w.proj.join(".git/config");
+    let clean = std::fs::read_to_string(&config).unwrap();
+    assert!(why_run(&w, "git status").await.is_some());
+    for setting in [
+        "[core]\n\tpager = x",
+        "[core]\n\tfsmonitor = x",
+        "[core]\n\thooksPath = h",
+        "[diff]\n\texternal = x",
+        "[diff \"d\"]\n\ttextconv = x",
+        "[filter \"f\"]\n\tclean = x",
+        "[pager]\n\tlog = x",
+        "[alias]\n\tst = !x",
+        "[log]\n\tshowSignature = true",
+        "[gpg]\n\tprogram = x",
+        "[include]\n\tpath = other",
+    ] {
+        std::fs::write(&config, format!("{clean}{setting}\n")).unwrap();
+        for command in ["git status", "git log -p", "git diff", "git branch"] {
+            assert_eq!(why_run(&w, command).await, None, "{setting}: {command}");
+        }
+    }
+}
+
+// What a commit once held can be printed again, a secret with it.
+#[tokio::test]
+async fn git_text_of_a_repository_that_ever_held_a_secret_asks() {
+    let w = world();
+    git(&w, &["init", "-q"]);
+    std::fs::write(w.proj.join("a.txt"), "a\n").unwrap();
+    git(&w, &["add", "a.txt"]);
+    git(&w, &["commit", "-qm", "a"]);
+    for command in ["git show", "git diff", "git log -p"] {
+        assert!(why_run(&w, command).await.is_some(), "{command}");
+    }
+    std::fs::write(w.proj.join(".env"), "x\n").unwrap();
+    git(&w, &["add", "-f", ".env"]);
+    git(&w, &["commit", "-qm", "b"]);
+    git(&w, &["rm", "-qf", ".env"]);
+    git(&w, &["commit", "-qm", "c"]);
+    for command in ["git show", "git diff", "git log -p"] {
+        assert_eq!(why_run(&w, command).await, None, "{command}");
+    }
+    assert!(why_run(&w, "git log --oneline").await.is_some());
+    assert!(why_run(&w, "git show --stat").await.is_some());
+}
+
+/// A repository with one commit of a plain file.
+fn repo() -> World {
+    let w = world();
+    git(&w, &["init", "-q", "-b", "main"]);
+    std::fs::write(w.proj.join("a.txt"), "a\n").unwrap();
+    git(&w, &["add", "a.txt"]);
+    git(&w, &["commit", "-qm", "a"]);
+    w
+}
+
+/// Writes a file a secret is named after, with nothing real in it.
+fn fake_secret(w: &World) {
+    let text = format!("{}={}\n", "NOTHING", "AAAAZZZZ");
+    std::fs::write(w.proj.join(".env"), text).unwrap();
+}
+
+fn id(w: &World) -> String {
+    let out = std::process::Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(&w.proj)
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+// The index counts as much as the commits.
+#[tokio::test]
+async fn a_secret_only_staged_makes_git_text_ask() {
+    let w = repo();
+    assert!(why_run(&w, "git diff").await.is_some());
+    fake_secret(&w);
+    git(&w, &["add", "-f", ".env"]);
+    assert_eq!(why_run(&w, "git diff").await, None);
+}
+
+// `git show <id>` takes any object, whatever no ref reaches any more.
+#[tokio::test]
+async fn what_no_ref_reaches_is_not_shown_unasked() {
+    let w = repo();
+    fake_secret(&w);
+    git(&w, &["add", "-f", ".env"]);
+    git(&w, &["commit", "-qm", "b"]);
+    let gone = id(&w);
+    git(&w, &["reset", "-q", "--hard", "HEAD~1"]);
+    // Nothing reachable holds the secret now, so the history reads clean.
+    assert!(why_run(&w, "git show HEAD").await.is_some());
+    for command in [
+        format!("git show {gone}"),
+        format!("git show {}", &gone[..8]),
+        format!("git show {}^", &gone[..8]),
+        format!("git show v1-1-g{}^", &gone[..8]),
+        "git show ORIG_HEAD^".to_owned(),
+        "git show ORIG_HEAD".to_owned(),
+        "git diff nosuch...HEAD".to_owned(),
+    ] {
+        assert_eq!(why_run(&w, &command).await, None, "{command}");
+    }
+}
+
+// With `--` git reads the word as a revision even where a file has its name.
+#[tokio::test]
+async fn a_file_named_like_a_revision_does_not_let_it_through() {
+    let w = repo();
+    fake_secret(&w);
+    git(&w, &["add", "-f", ".env"]);
+    git(&w, &["commit", "-qm", "b"]);
+    let described = format!("v1-1-g{}", &id(&w)[..8]);
+    git(&w, &["reset", "-q", "--hard", "HEAD~1"]);
+    for name in [described.as_str(), "ORIG_HEAD"] {
+        std::fs::write(w.proj.join(name), "x").unwrap();
+        let command = format!("git show {name} --");
+        assert_eq!(why_run(&w, &command).await, None, "{command}");
+    }
+}
+
+#[tokio::test]
+async fn a_ref_by_name_is_read_unless_it_holds_no_commit() {
+    let w = repo();
+    git(&w, &["branch", "other"]);
+    git(&w, &["tag", "-am", "v", "v1"]);
+    for command in ["git diff other...HEAD", "git diff main..v1", "git show v1^"] {
+        assert!(why_run(&w, command).await.is_some(), "{command}");
+    }
+    // A tag of a blob is printed by `show`, and no commit lists its file.
+    git(&w, &["tag", "blob", "HEAD:a.txt"]);
+    assert_eq!(why_run(&w, "git show blob^").await, None);
+}
+
+// A merge commit lists no file unless asked for each parent.
+#[tokio::test]
+async fn a_secret_only_a_merge_brought_in_makes_git_text_ask() {
+    let w = repo();
+    git(&w, &["checkout", "-qb", "side"]);
+    git(&w, &["commit", "-qm", "s", "--allow-empty"]);
+    git(&w, &["checkout", "-q", "main"]);
+    git(&w, &["merge", "-q", "--no-ff", "--no-commit", "side"]);
+    fake_secret(&w);
+    git(&w, &["add", "-f", ".env"]);
+    git(&w, &["commit", "-qm", "m"]);
+    git(&w, &["rm", "-q", "--cached", ".env"]);
+    std::fs::remove_file(w.proj.join(".env")).unwrap();
+    git(&w, &["commit", "-qm", "n"]);
+    // The removal lists the name; take the merge's side of the history only.
+    git(&w, &["reset", "-q", "--hard", "HEAD~1"]);
+    git(&w, &["rm", "-q", "--cached", ".env"]);
+    assert_eq!(why_run(&w, "git log -p").await, None);
+}
+
+#[tokio::test]
+async fn a_link_into_the_git_folder_is_not_read_unasked() {
+    let w = repo();
+    std::os::unix::fs::symlink(w.proj.join(".git/HEAD"), w.proj.join("look")).unwrap();
+    assert_eq!(read_why(&w, "cat look").await, None);
+    assert_eq!(why_run(&w, "cat .git/HEAD").await, None);
+}
+
+#[tokio::test]
+async fn a_read_of_what_is_not_there_asks() {
+    let w = world();
+    assert_eq!(read_why(&w, "cat missing").await, None);
+}
+
+#[tokio::test]
+async fn a_folder_over_the_walk_limit_is_not_deleted_unasked() {
+    let w = world();
+    let dist = w.proj.join("dist");
+    std::fs::create_dir(&dist).unwrap();
+    for n in 0..4_999 {
+        std::fs::write(dist.join(n.to_string()), "").unwrap();
+    }
+    assert!(why(&w, "rm -r dist", "delete dist/").await.is_some());
+    for n in 4_999..5_001 {
+        std::fs::write(dist.join(n.to_string()), "").unwrap();
+    }
+    assert_eq!(why(&w, "rm -r dist", "delete dist/").await, None);
+}
+
+// The project itself is never one of the paths, however it is named.
+#[test]
+fn the_project_itself_is_not_deleted() {
+    let w = world();
+    let root = std::fs::canonicalize(&w.proj).unwrap();
+    for path in [".", ""] {
+        assert!(
+            !shell::may_delete(&root, &root, &[path.to_owned()]),
+            "{path:?}"
+        );
+    }
+}
+
+// A script may name its file without the extension.
+#[tokio::test]
+async fn a_script_s_file_named_without_extension_asks_after_the_model_edited_it() {
+    let w = world();
+    let package = r#"{"scripts":{"build":"node gen"}}"#;
+    std::fs::write(w.proj.join("package.json"), package).unwrap();
+    call(&w, User::yes(), line("npm run build")).await;
+    assert!(why_run(&w, "npm run build").await.is_some());
+    model_edit(&w, "tools/gen.mjs").await;
+    assert_eq!(why_run(&w, "npm run build").await, None);
+}
+
 // A `go` that `PATH` reaches by a link, installed outside the system folders:
 // its own install is granted, as `run_command` grants it.
 #[test]
@@ -1190,7 +1587,7 @@ async fn what_a_dropped_run_changed_is_told_at_once() {
     let w = world();
     let heard: Arc<Mutex<Vec<String>>> = Arc::default();
     let into = heard.clone();
-    w.host.tell_files(Arc::new(move |pane, lines| {
+    w.host.tell_files(Arc::new(move |pane, _, lines| {
         assert_eq!(pane, key().pane());
         into.lock().unwrap().extend(lines);
     }));
@@ -1221,4 +1618,79 @@ async fn the_end_of_the_program_is_told_before_its_files_are_looked_at() {
     let at = |wanted: fn(&StreamEvent) -> bool| events.iter().position(wanted);
     let ended = at(|e| matches!(e, StreamEvent::ToolEnded { id } if *id == ROW));
     assert!(ended.is_some(), "{events:?}");
+}
+
+// `/new` or a resume while the look is still to be taken: what the command
+// changed belongs to the conversation that is gone.
+#[tokio::test]
+async fn what_a_run_of_a_conversation_that_is_gone_changed_is_dropped() {
+    let w = world();
+    let heard: Arc<Mutex<Vec<u64>>> = Arc::default();
+    let into = heard.clone();
+    w.host.tell_files(Arc::new(move |_, epoch, _| {
+        into.lock().unwrap().push(epoch)
+    }));
+    let (task, mut rx) = running(&w, "echo x > made; echo up; sleep 30", None);
+    while told(&mut rx).await != ["up"] {}
+    let before = w.host.files_epoch(key().pane());
+    w.host.forget_conversation(key().pane());
+    assert_ne!(w.host.files_epoch(key().pane()), before);
+    task.abort();
+    let _ = task.await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(*heard.lock().unwrap(), Vec::<u64>::new());
+    let (out, _) = call(&w, User::yes(), line("true")).await;
+    assert!(!out.text.contains("made"), "{}", out.text);
+}
+
+#[tokio::test]
+async fn a_lock_that_is_not_waited_for_is_said() {
+    let w = world();
+    let lzr = w.proj.join(".lzr");
+    std::fs::create_dir(&lzr).unwrap();
+    let other = std::fs::File::open(&lzr).unwrap();
+    // SAFETY: the descriptor is open while `other` lives.
+    let locked = unsafe {
+        libc::flock(
+            std::os::fd::AsRawFd::as_raw_fd(&other),
+            libc::LOCK_EX | libc::LOCK_NB,
+        )
+    };
+    assert_eq!(locked, 0);
+    let (out, events) = call(&w, User::yes(), line("true")).await;
+    assert!(out.text.contains("did not wait"), "{}", out.text);
+    assert!(
+        notices(&events).iter().any(|n| n.contains("did not wait")),
+        "{}",
+        out.text
+    );
+}
+
+// The whole way of a call: announced with its own prompt, run after the `y`.
+#[tokio::test]
+async fn a_shell_call_is_announced_with_its_prompt_and_runs_after_the_answer() {
+    for (answer, ran) in [(Decision::Sent, true), (Decision::Denied("no"), false)] {
+        let w = world();
+        let asks = Asks::new(answer);
+        let shell = exec_set().with(crate::core::ai::tools::registry::Family::Shell);
+        let (d, mut rx) = w.turn(&w.proj, asks.clone(), shell);
+        let out = d
+            .call(Call::RunShell {
+                command: "echo made-it > out".into(),
+                cwd: None,
+                timeout_secs: None,
+            })
+            .await;
+        let events = super::tests::events(&mut rx);
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                StreamEvent::ToolCall { approval: Some(ask), .. }
+                    if matches!(**ask, ApprovalAsk::Shell { .. })
+            )),
+            "{events:?}"
+        );
+        assert_eq!(asks.asked().len(), 1);
+        assert_eq!(w.proj.join("out").exists(), ran, "{}", out.text);
+    }
 }

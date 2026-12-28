@@ -569,6 +569,8 @@ pub fn ask_for(call: &Call, locality: Locality) -> Option<ApprovalAsk> {
         Call::EditFile { path, .. } if locality == Locality::Cloud => {
             Some(ApprovalAsk::read(path.clone()))
         }
+        // Built by the host, from what it judged of the line.
+        Call::RunShell { .. } => None,
         // A command always asks, on any engine and in any approval mode.
         Call::RunCommand { .. } => {
             let (program, args, cwd) = call.command()?;
@@ -922,6 +924,11 @@ pub enum Route<'a> {
 
 /// The most commands one turn may type or run without a prompt.
 pub const MAX_AUTO_PER_TURN: u8 = 5;
+/// `run_shell` commands that go alone in one turn: a stop for a loop only, so
+/// it is counted apart from [`MAX_AUTO_PER_TURN`].
+pub const MAX_SHELL_PER_TURN: u8 = 100;
+/// Why the next one asks.
+pub const SHELL_LIMIT_WHY: &str = "100 commands ran without asking in this turn; this one asks";
 
 /// The consecutive grammar or policy fallbacks after which `run` pauses for
 /// the rest of the turn.
@@ -1612,6 +1619,8 @@ pub fn resume_prompt(armed: bool) -> ApprovalPrompt {
 
 /// The keys of a user tool prompt: no `p`, it has no target pane.
 pub const EXTERNAL_KEYS: &str = "y call it · n deny";
+/// The keys of a `run_shell` prompt.
+pub const SHELL_KEYS: &str = "y run it · n deny";
 
 /// The pending approval of a chat, if any, and the worker asks queued behind
 /// it (first in, first shown).

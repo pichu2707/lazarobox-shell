@@ -132,6 +132,7 @@ fn not_set_up(why: &str) -> String {
 /// Added to a result that shows a write the read-only places stopped.
 pub(super) const LOCKED_NOTE: &str = "note: .git and .lzr are read-only inside the sandbox, so a step that writes hooks or git config fails or is skipped; run it in a pane if you need it";
 
+const LOCK_NOTE: &str = "note: another program holds a lock on the project folder, .lzr or .git: lazarobox did not wait for it, so a folder it made there may stay";
 const PARTIAL_NOTE: &str = "note: this project has too many folders to search them all for git folders the command may have changed";
 
 /// A cache is told from this size on, so that none is said to hold 0 MB.
@@ -238,6 +239,9 @@ pub(super) struct Exec {
     /// Told what a dropped run changed as soon as it is known: its turn is
     /// over and no result carries it to the user.
     pub(super) tell: Arc<std::sync::OnceLock<Tell>>,
+    /// How many conversations of each pane are gone: what a run of one of
+    /// those changed is nobody's any more.
+    pub(super) epochs: Arc<Mutex<HashMap<crate::runtime::PaneId, u64>>>,
     pub(super) gate: RunGate,
     /// What the jail probe says now.
     pub(super) jail: Box<dyn Fn() -> JailSupport + Send + Sync>,
@@ -261,7 +265,7 @@ pub(super) struct Exec {
 }
 
 /// Takes lines for the chat of a pane, from any thread.
-pub(crate) type Tell = Arc<dyn Fn(crate::runtime::PaneId, Vec<String>) + Send + Sync>;
+pub(crate) type Tell = Arc<dyn Fn(crate::runtime::PaneId, u64, Vec<String>) + Send + Sync>;
 
 impl Exec {
     /// The real machine.
@@ -274,6 +278,7 @@ impl Exec {
             changed: Mutex::default(),
             left: Arc::default(),
             tell: Arc::default(),
+            epochs: Arc::default(),
             gate: RunGate::default(),
             jail: Box::new(crate::runtime::jail::probe),
             helper: std::env::current_exe().and_then(fs::canonicalize).ok(),
@@ -1315,6 +1320,11 @@ async fn report(
     if ran.partial {
         text.push('\n');
         text.push_str(PARTIAL_NOTE);
+    }
+    if ran.waited_out {
+        text.push('\n');
+        text.push_str(LOCK_NOTE);
+        notices.push(LOCK_NOTE.to_owned());
     }
     let said = notices.len();
     if locks {

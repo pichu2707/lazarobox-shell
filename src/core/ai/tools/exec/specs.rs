@@ -31,6 +31,7 @@ pub(super) enum Value {
 }
 
 /// What a verb accepts.
+#[derive(Clone)]
 pub(super) struct Spec {
     /// The head: the leading words of the command, separated by one space
     /// (`cd`, later `git status`). The longest matching head wins.
@@ -51,6 +52,8 @@ pub(super) struct Spec {
     /// When not empty, at least one of these flags must be given
     /// (`git --no-pager diff` needs a summary flag).
     pub(super) needs_one_of: &'static [&'static str],
+    /// A revision (`HEAD`, a commit's id) is not a path.
+    pub(super) revs: bool,
     /// How many path arguments.
     pub(super) paths: Range<usize>,
 }
@@ -68,6 +71,7 @@ pub(super) const BASE: Spec = Spec {
     pattern: false,
     count: false,
     needs_one_of: &[],
+    revs: false,
     paths: 0..MAX_WORDS,
 };
 
@@ -260,3 +264,131 @@ const fn version(name: &'static str) -> Spec {
         ..BASE
     }
 }
+
+const fn row(name: &'static str, verb: Verb) -> Spec {
+    Spec {
+        name,
+        verb,
+        paths: 0..5,
+        ..BASE
+    }
+}
+
+const LOG: Spec = Spec {
+    flags: b"p",
+    long: &[
+        "--oneline",
+        "--stat",
+        "--graph",
+        "--all",
+        "--name-only",
+        "--name-status",
+        "--decorate",
+        "--no-decorate",
+        "--patch",
+    ],
+    valued: &[("-n", Value::Number)],
+    count: true,
+    revs: true,
+    ..row("git log", Verb::GitLog)
+};
+
+/// What `run_shell` reads alone besides [`SPECS`], or with more flags than
+/// there: a jail holds it, and it shows only what `read_file` would.
+pub(super) const SHELL_SPECS: [Spec; 13] = [
+    // Only of a pipe in practice: no path, and no `-o`.
+    Spec {
+        flags: b"rnu",
+        paths: 0..1,
+        ..row("sort", Verb::Cat)
+    },
+    Spec {
+        flags: b"la1h",
+        long: &["--all", "--long", "--oneline", "--git-ignore"],
+        ..row("eza", Verb::Ls)
+    },
+    Spec {
+        flags: b"np",
+        long: &["--number", "--plain", "--paging=never"],
+        valued: &[
+            ("-r", Value::Name),
+            ("-l", Value::Name),
+            ("--line-range", Value::Name),
+        ],
+        paths: 1..6,
+        ..row("bat", Verb::Cat)
+    },
+    Spec {
+        flags: b"NSF",
+        paths: 1..3,
+        ..row("less", Verb::Cat)
+    },
+    Spec {
+        flags: b"uqwbiN",
+        paths: 2..3,
+        ..row("diff", Verb::Cat)
+    },
+    Spec {
+        flags: b"rceSnM",
+        pattern: true,
+        paths: 1..4,
+        ..row("jq", Verb::Grep)
+    },
+    // No `-x` or `-X`: they run a program.
+    Spec {
+        flags: b"HIis",
+        valued: &[
+            ("-e", Value::Name),
+            ("-t", Value::Kind),
+            ("-d", Value::Depth),
+        ],
+        pattern: true,
+        ..row("fd", Verb::Find)
+    },
+    Spec {
+        flags: b"sb",
+        long: &["--short", "--branch", "--porcelain"],
+        ..row("git status", Verb::GitStatus)
+    },
+    LOG,
+    Spec {
+        name: "git --no-pager log",
+        ..LOG
+    },
+    Spec {
+        long: &[
+            "--stat",
+            "--name-only",
+            "--name-status",
+            "--cached",
+            "--staged",
+        ],
+        revs: true,
+        ..row("git diff", Verb::GitDiff)
+    },
+    Spec {
+        flags: b"s",
+        long: &[
+            "--stat",
+            "--name-only",
+            "--name-status",
+            "--oneline",
+            "--no-patch",
+        ],
+        revs: true,
+        ..row("git show", Verb::GitLog)
+    },
+    // Listing only: a name would make a branch.
+    Spec {
+        flags: b"arv",
+        long: &[
+            "--all",
+            "--remotes",
+            "--verbose",
+            "--list",
+            "--show-current",
+        ],
+        paths: 0..1,
+        ..row("git branch", Verb::GitLog)
+    },
+];

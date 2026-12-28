@@ -1057,14 +1057,14 @@ fn the_targets_of_the_new_verbs_are_files_inside_home() {
 #[test]
 fn a_quoted_head_word_falls_back_to_asking() {
     let specs = table();
-    assert!(parse_in("git status", &specs, false).is_ok());
+    assert!(parse_in("git status", &specs, false, false).is_ok());
     for text in ["git \"status\"", "git 'status'"] {
-        let err = parse_in(text, &specs, false).unwrap_err();
+        let err = parse_in(text, &specs, false, false).unwrap_err();
         assert_eq!(err.why, QUOTED_HEAD);
         assert_eq!(&text[err.at], "status");
     }
     // A quoted argument is still fine.
-    assert!(parse_in("git 'a b'", &specs, false).is_ok());
+    assert!(parse_in("git 'a b'", &specs, false, false).is_ok());
 }
 
 fn table() -> [Spec; 3] {
@@ -1093,33 +1093,40 @@ fn table() -> [Spec; 3] {
 #[test]
 fn the_longest_head_wins() {
     let specs = table();
-    let short = parse_in("git log", &specs, false).expect("the short head runs");
+    let short = parse_in("git log", &specs, false, false).expect("the short head runs");
     assert_eq!(short.verb(), Verb::Ls);
-    let long = parse_in("git status", &specs, false).expect("the long head runs");
+    let long = parse_in("git status", &specs, false, false).expect("the long head runs");
     assert_eq!(long.verb(), Verb::Pwd);
     // The long head's own limits apply: it takes no path, so it does not
     // fall back to the short head that would take `x`.
     assert_eq!(
-        parse_in("git status x", &specs, false).unwrap_err().why,
+        parse_in("git status x", &specs, false, false)
+            .unwrap_err()
+            .why,
         "too many arguments"
     );
     // A head matches whole words only.
     assert_eq!(
-        parse_in("git statusx", &specs, false).unwrap().verb(),
+        parse_in("git statusx", &specs, false, false)
+            .unwrap()
+            .verb(),
         Verb::Ls
     );
-    assert_eq!(parse_in("gitx", &specs, false).unwrap_err().why, NOT_SAFE);
+    assert_eq!(
+        parse_in("gitx", &specs, false, false).unwrap_err().why,
+        NOT_SAFE
+    );
 }
 
 #[test]
 fn an_extended_entry_runs_on_cloud_and_asks_on_local() {
     let specs = table();
-    assert!(parse_in("cat a", &specs, false).is_ok());
-    let err = parse_in("cat a", &specs, true).unwrap_err();
+    assert!(parse_in("cat a", &specs, false, false).is_ok());
+    let err = parse_in("cat a", &specs, true, false).unwrap_err();
     assert_eq!(err.why, LOCAL_ASKS);
     assert_eq!(err.at, 0..3);
     // A base entry of the same table runs on both.
-    assert!(parse_in("git log", &specs, true).is_ok());
+    assert!(parse_in("git log", &specs, true, false).is_ok());
 }
 
 #[test]
@@ -1135,7 +1142,10 @@ fn one_segment_only_every_metacharacter_falls_back_on_both_tiers() {
             format!("git status{meta}"),
         ] {
             for local in [false, true] {
-                assert!(parse_in(&text, &specs, local).is_err(), "{text:?} {local}");
+                assert!(
+                    parse_in(&text, &specs, local, false).is_err(),
+                    "{text:?} {local}"
+                );
             }
         }
     }

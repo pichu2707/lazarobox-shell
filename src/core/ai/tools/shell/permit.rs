@@ -22,6 +22,10 @@ pub trait DiskChecks {
     fn walk(&self, targets: &[ReadTarget]) -> bool;
     /// The repository's settings start no program for `verb`.
     fn git_config(&self, verb: Verb) -> bool;
+    /// Each name is a ref that leads to a commit.
+    fn refs(&self, names: &[String]) -> bool;
+    /// No file a secret is named after was ever in the repository's history.
+    fn history(&self) -> bool;
     /// Every script body the part runs is one the user was shown and approved.
     fn script_bodies(&self, program: Program, args: &[String]) -> bool;
     /// Nothing that a build or a test runs was changed since the user looked.
@@ -39,6 +43,10 @@ pub enum Work {
     Read {
         verb: Verb,
         targets: Vec<ReadTarget>,
+        /// It prints the text of files as git has them.
+        prints_history: bool,
+        /// What its revisions name besides `HEAD`.
+        names: Vec<String>,
     },
     /// The programs of the line, in order, each with its arguments.
     Parts(Vec<(Program, Vec<String>)>),
@@ -67,8 +75,17 @@ impl Unasked {
     pub fn clear(self, disk: &impl DiskChecks) -> Option<Permit> {
         let (clear, why) = match &self.work {
             // Reading stays after text from outside: it runs nothing.
-            Work::Read { verb, targets } => (
-                disk.links(targets) && disk.walk(targets) && disk.git_config(*verb),
+            Work::Read {
+                verb,
+                targets,
+                prints_history,
+                names,
+            } => (
+                disk.links(targets)
+                    && disk.walk(targets)
+                    && disk.git_config(*verb)
+                    && (names.is_empty() || disk.refs(names))
+                    && (!prints_history || disk.history()),
                 ONLY_READS,
             ),
             Work::Parts(parts) => (
