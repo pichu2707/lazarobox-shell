@@ -168,6 +168,17 @@ pub struct Second {
     pub get: fn(&AiConfig) -> bool,
     pub set: fn(&mut AiConfig, bool),
     pub warn: bool,
+    /// A consent to a newer text of the warning.
+    pub renewed: Option<Renewed>,
+}
+
+/// The key that records that the current text of a row's warning was
+/// accepted. A row already on keeps working without it; turning it on again
+/// opens the warning.
+pub struct Renewed {
+    pub key: &'static str,
+    pub get: fn(&AiConfig) -> bool,
+    pub set: fn(&mut AiConfig, bool),
 }
 
 impl AiChoice {
@@ -184,6 +195,12 @@ impl AiChoice {
         self.second.as_ref().is_some_and(|s| s.warn && !(s.get)(ai))
     }
 
+    /// The row is off and its warning changed since it was last accepted.
+    fn asks_again(&self, ai: &AiConfig) -> bool {
+        let renewed = self.second.as_ref().and_then(|s| s.renewed.as_ref());
+        renewed.is_some_and(|r| !(r.get)(ai)) && self.value.shown(ai) == "off"
+    }
+
     fn shown(&self, ai: &AiConfig) -> Cow<'static, str> {
         if self.unacknowledged(ai) {
             return Cow::Borrowed("off");
@@ -194,7 +211,7 @@ impl AiChoice {
     /// Steps the row. Returns `true` when the privacy warning must open
     /// instead, and then the draft is untouched.
     pub(crate) fn step(&self, ai: &mut AiConfig, forward: bool) -> bool {
-        if self.unacknowledged(ai) {
+        if self.unacknowledged(ai) || self.asks_again(ai) {
             return true;
         }
         self.value.step(ai, forward);
@@ -212,6 +229,9 @@ impl AiChoice {
         }
         if let Some(second) = &self.second {
             (second.set)(ai, true);
+            if let Some(renewed) = &second.renewed {
+                (renewed.set)(ai, true);
+            }
         }
     }
 
@@ -231,7 +251,15 @@ impl AiChoice {
                 value: Cow::Borrowed(if (s.get)(now) { "true" } else { "false" }),
             })
         });
-        first.into_iter().chain(second).collect()
+        let renewed = self.second.as_ref().and_then(|s| {
+            let r = s.renewed.as_ref()?;
+            ((r.get)(now) != (r.get)(was)).then(|| ConfigEdit {
+                table,
+                key: r.key,
+                value: Cow::Borrowed(if (r.get)(now) { "true" } else { "false" }),
+            })
+        });
+        first.into_iter().chain(second).chain(renewed).collect()
     }
 }
 
@@ -781,6 +809,7 @@ pub static TOOLS_SECTION: Section = Section {
                     get: |c| c.orchestrator.acknowledged,
                     set: |c, on| c.orchestrator.acknowledged = on,
                     warn: false,
+                    renewed: None,
                 }),
             }),
         },
@@ -844,6 +873,11 @@ pub static CHAT_SECTION: Section = Section {
                     get: |c| c.memory.acknowledged,
                     set: |c, on| c.memory.acknowledged = on,
                     warn: true,
+                    renewed: Some(Renewed {
+                        key: "mirror_acknowledged",
+                        get: |c| c.memory.mirror_acknowledged,
+                        set: |c, on| c.memory.mirror_acknowledged = on,
+                    }),
                 }),
             }),
         },
@@ -1326,17 +1360,33 @@ const HINT_ENGINE_REASON: &str = "j/k move · Enter choose · y copies the reaso
 const NOTICE_USAGE_KEY: &str = "Esc first to leave Usage";
 const HINT_USAGE: &str = "j/k move · h/l change · Enter edit · s save · Esc back";
 const HINT_WARNING: &str = "y accept (then s to save) · any other key declines";
-/// The privacy warning: the three facts, each line short enough for the AI
-/// popup width.
-const WARNING_TEXT: [&str; 7] = [
-    "Saved notes leave lazarobox's private store (0600).",
-    "They become readable by every local process and",
-    "every agent that uses engram, and by engram sync",
-    "if it is on. lazarobox cannot restrict that.",
+/// The privacy warning: what goes to engram and who can read it there, each
+/// line short enough for the AI popup width.
+const WARNING_TEXT: [&str; 11] = [
+    "Notes you save go to engram. lazarobox also copies",
+    "your own trusted project notes there, never in",
+    "local-only mode. A copy is not removed when a note is",
+    "replaced or edited by hand. Outside lazarobox's",
+    "private store (0600): readable by every local process,",
+    "every agent that uses engram, and taken by",
+    "engram sync (or cloud, if you set it up) too.",
+    "lazarobox cannot restrict that.",
     "Notes stay in engram until you delete them, and",
     "secret redaction is best effort.",
     "Once saved, this note is not shown again.",
 ];
+/// The narrowest popup that shows [`WARNING_TEXT`] whole: the longest line,
+/// the borders and a space on each side.
+pub const WARNING_WIDTH: u16 = {
+    let (mut widest, mut i) = (0, 0);
+    while i < WARNING_TEXT.len() {
+        if WARNING_TEXT[i].len() > widest {
+            widest = WARNING_TEXT[i].len();
+        }
+        i += 1;
+    }
+    widest as u16 + 4
+};
 const WARNING_PROMPT: &str = "Turn memory on? (y/n)";
 const HINT_FEEDBACK_ROW: &str = "Enter open · j/k move · s save · Esc cancel";
 /// The value of the `Feedback` row.
@@ -2138,7 +2188,7 @@ impl MenuState {
     /// terminal. An unknown size counts as fitting.
     pub fn fits_warning(&self) -> bool {
         self.term
-            .is_none_or(|(cols, rows)| fits_size(cols, rows, MENU_BODY))
+            .is_none_or(|(cols, rows)| cols >= WARNING_WIDTH && fits_size(cols, rows, MENU_BODY))
     }
 
     /// The download that runs when the menu opens.
@@ -2466,7 +2516,9 @@ impl MenuState {
 
     /// The privacy warning that replaces the rows while it is open.
     fn warning_rows() -> Vec<Row> {
-        let mut rows = vec![Row::Title(Cow::Borrowed("Memory: save notes to engram"))];
+        let mut rows = vec![Row::Title(Cow::Borrowed(
+            "Memory: save and copy notes to engram",
+        ))];
         rows.extend(WARNING_TEXT.iter().map(|l| Row::Text(Cow::Borrowed(*l))));
         rows.push(Row::Text(Cow::Borrowed("")));
         rows.push(Row::Title(Cow::Borrowed(WARNING_PROMPT)));

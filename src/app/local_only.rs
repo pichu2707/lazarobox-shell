@@ -89,7 +89,9 @@ impl App {
         }
         let hold = &self.engram_hold;
         match cmd {
-            MemCmd::Context { project, .. } => hold.projects.contains(project),
+            MemCmd::Context { project, .. } | MemCmd::Mirror { project, .. } => {
+                hold.projects.contains(project)
+            }
             MemCmd::Save {
                 session, project, ..
             } => {

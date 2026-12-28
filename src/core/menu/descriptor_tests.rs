@@ -368,6 +368,7 @@ fn memory(enabled: bool, acknowledged: bool) -> AiConfig {
     let mut ai = AiConfig::default();
     ai.memory.enabled = enabled;
     ai.memory.acknowledged = acknowledged;
+    ai.memory.mirror_acknowledged = acknowledged;
     ai
 }
 
@@ -432,11 +433,18 @@ fn the_edits_are_the_key_then_the_second_key_only_when_changed() {
     let off = memory(false, false);
     assert_eq!(
         keys(&off, &memory(true, true)),
-        [("enabled", "true".into()), ("acknowledged", "true".into())]
+        [
+            ("enabled", "true".into()),
+            ("acknowledged", "true".into()),
+            ("mirror_acknowledged", "true".into())
+        ]
     );
     assert_eq!(
         keys(&memory(true, false), &memory(true, true)),
-        [("acknowledged", "true".into())]
+        [
+            ("acknowledged", "true".into()),
+            ("mirror_acknowledged", "true".into())
+        ]
     );
     assert_eq!(
         keys(&memory(true, true), &memory(false, true)),

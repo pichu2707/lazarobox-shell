@@ -16,7 +16,7 @@ use crate::{
             speed::Speed,
         },
         config::Config,
-        menu::{CAUTION_ROWS, Footer, MenuState, NOTE_ROWS, Row, popup_layout},
+        menu::{CAUTION_ROWS, Footer, MenuState, NOTE_ROWS, Row, WARNING_WIDTH, popup_layout},
     },
     ui::theme::LazaroboxTheme,
 };
@@ -308,6 +308,11 @@ impl Widget for MenuPopup<'_> {
         let tabbed = labels.len() > 1;
         let note = self.menu.update_note();
         let note_rows = note.as_ref().map_or(0, |lines| lines.len());
+        // A cut privacy warning is not one: it asks for a wider terminal.
+        if self.menu.in_warning() && area.width < WARNING_WIDTH {
+            self.render_fallback(area, buf);
+            return;
+        }
         // The same layout the click hit-test reads (`MenuState::on_click`).
         let Some(layout) = popup_layout(
             area.into(),
@@ -1223,6 +1228,13 @@ mod tests {
         // Narrower: clipped, still one line.
         let narrow = lines(&draw(30, 5, &warned()));
         assert!(narrow[2].starts_with("Enlarge the terminal"), "{narrow:?}");
+    }
+
+    #[test]
+    fn the_warning_at_40_columns_asks_to_enlarge_instead_of_cutting_lines() {
+        let shown = text(&draw(40, 24, &warned()));
+        assert!(shown.contains("Enlarge the terminal"), "{shown}");
+        assert!(!shown.contains("(y/n)"), "{shown}");
     }
 
     #[test]

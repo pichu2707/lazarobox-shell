@@ -32,6 +32,7 @@ use crate::core::{
         cleanup,
         gitignore::{self, GitignoreOutcome},
         ledger::{self, Ledger, LedgerError},
+        mirror,
         note::{LocalNote, NewNote, Origin, ReplacedBy, Supersedes, Unreadable, head_of},
         port::{
             Change, Failure, LocalCmd, LocalReply, MAX_NOTES, Others, Replace, Root, TasksReply,
@@ -227,6 +228,26 @@ pub fn handle(data: Option<&Path>, home: Option<&Path>, cmd: LocalCmd) -> LocalR
             seq,
         } => tasks_reply((pane, seq), home, (&cwd, Some(&root)), |at| {
             tasks_save(at, store)
+        }),
+        LocalCmd::Mirror {
+            pane,
+            root,
+            project,
+            summaries,
+            retry,
+        } => mirror_reply(data, pane, &root, |notes, ledger, now| {
+            if retry {
+                mirror::retry_once(ledger);
+            }
+            mirror::plan(notes, ledger, &project, summaries, now)
+        }),
+        LocalCmd::Mirrored {
+            pane,
+            root,
+            outcomes,
+        } => mirror_reply(data, pane, &root, |_, ledger, now| {
+            mirror::settle(ledger, &outcomes, now);
+            mirror::Plan::default()
         }),
         LocalCmd::Cleanup { pane, root, cwd } => match clean_up(data, home, &root, &cwd) {
             Ok((removed, notice)) => LocalReply::Cleaned {
@@ -732,7 +753,7 @@ fn change_note(
         .then(|| read_regular(&file, NOTE_CAP).ok())
         .flatten()
         .and_then(|bytes| LocalNote::parse(&bytes).ok())
-        .ok_or("the note is not in .lzr/ any more")?;
+        .ok_or(crate::core::ai::memory::local::port::NOTE_GONE)?;
     if note.id != id {
         // A copy under another name: it is another note's content, so
         // acting on this file would act on the wrong note.
@@ -746,6 +767,8 @@ fn change_note(
         // The file is gone, which is what was asked: an entry the ledger
         // keeps for it is inert, so a failed rewrite is not an error.
         ledger.own.remove(id);
+        // The user confirmed this delete, so its copy in engram goes too.
+        mirror::forget(&mut ledger, id);
         let kept = write_atomic(&ledger_file, ledger.to_json().as_bytes(), 0o600).is_err();
         return Ok(kept.then(|| "its ledger entry could not be removed".to_owned()));
     }
@@ -766,6 +789,54 @@ fn change_note(
         );
     }
     Ok(None)
+}
+
+/// Runs `step` on the store's notes and ledger, under the lock that makes a
+/// claim hold against a second lazarobox, and writes what it changed before the
+/// plan is told. It says nothing when it cannot: the local memory is not
+/// affected, and engram is tried again later.
+fn mirror_reply(
+    data: Option<&Path>,
+    pane: PaneId,
+    root: &Root,
+    step: impl FnOnce(&[LocalNote], &mut Ledger, u64) -> mirror::Plan,
+) -> LocalReply {
+    let run = || -> Option<(mirror::Plan, Vec<String>, Vec<i64>)> {
+        let data = data?;
+        let ledger_file = ledger_path(data, &root.store);
+        // Nothing was ever saved here: nothing to create.
+        fs::symlink_metadata(&ledger_file).ok()?;
+        let _lock = lock(&data.join("memory.lock")).ok()?;
+        let mut ledger = read_ledger(&ledger_file).ok()?;
+        let notes: Vec<LocalNote> = note_files(&root.store)
+            .ok()?
+            .0
+            .iter()
+            .filter(|file| fs::symlink_metadata(file).is_ok_and(|m| m.is_file()))
+            .filter_map(|file| {
+                let note = LocalNote::parse(&read_regular(file, NOTE_CAP).ok()?).ok()?;
+                file.file_stem()
+                    .is_some_and(|s| *s == *note.id)
+                    .then_some(note)
+            })
+            .collect();
+        let before = ledger.clone();
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+        let plan = step(&notes, &mut ledger, now);
+        if ledger != before {
+            write_atomic(&ledger_file, ledger.to_json().as_bytes(), 0o600).ok()?;
+        }
+        let titles = ledger.mirrored.values().map(|m| m.title.clone()).collect();
+        Some((plan, titles, mirror::stuck(&ledger)))
+    };
+    let (plan, titles, stuck) = run().unwrap_or_default();
+    LocalReply::Mirror {
+        pane,
+        store: root.store.clone(),
+        plan,
+        titles,
+        stuck,
+    }
 }
 
 /// Remembers the answer about notes from others in the private ledger. A yes
@@ -3614,5 +3685,93 @@ mod tests {
             assert!(started.elapsed() < std::time::Duration::from_secs(10));
             assert!(!tasks_file(&rig).exists());
         }
+    }
+
+    fn mirror_of(rig: &Rig, cmd: LocalCmd) -> (mirror::Plan, Vec<String>) {
+        match handle(Some(&rig.data), None, cmd) {
+            LocalReply::Mirror { plan, titles, .. } => (plan, titles),
+            other => panic!("not a mirror reply: {other:?}"),
+        }
+    }
+
+    // #927: the note is on disk and claimed before anything is sent, a second
+    // lazarobox gets nothing, and only a confirmed delete removes the copy.
+    #[test]
+    fn a_saved_note_is_planned_once_and_its_delete_takes_the_copy() {
+        let rig = Rig::new();
+        let root = Root {
+            store: rig.repo.clone(),
+            area: ".".into(),
+        };
+        let plan = || LocalCmd::Mirror {
+            pane: PANE,
+            root: root.clone(),
+            project: "p".into(),
+            summaries: false,
+            retry: false,
+        };
+        // Nothing saved yet: no ledger and no data folder is made.
+        assert!(mirror_of(&rig, plan()).0.is_empty());
+        assert!(!rig.data.join("memory").exists());
+        let note = NewNote::new("decision", ".", "Use tabs", Origin::User).unwrap();
+        let saved = handle(
+            Some(&rig.data),
+            None,
+            LocalCmd::Save {
+                pane: PANE,
+                root: root.clone(),
+                note,
+            },
+        );
+        let LocalReply::Saved { id, .. } = saved else {
+            panic!("not saved: {saved:?}");
+        };
+        let (due, titles) = mirror_of(&rig, plan());
+        assert_eq!(due.saves.len(), 1);
+        assert_eq!(titles, ["Use tabs"]);
+        assert!(mirror_of(&rig, plan()).0.is_empty(), "claimed");
+        mirror_of(
+            &rig,
+            LocalCmd::Mirrored {
+                pane: PANE,
+                root: root.clone(),
+                outcomes: vec![(id.clone(), mirror::Outcome::Saved(7))],
+            },
+        );
+        handle(
+            Some(&rig.data),
+            None,
+            LocalCmd::Delete {
+                pane: PANE,
+                root: root.clone(),
+                id: id.clone(),
+            },
+        );
+        let due = mirror_of(&rig, plan()).0;
+        assert_eq!(
+            due.deletes,
+            [mirror::Removal {
+                id: id.clone(),
+                obs: 7
+            }]
+        );
+        // Refused for good: kept, and handed out again only to a retry.
+        for _ in 0..mirror::MAX_REFUSALS {
+            mirror_of(
+                &rig,
+                LocalCmd::Mirrored {
+                    pane: PANE,
+                    root: root.clone(),
+                    outcomes: vec![(id.clone(), mirror::Outcome::Refused)],
+                },
+            );
+        }
+        assert!(mirror_of(&rig, plan()).0.is_empty());
+        let mut again = plan();
+        if let LocalCmd::Mirror { retry, .. } = &mut again {
+            *retry = true;
+        }
+        let due = mirror_of(&rig, again).0;
+        assert_eq!(due.deletes, [mirror::Removal { id, obs: 7 }]);
     }
 }

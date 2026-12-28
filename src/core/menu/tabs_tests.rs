@@ -5,6 +5,7 @@ use super::ai_tests::{ch, detection, engine, machine, menu, press, selected_labe
 use super::picker_tests::{cursor_label, key, open, send};
 use super::*;
 use crate::core::ai::{Status, config::MemoryConfig};
+use crate::core::menu::WARNING_WIDTH;
 
 const SETTINGS: [&str; 10] = [
     "Statusline position",
@@ -703,18 +704,18 @@ fn the_menu_body_is_the_bar_plus_the_tallest_view() {
 #[test]
 fn the_warning_has_warning_rows_lines() {
     assert_eq!(MenuState::warning_rows().len(), WARNING_ROWS);
-    assert_eq!(WARNING_ROWS, 10);
+    assert_eq!(WARNING_ROWS, 14);
 }
 
 #[test]
-fn the_warning_fits_from_24_by_15() {
+fn the_warning_fits_from_its_own_width_and_15_rows() {
     let mut m = warned();
     let least = MENU_BODY as u16 + CHROME - 1;
-    m.set_term(MIN_WIDTH, least);
+    m.set_term(WARNING_WIDTH, least);
     assert!(m.fits_warning());
-    m.set_term(MIN_WIDTH, least - 1);
+    m.set_term(WARNING_WIDTH, least - 1);
     assert!(!m.fits_warning());
-    m.set_term(MIN_WIDTH - 1, least);
+    m.set_term(WARNING_WIDTH - 1, least);
     assert!(!m.fits_warning());
 }
 

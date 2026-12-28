@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::core::ai::config::MemoryConfig;
-use crate::core::menu::{CHROME, MENU_BODY, MIN_WIDTH};
+use crate::core::menu::WARNING_WIDTH;
+use crate::core::menu::{CHROME, MENU_BODY};
 
 const ACKED: MemoryConfig = MemoryConfig {
     enabled: false,
@@ -10,6 +11,7 @@ const ACKED: MemoryConfig = MemoryConfig {
     port: 7437,
     save_summaries: false,
     local: true,
+    mirror_acknowledged: true,
 };
 
 fn menu_with(memory: MemoryConfig) -> MenuState {
@@ -373,7 +375,11 @@ fn an_accepted_warning_edits_both_flags_in_order() {
     press(&mut menu, KeyCode::Char('y'));
     assert_eq!(
         menu.edits(&Config::default()),
-        vec![flag("enabled", true), flag("acknowledged", true)]
+        vec![
+            flag("enabled", true),
+            flag("acknowledged", true),
+            flag("mirror_acknowledged", true)
+        ]
     );
 }
 
@@ -384,7 +390,10 @@ fn toggling_off_after_accepting_only_edits_the_acknowledgement() {
     press(&mut menu, KeyCode::Char('h'));
     assert_eq!(
         menu.edits(&Config::default()),
-        vec![flag("acknowledged", true)]
+        vec![
+            flag("acknowledged", true),
+            flag("mirror_acknowledged", true)
+        ]
     );
 }
 
@@ -396,6 +405,7 @@ fn turning_off_an_enabled_memory_edits_only_enabled() {
         port: 8123,
         save_summaries: false,
         local: true,
+        mirror_acknowledged: false,
     };
     let mut menu = menu_with(on);
     assert!(menu.edits(&Config::default()).is_empty());
@@ -448,6 +458,7 @@ const HAND_EDITED: MemoryConfig = MemoryConfig {
     port: 7437,
     save_summaries: false,
     local: true,
+    mirror_acknowledged: false,
 };
 
 #[test]
@@ -474,7 +485,10 @@ fn accepting_for_a_hand_edited_memory_edits_only_the_acknowledgement() {
     assert_eq!(shown_value(&menu), "on");
     assert_eq!(
         menu.edits(&Config::default()),
-        vec![flag("acknowledged", true)]
+        vec![
+            flag("acknowledged", true),
+            flag("mirror_acknowledged", true)
+        ]
     );
 }
 
@@ -507,7 +521,7 @@ fn y_does_not_accept_when_the_popup_does_not_fit() {
 #[test]
 fn y_accepts_at_the_smallest_size_that_fits() {
     let mut menu = warned();
-    menu.set_term(MIN_WIDTH, MENU_BODY as u16 + CHROME - 1);
+    menu.set_term(WARNING_WIDTH, MENU_BODY as u16 + CHROME - 1);
     assert!(menu.fits_warning());
     press(&mut menu, KeyCode::Char('y'));
     assert_eq!(shown_value(&menu), "on");
@@ -572,4 +586,58 @@ fn local_memory_does_not_depend_on_the_engram_acknowledgement() {
     assert_eq!(local_value(&menu), "off");
     let memory = menu.ai_draft().memory;
     assert!(!memory.enabled && !memory.acknowledged);
+}
+
+// Consent given before the copy existed covered saved notes only.
+#[test]
+fn an_old_acknowledgement_asks_again_when_memory_is_turned_on() {
+    let old = MemoryConfig {
+        enabled: true,
+        mirror_acknowledged: false,
+        ..ACKED
+    };
+    let mut menu = menu_with(old);
+    goto_memory(&mut menu);
+    assert_eq!(shown_value(&menu), "on", "memory keeps working");
+    press(&mut menu, KeyCode::Char('l'));
+    assert_eq!(shown_value(&menu), "off");
+    assert!(!menu.in_warning(), "turning off asks nothing");
+    press(&mut menu, KeyCode::Char('l'));
+    assert!(menu.in_warning());
+    press(&mut menu, KeyCode::Char('y'));
+    assert_eq!(shown_value(&menu), "on");
+    let edits = menu.edits(&Config::default());
+    let keys: Vec<&str> = edits.iter().map(|e| e.key).collect();
+    assert_eq!(keys, ["mirror_acknowledged"]);
+}
+
+#[test]
+fn the_warning_says_what_is_copied_and_who_takes_the_copies() {
+    let text = view_text(&warned());
+    for needle in [
+        "your own trusted project notes",
+        "cloud, if you set it up",
+        "local-only mode",
+    ] {
+        assert!(text.contains(needle), "{needle:?} missing in:\n{text}");
+    }
+}
+
+// At 40 columns the lines are cut: nobody consents to half a text.
+#[test]
+fn y_does_not_accept_a_warning_too_narrow_to_read() {
+    let mut menu = warned();
+    menu.set_term(40, 24);
+    assert!(!menu.fits_warning());
+    press(&mut menu, KeyCode::Char('y'));
+    assert_eq!(shown_value(&menu), "off");
+    menu.set_term(62, 24);
+    assert!(menu.fits_warning());
+}
+
+#[test]
+fn the_warning_does_not_promise_that_the_copies_stay_current() {
+    let text = view_text(&warned());
+    assert!(!text.contains("kept up to date"), "{text}");
+    assert!(text.contains("not removed when a note is"), "{text}");
 }

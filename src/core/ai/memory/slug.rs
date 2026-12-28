@@ -57,6 +57,8 @@ pub const TOPIC_KEY_CAP: usize = 200;
 /// The namespace of the handoffs of an orchestrator run (agent-orchestrator
 /// D13), apart from the chat notes.
 pub const ORCHESTRA_PREFIX: &str = "orchestra/";
+/// The namespace of the mirrored local notes: `lzr/<id>`.
+pub const MIRROR_PREFIX: &str = "lzr/";
 
 /// Whether `key` may be used as a caller-supplied topic key: inside the
 /// `chat/` or `orchestra/` namespaces lazarobox owns, at most `TOPIC_KEY_CAP` characters, no
@@ -64,6 +66,7 @@ pub const ORCHESTRA_PREFIX: &str = "orchestra/";
 pub fn valid_topic_key(key: &str) -> bool {
     key.strip_prefix("chat/")
         .or_else(|| key.strip_prefix(ORCHESTRA_PREFIX))
+        .or_else(|| key.strip_prefix(MIRROR_PREFIX))
         .is_some_and(|rest| !rest.trim().is_empty())
         && key.chars().count() <= TOPIC_KEY_CAP
         && !key.chars().any(|c| c.is_control() || is_format(c))

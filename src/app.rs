@@ -1519,6 +1519,12 @@ pub struct App {
     /// goes to the front owner. A result with none waiting is the menu's.
     saves: std::collections::VecDeque<SaveFor>,
     engram_hold: local_only::EngramHold,
+    /// Carried by every mirror pass; revoked to stop them all.
+    mirror_permit: crate::core::ai::memory::port::MirrorPermit,
+    /// Projects whose refused deletes had their one retry of this run.
+    mirror_retried: std::collections::HashSet<String>,
+    /// The refused delete was said in this run.
+    mirror_stuck_said: bool,
     /// Why no server can be offered (no usable `engram` on the PATH), as the
     /// worker said once: it names the cause of every `engram is not running`.
     no_server: Option<Reason>,
@@ -1673,6 +1679,9 @@ impl App {
             orch_stop_told: false,
             saves: std::collections::VecDeque::new(),
             engram_hold: Default::default(),
+            mirror_permit: Default::default(),
+            mirror_retried: Default::default(),
+            mirror_stuck_said: false,
             no_server: None,
             history: false,
             download: None,
@@ -3075,6 +3084,7 @@ impl App {
                     let was_local_only = self.ai.local_only();
                     let saved = write::GRANTS.map(|toggle| self.ai.toggle(toggle));
                     let rules = self.chat_rules();
+                    let was = self.ai.clone();
                     let mut draft = menu.ai_draft();
                     // The write was answered later: a chat that became busy
                     // meanwhile keeps its rule until the next start.
@@ -3085,7 +3095,8 @@ impl App {
                     self.ai = draft;
                     self.engram_hold = Default::default();
                     // A saved project entry applies to every open chat now.
-                    lowered.extend(self.retighten_runs(rules));
+                    lowered.extend(self.retighten_runs(rules.clone()));
+                    lowered.extend(self.mirror_after_save(&was, &rules));
                     // A saved Write or Exec toggle that changed makes its grant
                     // moot or unwanted: it ends either way.
                     for (toggle, before) in write::GRANTS.into_iter().zip(saved) {
@@ -9430,6 +9441,7 @@ mod app_tests {
         vec![
             ConfigEdit::memory_flag("enabled", true),
             ConfigEdit::memory_flag("acknowledged", true),
+            ConfigEdit::memory_flag("mirror_acknowledged", true),
         ]
     }
 

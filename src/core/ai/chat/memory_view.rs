@@ -334,6 +334,11 @@ impl MemoryView {
         }
     }
 
+    /// Shows `note` until the next key.
+    pub fn say(&mut self, note: &'static str) {
+        self.note = Some(note);
+    }
+
     /// The note being written, while the editor is open.
     pub fn draft(&self) -> Option<&Composer> {
         self.draft.as_ref()

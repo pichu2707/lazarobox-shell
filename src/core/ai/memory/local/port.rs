@@ -1,6 +1,7 @@
 //! The port between the app and the local memory thread: plain values, like
 //! the engram `MemCmd`. Every outcome is typed and has its visible line.
 
+use super::mirror::{Outcome, Plan};
 use std::path::PathBuf;
 
 use super::{
@@ -115,6 +116,24 @@ pub enum LocalCmd {
         answer: bool,
         notes: Vec<LocalNote>,
     },
+    /// Plan what of the store's notes is due for engram `project`, and claim
+    /// it. Sent only when the engram mirror is allowed (`mirror::gate`).
+    Mirror {
+        pane: PaneId,
+        root: Root,
+        project: String,
+        /// `save_summaries`: summaries may leave too.
+        summaries: bool,
+        /// The first pass of this run for the project: a delete that engram
+        /// kept refusing is tried once more.
+        retry: bool,
+    },
+    /// Record what engram did with a plan.
+    Mirrored {
+        pane: PaneId,
+        root: Root,
+        outcomes: Vec<(String, Outcome)>,
+    },
     /// Read the task board of `cwd`: the one of its repository or, in a folder
     /// with none, of the folder. `root` is where a board that is open has its
     /// tasks: with `cwd` leading elsewhere by now, the read is refused.
@@ -139,6 +158,9 @@ pub enum LocalCmd {
         seq: u64,
     },
 }
+
+/// A pin or delete found no such note file.
+pub const NOTE_GONE: &str = "the note is not in .lzr/ any more";
 
 /// What a panel action did to a note.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -184,6 +206,16 @@ pub enum Failure {
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum LocalReply {
+    /// What is due for engram, claimed, with the titles of every copy it
+    /// has had.
+    Mirror {
+        pane: PaneId,
+        store: PathBuf,
+        plan: Plan,
+        titles: Vec<String>,
+        /// Observations of deleted notes engram refuses to delete.
+        stuck: Vec<i64>,
+    },
     Loaded {
         pane: PaneId,
         epoch: u32,
@@ -336,7 +368,9 @@ impl LocalCmd {
             | Self::Cleanup { pane, .. }
             | Self::Trust { pane, .. }
             | Self::TasksLoad { pane, .. }
-            | Self::TasksSave { pane, .. } => *pane,
+            | Self::TasksSave { pane, .. }
+            | Self::Mirror { pane, .. }
+            | Self::Mirrored { pane, .. } => *pane,
         }
     }
 }
@@ -351,6 +385,16 @@ impl LocalCmd {
                 call: *call,
                 failure,
             },
+            // The mirror is silent: nothing is due, and it is planned again.
+            Self::Mirror { pane, root, .. } | Self::Mirrored { pane, root, .. } => {
+                LocalReply::Mirror {
+                    pane: *pane,
+                    store: root.store.clone(),
+                    plan: Plan::default(),
+                    titles: Vec::new(),
+                    stuck: Vec::new(),
+                }
+            }
             // The board waits for these: a save for its answer, a load for its
             // own `seq`.
             Self::TasksLoad { pane, seq, .. } => LocalReply::Tasks {
@@ -411,6 +455,7 @@ impl LocalReply {
             | Self::TrustFailed { pane, .. }
             | Self::NoteFailed { pane, .. }
             | Self::Tasks { pane, .. }
+            | Self::Mirror { pane, .. }
             | Self::Failed { pane, .. } => *pane,
         }
     }
@@ -420,6 +465,7 @@ impl LocalReply {
     pub fn lines(&self) -> Vec<String> {
         let notes = |n: usize| format!("{n} note{}", if n == 1 { "" } else { "s" });
         match self {
+            Self::Mirror { .. } => Vec::new(),
             // Not a failure to announce: `/memory` says it when asked.
             Self::Loaded { root: None, .. } => Vec::new(),
             Self::Loaded {

@@ -4,7 +4,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Component, Path, PathBuf},
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
@@ -15,7 +15,8 @@ use super::{
     memory_view::{LOADING, MemoryView, NO_PROJECT, UNAVAILABLE},
 };
 use crate::core::ai::memory::{
-    context::{ContextBlock, local_block},
+    context::{ContextBlock, engram_lines, local_block, without_observations},
+    local::mirror,
     local::{
         note::{LocalNote, NewNote},
         port::{Change, ModelCall, Others, Root},
@@ -38,6 +39,8 @@ pub struct LocalMemory {
     /// What the load skipped, for `/memory why`.
     skipped: Skipped,
     last: Option<(u64, Injection)>,
+    /// The titles engram has had copies under, as the mirror reported them.
+    mirrored: Vec<String>,
 }
 
 impl LocalMemory {
@@ -45,6 +48,7 @@ impl LocalMemory {
     /// of the old notes is no longer current.
     pub(super) fn forget_refs(&mut self) {
         self.refs.clear();
+        self.mirrored.clear();
         self.last = None;
     }
 }
@@ -399,8 +403,24 @@ impl ChatState {
             self.memory.local.last = None;
             return None;
         }
-        let local = self.local_block_for(question, engine);
         let engram = self.memory.injected().cloned();
+        // Once this store has copies in engram, engram's notes join the local
+        // block as candidates, and its own block goes.
+        let merge = engram.is_some() && !self.memory.local.mirrored.is_empty();
+        let extra = match &engram {
+            Some(block) if merge => self.engram_candidates(block, question),
+            _ => Vec::new(),
+        };
+        let local = self.local_block_for(question, engine, &extra);
+        // Its observations are in the local block now; the rest of it stays.
+        // With candidates and no local block to hold them (no nonce), it
+        // stays whole.
+        let engram = match engram {
+            Some(block) if merge && (local.is_some() || extra.is_empty()) => {
+                without_observations(&block, &self.held_titles())
+            }
+            whole => whole,
+        };
         let blocks = local.iter().chain(engram.iter());
         let text = blocks.clone().map(|b| b.text.as_str()).collect::<Vec<_>>();
         self.set_memory_line(text.join("\n\n"), blocks.map(|b| b.notes).sum());
@@ -410,11 +430,16 @@ impl ChatState {
 
     /// Ranks the local notes against the question for the turn about to be
     /// sent, wraps what fits and records the turn.
-    fn local_block_for(&mut self, question: &str, engine: &str) -> Option<ContextBlock> {
+    fn local_block_for(
+        &mut self,
+        question: &str,
+        engine: &str,
+        extra: &[String],
+    ) -> Option<ContextBlock> {
         let refs = std::mem::take(&mut self.memory.local.refs);
         let memory = &self.memory;
-        let (Some(root), false) = (memory.local_root.as_ref(), memory.local_notes.is_empty())
-        else {
+        let nothing = memory.local_notes.is_empty() && extra.is_empty();
+        let (Some(root), false) = (memory.local_root.as_ref(), nothing) else {
             self.memory.local.refs = refs;
             self.memory.local.last = None;
             return None;
@@ -457,7 +482,7 @@ impl ChatState {
             .store
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        let block = local_block(&mut inj, &memory.local.nonce, &project);
+        let block = local_block(&mut inj, extra, &memory.local.nonce, &project);
         if block.is_none() {
             // Nothing was injected, so the record claims nothing.
             inj.over_budget
@@ -467,6 +492,29 @@ impl ChatState {
         self.memory.local.last = Some((self.turn + 1, inj));
         self.memory.local.refs = cache.into_inner();
         block
+    }
+
+    /// Engram's notes as lines for the local block: none that the local store
+    /// holds or has mirrored (local wins), those sharing words with the
+    /// question first.
+    fn engram_candidates(&self, block: &ContextBlock, question: &str) -> Vec<String> {
+        engram_lines(&block.text, &self.held_titles(), question)
+    }
+
+    /// The titles the local store holds or has mirrored, lowercase.
+    fn held_titles(&self) -> HashSet<String> {
+        self.memory
+            .local_notes
+            .iter()
+            .map(|l| mirror::title(&l.note.text))
+            .chain(self.memory.local.mirrored.iter().cloned())
+            .map(|title| title.to_lowercase())
+            .collect()
+    }
+
+    /// The titles of the copies the mirror has made.
+    pub fn set_mirrored_titles(&mut self, titles: &[String]) {
+        self.memory.local.mirrored = titles.to_vec();
     }
 
     /// Shows what the turn carries: the line is made, updated or removed.

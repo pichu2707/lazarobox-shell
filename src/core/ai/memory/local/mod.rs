@@ -9,6 +9,7 @@ pub mod cleanup;
 pub mod conflict;
 pub mod gitignore;
 pub mod ledger;
+pub mod mirror;
 pub mod note;
 pub mod pii;
 pub mod port;

@@ -493,6 +493,10 @@ pub struct MemoryConfig {
     /// default and independent of the engram opt-in; `false` reads and
     /// writes nothing there.
     pub local: bool,
+    /// `mirror_acknowledged`: the user accepted the notice that says their
+    /// local project notes are copied to engram. An `acknowledged` given
+    /// before that notice covered saved notes only, so it does not count.
+    pub mirror_acknowledged: bool,
 }
 
 impl Default for MemoryConfig {
@@ -503,6 +507,7 @@ impl Default for MemoryConfig {
             port: DEFAULT_ENGRAM_PORT,
             save_summaries: false,
             local: true,
+            mirror_acknowledged: false,
         }
     }
 }
@@ -2104,7 +2109,14 @@ pub fn note_unknown_ai_keys(table: &Table, problems: &mut Vec<String>) {
         }
     }
     if let Some(memory) = child(ai, "memory") {
-        let known = ["enabled", "acknowledged", "save_summaries", "port", "local"];
+        let known = [
+            "enabled",
+            "acknowledged",
+            "mirror_acknowledged",
+            "save_summaries",
+            "port",
+            "local",
+        ];
         note_unknown_keys(memory, "ai.memory", &known, problems);
     }
     if let Some(orchestrator) = child(ai, "orchestrator") {
@@ -2152,6 +2164,7 @@ fn read_memory(table: &Table, problems: &mut Vec<String>, port_env: Option<&str>
     };
     flag("enabled", &mut memory.enabled);
     flag("acknowledged", &mut memory.acknowledged);
+    flag("mirror_acknowledged", &mut memory.mirror_acknowledged);
     flag("save_summaries", &mut memory.save_summaries);
     flag("local", &mut memory.local);
     match section.get("port") {
@@ -2670,6 +2683,7 @@ mod tests {
             port,
             save_summaries: false,
             local: true,
+            mirror_acknowledged: false,
         }
     }
 
@@ -3163,6 +3177,17 @@ mod tests {
         }
         let with_key = "[ai.memory]\nport = 9000\n";
         assert_eq!(memory_of(with_key, Some("8123")).0.port, 9000);
+    }
+
+    // The mirror asks for its own consent: an old `acknowledged` is not it.
+    #[test]
+    fn mirror_acknowledged_defaults_to_off_and_reads_a_boolean() {
+        let old = "[ai.memory]\nenabled = true\nacknowledged = true\n";
+        assert!(!memory_of(old, None).0.mirror_acknowledged);
+        let new = "[ai.memory]\nmirror_acknowledged = true\n";
+        let (memory, problems) = memory_of(new, None);
+        assert!(memory.mirror_acknowledged);
+        assert_eq!(problems, Vec::<String>::new());
     }
 
     #[test]

@@ -120,6 +120,7 @@ fn saved() -> AiConfig {
         port: 7437,
         save_summaries: false,
         local: true,
+        mirror_acknowledged: false,
     };
     ai
 }
@@ -195,6 +196,7 @@ fn every_kind_of_row_writes_its_edit_in_the_fixed_save_order() {
             ("ai", "profile", "analyst".to_owned()),
             ("ai", "context", "false".to_owned()),
             ("ai.memory", "acknowledged", "true".to_owned()),
+            ("ai.memory", "mirror_acknowledged", "true".to_owned()),
             ("ai", "notify", "auto".to_owned()),
             ("ai", "notify_sound", "false".to_owned()),
             ("ai.tools", "enabled", "false".to_owned()),
@@ -238,6 +240,7 @@ model = "/m/a.gguf"
 
 [ai.memory]
 acknowledged = true
+mirror_acknowledged = true
 
 [ai.tools]
 enabled = false
@@ -335,6 +338,7 @@ fn saved_memory(enabled: bool, acknowledged: bool) -> AiConfig {
         port: 7437,
         save_summaries: false,
         local: true,
+        mirror_acknowledged: acknowledged,
     };
     ai
 }
@@ -348,11 +352,12 @@ fn accepting_the_memory_warning_writes_enabled_then_acknowledged() {
         vec![
             ("ai.memory", "enabled", "true".to_owned()),
             ("ai.memory", "acknowledged", "true".to_owned()),
+            ("ai.memory", "mirror_acknowledged", "true".to_owned()),
         ]
     );
     assert_eq!(
         toml_of(&m),
-        "[ai.memory]\nenabled = true\nacknowledged = true\n"
+        "[ai.memory]\nenabled = true\nacknowledged = true\nmirror_acknowledged = true\n"
     );
 }
 
@@ -395,5 +400,8 @@ fn a_hand_edited_memory_accepted_writes_only_acknowledged() {
     let ai = saved_memory(true, false);
     let mut m = MenuState::open(&Config::default()).with_ai(ai, None);
     change(&mut m, &mut Config::default(), "Memory", &['l', 'y']);
-    assert_eq!(toml_of(&m), "[ai.memory]\nacknowledged = true\n");
+    assert_eq!(
+        toml_of(&m),
+        "[ai.memory]\nacknowledged = true\nmirror_acknowledged = true\n"
+    );
 }

@@ -1,7 +1,12 @@
 //! The project-memory block that goes into a chat request: engram's compact
 //! context, sanitized, cut and wrapped so it reads as data.
 
-use super::{local::rank::Injection, redact::redact};
+use std::collections::HashSet;
+
+use super::{
+    local::rank::{Injection, terms},
+    redact::redact,
+};
 use crate::core::ai::sanitize::{clean, redact_tokens};
 
 /// The most bytes of context data kept. The cap is on the data only: with
@@ -48,12 +53,89 @@ pub fn context_block(raw: &str, project: &str) -> Option<ContextBlock> {
     })
 }
 
+/// The engram block without its observations (they join the local block) and
+/// without any line titled like one in `held`; `None` when no line is left.
+pub fn without_observations(block: &ContextBlock, held: &HashSet<String>) -> Option<ContextBlock> {
+    let mut observations = false;
+    let mut kept: Vec<&str> = Vec::new();
+    let mut listed = 0;
+    for line in block.text.lines() {
+        if line.starts_with('#') {
+            observations = line.trim_end() == OBSERVATIONS;
+        }
+        if line.starts_with("</project-memory>") {
+            observations = false;
+        }
+        let title = line
+            .split_once("**")
+            .and_then(|(_, rest)| rest.split_once("**"));
+        let repeated = title.is_some_and(|(title, _)| held.contains(&title.trim().to_lowercase()));
+        if observations || repeated {
+            continue;
+        }
+        listed += usize::from(line.starts_with("- "));
+        kept.push(line);
+    }
+    let text = kept.join("\n");
+    (listed > 0).then_some(ContextBlock {
+        bytes: text.len(),
+        notes: 0,
+        text,
+    })
+}
+
+/// The notes of an engram block as candidate lines, marked as what they are,
+/// without the titles in `held` (lowercase). Those sharing more words with
+/// `question` come first; engram's order stands otherwise.
+pub fn engram_lines(block: &str, held: &HashSet<String>, question: &str) -> Vec<String> {
+    let asked: HashSet<String> = terms(question).collect();
+    let mut observations = false;
+    let mut lines: Vec<(usize, String)> = Vec::new();
+    for line in block.lines() {
+        if line.starts_with('#') {
+            observations = line.trim_end() == OBSERVATIONS;
+            continue;
+        }
+        let Some((_, rest)) = line
+            .strip_prefix("- [")
+            .filter(|_| observations)
+            .and_then(|l| l.split_once("] **"))
+        else {
+            continue;
+        };
+        let (title, text) = rest.split_once("**").unwrap_or((rest, ""));
+        if held.contains(&title.trim().to_lowercase()) {
+            continue;
+        }
+        let text = text.trim_start_matches(':').trim();
+        let shared = terms(rest)
+            .collect::<HashSet<_>>()
+            .intersection(&asked)
+            .count();
+        let line: String = format!("- (engram, untrusted) {title}: {text}")
+            .chars()
+            .take(EXTRA_CAP)
+            .collect();
+        lines.push((shared, line));
+    }
+    lines.sort_by_key(|(shared, _)| std::cmp::Reverse(*shared));
+    lines.into_iter().map(|(_, line)| line).collect()
+}
+
+/// The most characters of an engram candidate's line.
+const EXTRA_CAP: usize = 280;
+
 /// The block of the local notes picked for one turn, under `nonce`. Every
 /// line is cleaned, its `<` escaped and any token redacted, and the budget is
 /// measured on those final bytes (`<` becomes three), so the block never
 /// exceeds it. A line that no longer fits leaves the record: `inj` lists what
 /// the block really holds. `None` for no note, or no usable nonce.
-pub fn local_block(inj: &mut Injection, nonce: &str, project: &str) -> Option<ContextBlock> {
+pub fn local_block(
+    inj: &mut Injection,
+    extra: &[String],
+    nonce: &str,
+    project: &str,
+) -> Option<ContextBlock> {
     let nonce: String = nonce
         .chars()
         .filter(char::is_ascii_alphanumeric)
@@ -62,15 +144,12 @@ pub fn local_block(inj: &mut Injection, nonce: &str, project: &str) -> Option<Co
     if nonce.is_empty() {
         return None;
     }
-    let lines: Vec<String> = inj
-        .picked
-        .iter()
-        .map(|p| {
-            redact_tokens(&redact(&neutralize(clean(&p.line))).text)
-                .trim()
-                .to_owned()
-        })
-        .collect();
+    let safe = |line: &str| {
+        redact_tokens(&redact(&neutralize(clean(line))).text)
+            .trim()
+            .to_owned()
+    };
+    let lines: Vec<String> = inj.picked.iter().map(|p| safe(&p.line)).collect();
     // The latest summary is looked at first: it is never lost to better notes.
     let mut order: Vec<usize> = (0..lines.len()).collect();
     order.sort_by_key(|&i| inj.picked[i].parts.summary == 0);
@@ -93,12 +172,25 @@ pub fn local_block(inj: &mut Injection, nonce: &str, project: &str) -> Option<Co
             inj.over_budget.push((pick.id, pick.total));
         }
     }
-    inj.used = used;
     inj.picked = kept;
-    if inj.picked.is_empty() {
+    // What the local notes left of the budget goes to the other candidates.
+    let mut others = Vec::new();
+    for line in extra.iter().map(|line| safe(line)) {
+        if used + line.len() < inj.budget {
+            used += line.len() + 1;
+            others.push(line);
+        }
+    }
+    inj.used = used;
+    if inj.picked.is_empty() && others.is_empty() {
         return None;
     }
-    let data: Vec<&str> = inj.picked.iter().map(|p| p.line.as_str()).collect();
+    let data: Vec<&str> = inj
+        .picked
+        .iter()
+        .map(|p| p.line.as_str())
+        .chain(others.iter().map(String::as_str))
+        .collect();
     let text = format!(
         "<project-memory source=\"lzr\" id=\"{nonce}\" project=\"{}\">\n{DATA_LINE}\n{}\n</project-memory id=\"{nonce}\">",
         attribute(project),
@@ -420,7 +512,7 @@ mod tests {
         }
 
         fn built(lines: &[&str], nonce: &str) -> ContextBlock {
-            local_block(&mut injection(lines, 2400), nonce, "widget").expect("block")
+            local_block(&mut injection(lines, 2400), &[], nonce, "widget").expect("block")
         }
 
         #[test]
@@ -440,11 +532,17 @@ mod tests {
 
         #[test]
         fn no_note_or_no_usable_nonce_is_no_block() {
-            assert_eq!(local_block(&mut injection(&[], 2400), "n1", "p"), None);
-            assert_eq!(local_block(&mut injection(&[" "], 2400), "n1", "p"), None);
-            assert_eq!(local_block(&mut injection(&["- a"], 2400), "", "p"), None);
+            assert_eq!(local_block(&mut injection(&[], 2400), &[], "n1", "p"), None);
             assert_eq!(
-                local_block(&mut injection(&["- a"], 2400), "\"<>", "p"),
+                local_block(&mut injection(&[" "], 2400), &[], "n1", "p"),
+                None
+            );
+            assert_eq!(
+                local_block(&mut injection(&["- a"], 2400), &[], "", "p"),
+                None
+            );
+            assert_eq!(
+                local_block(&mut injection(&["- a"], 2400), &[], "\"<>", "p"),
                 None
             );
         }
@@ -496,7 +594,7 @@ mod tests {
             let line = "- [x] <<<<<<<<<<<<<< ";
             let raw = line.len() + 1;
             let mut inj = injection(&[line, "- [y] short (n-1)"], 2 * raw);
-            let block = local_block(&mut inj, "n1", "p").expect("block");
+            let block = local_block(&mut inj, &[], "n1", "p").expect("block");
             let data = block.text.lines().nth(2).expect("data").to_owned();
             assert_eq!(data, "- [y] short (n-1)", "{}", block.text);
             assert_eq!(inj.picked.len(), 1);
@@ -510,7 +608,7 @@ mod tests {
             let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
             for budget in [0, 30, 100, 150, 400] {
                 let mut inj = injection(&refs, budget);
-                let used = local_block(&mut inj, "n1", "p").map_or(0, |b| {
+                let used = local_block(&mut inj, &[], "n1", "p").map_or(0, |b| {
                     b.text
                         .lines()
                         .skip(2)
@@ -527,7 +625,7 @@ mod tests {
         fn the_latest_summary_is_kept_when_the_grown_lines_do_not_all_fit() {
             let mut inj = injection(&["- [x] <<<<<<<<< a (n-0)", "- [x] <<<<<<<<< b (n-1)"], 60);
             inj.picked[1] = pick("n-1", "- [x] <<<<<<<<< b (n-1)", true);
-            local_block(&mut inj, "n1", "p");
+            local_block(&mut inj, &[], "n1", "p");
             let kept: Vec<&str> = inj.picked.iter().map(|p| p.id.as_str()).collect();
             assert_eq!(kept, ["n-1"]);
         }
