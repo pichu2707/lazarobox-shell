@@ -6,6 +6,7 @@
 //! module holds no IO and does not know which key means what: the caller
 //! maps keys to a [`Reply`].
 
+use crate::core::tasks::board_view::BoardText;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -176,6 +177,13 @@ pub enum ApprovalAsk {
     /// sent, already redacted; [`ask_for`] leaves it empty and the host fills
     /// it in. Never routed by the approval mode.
     Panes { text: String },
+    /// The model wants the task board (`board_read`). `cloud`: it leaves the
+    /// machine, so a board with tasks asks first. The app fills `read`: what
+    /// it read and the folder name, frozen, which is what a `y` sends.
+    Board {
+        cloud: bool,
+        read: Option<(String, BoardText)>,
+    },
     /// Send the text on the screen of pane number `pane` (`read_pane`), with
     /// `scrollback` earlier lines. The host asks with `review: None`; the app
     /// reads the pane when the ask arrives and keeps the frozen review: what
@@ -579,6 +587,8 @@ pub fn ask_for(call: &Call, locality: Locality) -> Option<ApprovalAsk> {
         | Call::ProposeBatch
         | Call::GitStatus
         | Call::ListPanes
+        // The host asks the app, which reads the board and asks on its own.
+        | Call::BoardRead
         | Call::GitDiff { .. }
         | Call::GitLog { .. }
         // The host reads the index and builds the commit review itself; it

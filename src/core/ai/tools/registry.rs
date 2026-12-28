@@ -47,6 +47,9 @@ pub enum Family {
     /// `memory_note`: the model saves a note of the project memory. Chat
     /// only, like `Pane`: never a worker, never the coordinator.
     Memory,
+    /// `board_read`: the task board of the chat's folder. A toggle, for chats
+    /// only: no toolset of a run has it, so no worker and no coordinator.
+    Board,
 }
 
 /// The bits `GitWrite` brings and takes away with it.
@@ -76,7 +79,8 @@ impl FamilySet {
         .with(Family::GitWrite)
         .with(Family::Orchestra)
         .with(Family::Github)
-        .with(Family::IssueDraft);
+        .with(Family::IssueDraft)
+        .with(Family::Board);
 
     /// This set minus `family`.
     /// Taking `GitWrite` away takes `GitBranch`, `GitStage` and `GitRemote` with it, as

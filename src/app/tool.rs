@@ -97,6 +97,23 @@ impl App {
     /// The answer to the call an approval waits for, if it waits for one.
     pub(super) fn answer(pane: PaneId, approval: &Approval, decision: Decision) -> Option<Effect> {
         let (turn, call) = approval.call()?;
+        // The board the user was asked about is the board that goes.
+        if let (
+            ApprovalAsk::Board {
+                read: Some((_, board)),
+                ..
+            },
+            Decision::Sent,
+        ) = (approval.ask(), decision)
+        {
+            let board = board.clone();
+            return Some(Effect::ToolBoard {
+                pane,
+                turn,
+                call,
+                board,
+            });
+        }
         Some(Effect::ToolDecision {
             pane,
             worker: approval.ask().worker(),
@@ -183,6 +200,7 @@ impl App {
                     chat.push_system_line(NO_DRAFT.to_owned());
                 }
                 self.withdraw_tool_approval(id, |key| key == (turn, call));
+                self.drop_board_read(id, turn, call);
                 self.close_note_questions(id, |c| (c.turn, c.call) == (turn, call));
                 let ran = self
                     .drop_run_slots(|slot| (slot.chat, slot.turn, slot.call) == (id, turn, call));
@@ -224,6 +242,13 @@ impl App {
         (ask, restored): (ApprovalAsk, &[String]),
     ) -> Vec<Effect> {
         let worker = ask.worker();
+        // The app reads the board on its own and asks, if it must, with it.
+        if let ApprovalAsk::Board { cloud, .. } = ask {
+            return match self.ai.tools_enabled() {
+                true => self.on_board_read_ask(id, (turn, call), cloud),
+                false => Self::deny_for(id, worker, turn, call, TOOLS_OFF),
+            };
+        }
         // The app answers a model's note on its own: no prompt, no overlay.
         let ask = match ask {
             ApprovalAsk::MemoryNote(note) => {
@@ -339,6 +364,7 @@ impl App {
             | ApprovalAsk::Exec { .. }
             | ApprovalAsk::GitDiff { .. }
             | ApprovalAsk::Panes { .. }
+            | ApprovalAsk::Board { .. }
             | ApprovalAsk::GithubRead { .. }
             | ApprovalAsk::GithubGrant { .. }
             | ApprovalAsk::ResumeRun

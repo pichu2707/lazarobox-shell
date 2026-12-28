@@ -5,7 +5,7 @@ use super::ai_tests::{ch, machine, press, selected_label};
 use super::*;
 use crate::core::ai::config::ToolToggle;
 
-const ROWS: [(&str, ToolToggle); 7] = [
+const ROWS: [(&str, ToolToggle); 8] = [
     ("Search", ToolToggle::Search),
     ("Write", ToolToggle::Write),
     ("Exec", ToolToggle::Exec),
@@ -13,6 +13,7 @@ const ROWS: [(&str, ToolToggle); 7] = [
     ("Git write", ToolToggle::GitWrite),
     ("GitHub", ToolToggle::Github),
     ("Issue draft", ToolToggle::IssueDraft),
+    ("Board", ToolToggle::Board),
 ];
 
 fn open() -> MenuState {
@@ -46,12 +47,12 @@ fn value_of(menu: &MenuState, wanted: &str) -> Option<String> {
 // Spec (config-menu): six static rows between Tools and Approval, each with
 // its own kind and a distinct key path.
 #[test]
-fn the_seven_rows_sit_between_tools_and_approval_in_order() {
+fn the_eight_rows_sit_between_tools_and_approval_in_order() {
     let labels: Vec<_> = TOOLS_SECTION.items.iter().map(|i| i.label).collect();
     let tools = labels.iter().position(|l| *l == "Tools").unwrap();
     let rows: Vec<_> = ROWS.iter().map(|(label, _)| *label).collect();
-    assert_eq!(labels[tools + 1..tools + 8], rows[..]);
-    assert_eq!(labels[tools + 8], "Approval");
+    assert_eq!(labels[tools + 1..tools + 9], rows[..]);
+    assert_eq!(labels[tools + 9], "Approval");
 }
 
 #[test]
@@ -71,11 +72,11 @@ fn each_row_is_found_by_its_own_kind_and_key_paths_are_distinct() {
     }
     paths.sort();
     paths.dedup();
-    assert_eq!(paths.len(), 7);
+    assert_eq!(paths.len(), 8);
 }
 
 #[test]
-fn navigation_goes_tools_then_the_seven_rows_then_approval() {
+fn navigation_goes_tools_then_the_eight_rows_then_approval() {
     let mut m = on("Tools");
     for (label, _) in ROWS {
         press(&mut m, 'j');

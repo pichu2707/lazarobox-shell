@@ -4,6 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::core::tasks::board_view::BoardText;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent};
 
 use crate::core::{
@@ -670,6 +671,13 @@ pub enum Effect {
     /// The answer to the `memory_note` call `call` of turn `turn` of chat
     /// `pane`, once its note was written or refused: the runtime claims the
     /// wait and sends it. A call that ended meanwhile is owed nothing.
+    /// The board a `board_read` call gets.
+    ToolBoard {
+        pane: PaneId,
+        turn: u64,
+        call: CallId,
+        board: BoardText,
+    },
     ToolNote {
         pane: PaneId,
         turn: u64,
@@ -1427,6 +1435,8 @@ pub struct App {
     task_shells: HashMap<(PathBuf, crate::core::tasks::TaskId), PaneId>,
     /// The chat `o` opened on the board of each repository.
     board_chats: HashMap<PathBuf, PaneId>,
+    /// The `board_read` calls waiting for the `.lzr` thread, by read number.
+    board_reads: HashMap<u64, tasks::ChatRead>,
     /// Task chats whose folder probe has not answered yet.
     task_opening: HashMap<PaneId, tasks::Opening>,
     /// The context read each chat waits for: its task, the token of the
@@ -1561,6 +1571,7 @@ impl App {
             task_links: HashMap::new(),
             task_shells: HashMap::new(),
             board_chats: HashMap::new(),
+            board_reads: HashMap::new(),
             task_opening: HashMap::new(),
             context_asked: HashMap::new(),
             marking: None,
@@ -10183,6 +10194,7 @@ mod app_tests {
     mod board_close;
     mod board_layout;
     mod board_plain;
+    mod board_read;
     mod board_scroll;
     mod board_usage;
     mod board_zero;

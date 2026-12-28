@@ -1032,3 +1032,20 @@ fn no_size_panics() {
         }
     }
 }
+
+// Only a chat that holds `board_read` says it can read; with the Board switch
+// off the line stays as it was.
+#[test]
+fn a_chat_with_the_board_tool_says_it_can_read_the_tasks() {
+    let mut ai = ollama();
+    ai.set_toggle(crate::core::ai::config::ToolToggle::Board, true);
+    let mut a = board_on(ready(140, 30).with_ai(ai), tasks());
+    a.update(AppEvent::EnginesDetected(detection()));
+    go(&mut a);
+    let chat = a.focused();
+    let line = a.board_chat_line(chat).unwrap();
+    assert!(
+        line.starts_with("This chat can read the tasks but cannot change them yet;"),
+        "{line}"
+    );
+}

@@ -853,6 +853,18 @@ impl App {
                 why: None,
                 notice: None,
             }),
+            ApprovalAsk::Board { read, .. } => read.as_ref().map(|(name, board)| {
+                let plural = if board.tasks == 1 { "" } else { "s" };
+                ApprovalPrompt {
+                    whole_command: false,
+                    target: "send the task board to the engine".to_owned(),
+                    command: format!("{name}: {} task{plural}, titles and notes", board.tasks),
+                    keys: PANES_KEYS,
+                    armed,
+                    why: None,
+                    notice: None,
+                }
+            }),
             // The repository was read from `origin` and checked by the host.
             ApprovalAsk::GithubRead {
                 repo,
