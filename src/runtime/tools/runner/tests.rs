@@ -259,6 +259,56 @@ fn held(dir: &Path) -> Arc<OwnedFd> {
     Arc::new(std::fs::File::open(dir).unwrap().into())
 }
 
+// The lines are told while the command runs, whole ones only.
+#[tokio::test]
+async fn a_running_command_tells_its_lines_before_it_ends() {
+    let fx = fixture();
+    let script = "printf 'one\\ntw'; while [ ! -e go ]; do sleep 0.02; done; printf 'o\\n'";
+    let (told, mut heard) = tokio::sync::mpsc::unbounded_channel();
+    let sink = move |lines: Vec<String>| told.send(lines).is_ok();
+    let run = run_jailed_live(fx.job(Program::Cargo, script), &parent, Some(&sink));
+    tokio::pin!(run);
+    loop {
+        tokio::select! {
+            _ = &mut run => panic!("it waits for the file"),
+            Some(lines) = heard.recv() => {
+                if !lines.is_empty() && lines.last().unwrap() == "one" {
+                    break;
+                }
+                assert!(!lines.iter().any(|line| line == "tw"), "{lines:?}");
+            }
+        }
+    }
+    std::fs::write(fx.root.join("go"), "").unwrap();
+    let done = run.await.unwrap().done;
+    assert!(done.capture.text().ends_with("one\ntwo\n"));
+}
+
+#[tokio::test]
+async fn a_flood_is_told_a_few_times_a_second_and_kept_as_without_telling() {
+    let fx = fixture();
+    let script = "yes | head -n 3000000";
+    let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = {
+        let told = told.clone();
+        move |lines: Vec<String>| {
+            told.lock().unwrap().push((std::time::Instant::now(), lines));
+            true
+        }
+    };
+    let job = fx.job(Program::Cargo, script);
+    let done = run_jailed_live(job, &parent, Some(&sink)).await.unwrap().done;
+    let quiet = run_jailed(fx.job(Program::Cargo, script), &parent)
+        .await
+        .unwrap()
+        .done;
+    assert_eq!(done.capture.total(), quiet.capture.total());
+    let told = told.lock().unwrap();
+    let most = done.duration.as_millis() / LIVE_EVERY.as_millis() + 2;
+    assert!(told.len() as u128 <= most, "{} in {:?}", told.len(), done.duration);
+    assert!(told.iter().all(|(_, lines)| lines.len() <= crate::core::ai::tools::live::LINES));
+}
+
 // The path of the folder leads elsewhere by the time the program starts.
 #[tokio::test]
 async fn a_job_starts_in_the_folder_it_holds_whatever_its_path_leads_to() {

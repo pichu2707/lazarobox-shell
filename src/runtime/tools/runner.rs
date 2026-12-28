@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
 use tokio::net::unix::pipe::Receiver;
 use tokio::process::Command;
+use tokio::time::MissedTickBehavior;
 
 use crate::core::ai::jail::{BUSY_WORD, SETUP_WORD, SYSTEM_WORD};
 use crate::core::ai::jail::{
@@ -30,6 +31,7 @@ use crate::core::ai::jail::{
 };
 use crate::core::ai::toolchain::{SYSTEM_RX, env::scrub};
 use crate::core::ai::tools::allow::Program;
+use crate::core::ai::tools::live::LiveTail;
 use crate::core::ai::tools::run::{Capture, Ended};
 use crate::runtime::ai_detect::wait_exit_unreaped;
 use crate::runtime::proc::GroupKill;
@@ -410,6 +412,22 @@ pub async fn run_jailed(
     job: Job,
     read: &(dyn Fn(&str) -> Option<OsString> + Sync),
 ) -> io::Result<Ran> {
+    run_jailed_live(job, read, None).await
+}
+
+/// Where the last lines of a running command are told. It must not block, and
+/// answers whether it took them: what it did not take is offered again.
+pub type LiveSink = dyn Fn(Vec<String>) -> bool + Send + Sync;
+
+/// The shortest time between two tellings of a [`LiveSink`].
+pub const LIVE_EVERY: Duration = Duration::from_millis(200);
+
+/// [`run_jailed`], telling `live` the last lines while the program runs.
+pub async fn run_jailed_live(
+    job: Job,
+    read: &(dyn Fn(&str) -> Option<OsString> + Sync),
+    live: Option<&LiveSink>,
+) -> io::Result<Ran> {
     let mut job = job;
     // Lazarobox's folder has to exist to be locked. Where it cannot be made,
     // the command cannot make it either.
@@ -470,6 +488,7 @@ pub async fn run_jailed(
         Some(report),
         None,
         Some(job.dir.as_fd()),
+        live,
     )
     .await;
     let done = match started {
@@ -558,7 +577,7 @@ const CHUNK: usize = 16 * 1024;
 /// Starts `run`, reads its output until it ends and reaps it. Dropping the
 /// future kills the whole process group.
 pub async fn spawn_core(run: Run) -> io::Result<Done> {
-    spawn_with(run, None, None, None).await
+    spawn_with(run, None, None, None, None).await
 }
 
 /// [`spawn_core`] for the network step of remote git (#973), which runs
@@ -570,7 +589,7 @@ pub async fn spawn_core(run: Run) -> io::Result<Done> {
 /// past the cap fails with EFBIG and the program can say so. By the signal,
 /// git's parent would only report that its `index-pack` failed.
 pub async fn spawn_net(run: Run, fsize: u64, data: Option<u64>) -> io::Result<Done> {
-    spawn_with(run, None, Some((fsize, data)), None).await
+    spawn_with(run, None, Some((fsize, data)), None, None).await
 }
 
 /// [`spawn_core`], handing the program `status` as descriptor [`STATUS_FD`]
@@ -580,6 +599,7 @@ async fn spawn_with(
     status: Option<io::PipeWriter>,
     caps: Option<(u64, Option<u64>)>,
     dir: Option<BorrowedFd<'_>>,
+    live: Option<&LiveSink>,
 ) -> io::Result<Done> {
     let started = Instant::now();
     let (reader, writer) = io::pipe()?;
@@ -629,12 +649,28 @@ async fn spawn_with(
     let deadline = tokio::time::sleep(run.timeout);
     tokio::pin!(exit, deadline);
     let mut timed_out = false;
+    let mut tail = LiveTail::default();
+    let mut told = None;
+    // The first tick is at once: it says that the program started.
+    let mut tick = tokio::time::interval(LIVE_EVERY);
+    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             read = pipe.read(&mut buf), if open => match read {
-                Ok(n) if n > 0 => capture.push(&buf[..n]),
+                Ok(n) if n > 0 => {
+                    capture.push(&buf[..n]);
+                    if live.is_some() {
+                        tail.push(&buf[..n]);
+                    }
+                }
                 _ => open = false,
             },
+            _ = tick.tick(), if live.is_some() => {
+                let lines = Some(tail.lines());
+                if lines != told && lines.clone().zip(live).is_some_and(|(l, say)| say(l)) {
+                    told = lines;
+                }
+            }
             _ = &mut exit => break,
             _ = &mut deadline => {
                 timed_out = true;
