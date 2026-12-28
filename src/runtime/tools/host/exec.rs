@@ -23,6 +23,8 @@ use std::{
 
 use serde_json::Value;
 
+pub(super) mod shell;
+
 use super::{
     Outcome, ToolHost, ToolStatus, TurnScope, Work, ended,
     files::lock,
@@ -587,10 +589,7 @@ fn inspect(
         None => PathBuf::new(),
     };
     let args = &args;
-    let cwd = fs::canonicalize(root.join(&rel))
-        .ok()
-        .filter(|cwd| cwd.starts_with(&root) && cwd.is_dir() && roots.judge_real(cwd))
-        .ok_or_else(|| not_a_folder(env, &roots, &root.join(&rel), &rel, pending, staged_paths))?;
+    let cwd = folder_of(env, &roots, &root, &rel, pending, staged_paths)?;
     // Only a package manager reads `package.json`.
     let manager = (args["program"].as_str())
         .and_then(Program::parse)
@@ -639,6 +638,21 @@ fn inspect(
         return Err(TOO_LONG.into());
     }
     Ok((request, root, cwd, pin))
+}
+
+/// The folder `rel` below `root` that a command may start in.
+fn folder_of(
+    env: &ToolEnv,
+    roots: &SecretRoots,
+    root: &Path,
+    rel: &Path,
+    pending: Option<Cow<'static, str>>,
+    staged_paths: &[PathBuf],
+) -> Result<PathBuf, Cow<'static, str>> {
+    fs::canonicalize(root.join(rel))
+        .ok()
+        .filter(|cwd| cwd.starts_with(root) && cwd.is_dir() && roots.judge_real(cwd))
+        .ok_or_else(|| not_a_folder(env, roots, &root.join(rel), rel, pending, staged_paths))
 }
 
 /// The refusal of a flag, which names it and never its value.

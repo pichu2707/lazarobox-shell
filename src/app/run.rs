@@ -13,9 +13,9 @@ use crate::core::ai::{
             FOLDER_CHECKING_KEYS, FOLDER_KEYS, FULL_SCREEN, HALF_TYPED, HELD_ALONE_KEYS, HELD_KEYS,
             ISSUE_DRAFT_KEYS, JUDGE_KEYS, LIMIT_KEYS, LimitFile, MULTI_LINE, NO_CWD, NON_UTF8,
             NOTE_MARK, OUTSIDE_KEYS, Origin, PANES_KEYS, Press, READ_KEYS, RUN_CANCELLED, RUN_KEYS,
-            RUNNING, Reply, SEARCH_KEYS, TYPE_KEYS, YOURS, drive_grant_prompt, exec_notice,
-            grant_prompt, may_run_on_y, resume_prompt, run_sent_line, tool_grant_prompt, with_line,
-            without_pane_state,
+            RUNNING, Reply, SEARCH_KEYS, SHELL_TARGET, TYPE_KEYS, YOURS, drive_grant_prompt,
+            exec_notice, grant_prompt, may_run_on_y, resume_prompt, run_sent_line, shell_notice,
+            tool_grant_prompt, with_line, without_pane_state,
         },
         approval_rows::fits,
         engine::{CallId, Decision},
@@ -1018,21 +1018,8 @@ impl App {
                     .chain(args.iter().map(String::as_str))
                     .map(display_word)
                     .collect();
-                let mut command = format!("{}\nin {}", words.join(" "), display_word(cwd));
-                for line in script.iter().flat_map(|text| text.split('\n')) {
-                    // A line lazarobox wrote itself is not one of the
-                    // project's scripts.
-                    match line.strip_prefix(NOTE_MARK) {
-                        Some(note) => {
-                            command.push('\n');
-                            command.push_str(note);
-                        }
-                        None => {
-                            command.push_str("\nscript ");
-                            command.push_str(line);
-                        }
-                    }
-                }
+                let command = format!("{}\nin {}", words.join(" "), display_word(cwd));
+                let command = script_block(command, script.as_deref());
                 Some(ApprovalPrompt {
                     whole_command: true,
                     // A worker's names the worker first (D19); a chat's is as it was.
@@ -1046,6 +1033,31 @@ impl App {
                     why,
                     notice: Some(with_line(
                         exec_notice(program, args, *timeout_secs, *cloud, earlier.as_deref()),
+                        unprotected.as_deref(),
+                    )),
+                })
+            }
+            // The line is shown as it is, never quoted or cut: the host
+            // refused one with anything that would not show.
+            ApprovalAsk::Shell {
+                command,
+                cwd,
+                script,
+                timeout_secs,
+                cloud,
+                earlier,
+                unprotected,
+            } => {
+                let folder = display_word(cwd);
+                Some(ApprovalPrompt {
+                    whole_command: true,
+                    target: SHELL_TARGET.to_owned(),
+                    command: script_block(format!("{command}\nin {folder}"), script.as_deref()),
+                    keys: EXTERNAL_KEYS,
+                    armed,
+                    why,
+                    notice: Some(with_line(
+                        shell_notice(*timeout_secs, *cloud, earlier.as_deref()),
                         unprotected.as_deref(),
                     )),
                 })
@@ -1178,6 +1190,24 @@ fn limit_text(over: &[LimitFile], outside: &[String]) -> String {
         parts.push(format!("outside the brief: {}", outside.join(", ")));
     }
     parts.join("; ")
+}
+
+/// `head` with the script lines of a command below it.
+fn script_block(mut head: String, script: Option<&str>) -> String {
+    for line in script.iter().flat_map(|text| text.split('\n')) {
+        // A line lazarobox wrote itself is not one of the project's scripts.
+        match line.strip_prefix(NOTE_MARK) {
+            Some(note) => {
+                head.push('\n');
+                head.push_str(note);
+            }
+            None => {
+                head.push_str("\nscript ");
+                head.push_str(line);
+            }
+        }
+    }
+    head
 }
 
 /// The first line of an ask's prompt: `what`, after `worker <label>: ` when a

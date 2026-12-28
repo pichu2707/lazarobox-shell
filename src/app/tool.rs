@@ -337,6 +337,7 @@ impl App {
             | ApprovalAsk::Search { .. }
             | ApprovalAsk::External { .. }
             | ApprovalAsk::Exec { .. }
+            | ApprovalAsk::Shell { .. }
             | ApprovalAsk::GitDiff { .. }
             | ApprovalAsk::Panes { .. }
             | ApprovalAsk::GithubRead { .. }

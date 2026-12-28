@@ -107,7 +107,7 @@ fn world() -> World {
     })
 }
 
-fn exec_set() -> FamilySet {
+pub(super) fn exec_set() -> FamilySet {
     FamilySet::LEGACY.with(Family::Exec).with(Family::Write)
 }
 
@@ -844,7 +844,8 @@ use std::{ffi::OsString, sync::atomic::Ordering, time::Duration};
 use super::gate::RunGate;
 use crate::core::ai::tools::allow::Program;
 
-const HELPER: &str = "#!/bin/sh\nwhile [ \"$1\" != \"--\" ]; do shift; done\nshift\nexec \"$@\"\n";
+pub(super) const HELPER: &str =
+    "#!/bin/sh\nwhile [ \"$1\" != \"--\" ]; do shift; done\nshift\nexec \"$@\"\n";
 /// A helper that could not apply the rules: it says so on its status
 /// descriptor, the one place the program cannot write. `hook` first plants a
 /// hook, to see what is still reported when the run is an error.
@@ -863,14 +864,14 @@ const CARGO: &str = "#!/bin/sh\n\
     *) echo \"args: $*\"; pwd; echo \"tmp: $TMPDIR\";;\n\
     esac\n";
 
-fn script(path: &Path, text: &str) {
+pub(super) fn script(path: &Path, text: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     crate::runtime::test_script::write_executable(path, text);
 }
 
 /// A world where `cargo` is a script under `$CARGO_HOME/bin` and the helper
 /// is `helper`. `.git/hooks` exists in the project.
-fn runnable(helper: &str, gate: RunGate) -> World {
+pub(super) fn runnable(helper: &str, gate: RunGate) -> World {
     world_with(|exec| Exec {
         jail: Box::new(|| LANDLOCK),
         gate,
@@ -880,7 +881,7 @@ fn runnable(helper: &str, gate: RunGate) -> World {
 }
 
 impl World {
-    fn base(&self) -> PathBuf {
+    pub(super) fn base(&self) -> PathBuf {
         self.home.parent().unwrap().to_path_buf()
     }
 
@@ -934,7 +935,7 @@ pub(crate) fn fake_toolchain(host: &mut ToolHost, base: &Path, home: &Path, carg
     });
 }
 
-fn gate() -> RunGate {
+pub(super) fn gate() -> RunGate {
     RunGate::new(2, Duration::from_millis(50))
 }
 

@@ -2406,3 +2406,75 @@ async fn a_shared_go_cache_takes_modules_and_no_toolchain() {
     assert!(said.ends_with("no-toolchain\n"), "{said}");
     assert!(!download.join("golang.org").exists(), "{said}");
 }
+
+// `run_shell`: bash runs a whole line under the command containment, with no
+// arg0 of a tool, `.git` read-only and nothing of the home but what is granted.
+#[tokio::test]
+async fn a_command_line_runs_under_the_containment() {
+    use lazarobox_shell::core::ai::toolchain::{
+        Layout, Vars, command_line_grants, toolchain_spec_listed,
+    };
+    use lazarobox_shell::core::ai::tools::allow::Program;
+    use lazarobox_shell::runtime::jail::{list, resolve};
+    use lazarobox_shell::runtime::tools::{runner, scratch::Scratch};
+    use std::ffi::OsString;
+    use std::sync::Arc;
+
+    if !jail_available() || !private_proc_available() {
+        return;
+    }
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let base = fs::canonicalize(dir.path()).unwrap();
+    let (home, root) = (base.join("home"), base.join("proj"));
+    fs::create_dir_all(root.join(".git/hooks")).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    fs::write(home.join("secret"), "kept").unwrap();
+    let bash = fs::canonicalize("/usr/bin/bash").unwrap();
+    let scratch = Scratch::unique(&base.join("run"), "run").unwrap();
+    let layout = Layout {
+        tool: Program::Cargo,
+        home: home.clone(),
+        root: root.clone(),
+        program: bash.clone(),
+        tmp: scratch.path().to_path_buf(),
+        vars: Vars::default(),
+        started: Vec::new(),
+    };
+    let mut spec = toolchain_spec_listed(&layout, &resolve, &list).unwrap();
+    let bins: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH").unwrap()).collect();
+    command_line_grants(&mut spec, &home, &bins, &resolve).unwrap();
+    spec.contain = true;
+    spec.home = Some(home.clone());
+    spec.locked = vec![root.join(".git")];
+    let line = "echo hi | tr a-z A-Z && echo \"$0\"; echo x > .git/hooks/h || echo locked; \
+                cat \"$HOME/secret\" || echo covered";
+    let job = runner::Job {
+        helper: PathBuf::from(env!("CARGO_BIN_EXE_lazarobox-shell")),
+        spec,
+        tool: None,
+        program: bash,
+        argv: ["--noprofile", "--norc", "-c", line]
+            .map(OsString::from)
+            .to_vec(),
+        root: root.clone(),
+        cwd: root.clone(),
+        dir: Arc::new(fs::File::open(&root).unwrap().into()),
+        scratch,
+        timeout: std::time::Duration::from_secs(60),
+        build_env: Vec::new(),
+        unreported: runner::Unreported::default(),
+    };
+    let read = |name: &str| match name {
+        "HOME" => Some(home.clone().into_os_string()),
+        "PATH" => Some(OsString::from("/usr/bin:/bin")),
+        _ => None,
+    };
+    let ran = runner::run_jailed(job, &read).await.unwrap();
+    let said = ran.done.capture.text();
+    assert_eq!(ran.not_enforced, None, "{said}");
+    for part in ["HI\n", "bash\n", "locked\n", "covered\n"] {
+        assert!(said.contains(part), "{part:?}: {said}");
+    }
+    assert!(!said.contains("kept"), "{said}");
+    assert!(!root.join(".git/hooks/h").exists());
+}

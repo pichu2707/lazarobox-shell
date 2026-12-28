@@ -166,6 +166,20 @@ pub enum ApprovalAsk {
         /// worker's scope; [`ask_for`] and a chat's call leave it `None`.
         worker: Option<(WorkerKey, String)>,
     },
+    /// Run the whole command line `command` with bash, in the sandbox, in
+    /// `cwd` (as for [`ApprovalAsk::Exec`]). The text is shown and run byte
+    /// for byte. Never routed by the approval mode; no tool offered to a
+    /// model makes it yet.
+    Shell {
+        command: String,
+        cwd: String,
+        /// The script lines the command runs, and lazarobox's own notes.
+        script: Option<String>,
+        timeout_secs: u64,
+        cloud: bool,
+        earlier: Option<String>,
+        unprotected: Option<String>,
+    },
     /// Show the diff of the repository to the engine: file text leaves the
     /// machine, so a cloud engine asks (`git_status` and `git_log` return
     /// names and subjects only and never ask). `path` is `.` for the whole
@@ -727,6 +741,21 @@ pub fn exec_notice(
     if let Some(earlier) = earlier {
         lines.push(earlier.to_owned());
     }
+    lines.join("\n")
+}
+
+pub const SHELL_TARGET: &str = "run a shell command in the sandbox";
+
+/// What the user is told of a command line, whatever it says.
+pub fn shell_notice(timeout_secs: u64, cloud: bool, earlier: Option<&str>) -> String {
+    let mut lines = vec![
+        format!("limit {timeout_secs} s"),
+        "it can read the project, .env included, and use the network".to_owned(),
+    ];
+    if cloud {
+        lines.push("the output is sent to the model's provider".to_owned());
+    }
+    lines.extend(earlier.map(str::to_owned));
     lines.join("\n")
 }
 

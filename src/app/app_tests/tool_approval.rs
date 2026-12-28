@@ -1803,6 +1803,37 @@ fn shown(ask: ApprovalAsk) -> crate::core::ai::chat::approval::ApprovalPrompt {
     a.approval_prompt(id2()).unwrap()
 }
 
+// A command line is shown byte for byte, never quoted, and it asks in every
+// mode.
+#[test]
+fn a_shell_command_is_shown_as_it_is_with_its_folder_scripts_and_notices() {
+    let line = "echo  'two  spaces' | wc -c && npm test";
+    let ask = ApprovalAsk::Shell {
+        command: line.into(),
+        cwd: "my dir".into(),
+        script: Some("test: vitest\n\u{1}package caches are this project's own".into()),
+        timeout_secs: 30,
+        cloud: true,
+        earlier: None,
+        unprotected: Some("sockets stay reachable".into()),
+    };
+    let prompt = shown(ask);
+    assert_eq!(
+        prompt.command,
+        format!("{line}\nin 'my dir'\nscript test: vitest\npackage caches are this project's own")
+    );
+    assert!(prompt.whole_command);
+    let notice = prompt.notice.unwrap();
+    for part in [
+        "limit 30 s",
+        "use the network",
+        "provider",
+        "sockets stay reachable",
+    ] {
+        assert!(notice.contains(part), "{part}: {notice}");
+    }
+}
+
 // What is shown is what the program receives: an argument that is empty or has
 // a space or a quote shows quoted, so two arguments never read as one.
 #[test]
