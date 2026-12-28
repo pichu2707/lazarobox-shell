@@ -1,5 +1,6 @@
 ---
 source: src/ui/components/menu.rs
+assertion_line: 1767
 expression: text(&buf)
 ---
          ┌ Menu ──────────────────────────────────────────────────────┐         
@@ -12,9 +13,9 @@ expression: text(&buf)
          │ Git write                                              off │         
          │ GitHub                                                 off │         
          │ Issue draft                                             on │         
+         │ Board                                                  off │         
          │ Approval                                               ask │         
          │ Orchestrator                                           off │         
-         │                                                            │         
          │                                                            │         
          │                                                            │         
          │ Issues and PRs in chat, or /github; locks auto-run         │         

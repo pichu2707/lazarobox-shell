@@ -253,6 +253,8 @@ pub enum Call {
     IssueDraft(issue_draft::IssueDraft),
     /// A note the model asks to save in the project memory. Chat only.
     MemoryNote(memory_note::MemoryNote),
+    /// `board_read`: the app reads the task board of the chat's folder.
+    BoardRead,
 }
 
 impl std::fmt::Debug for Call {
@@ -304,6 +306,7 @@ impl std::fmt::Debug for Call {
                 .field("title_len", &draft.title.len())
                 .field("description_len", &draft.description.len())
                 .finish(),
+            Call::BoardRead => f.write_str("BoardRead"),
             Call::MemoryNote(note) => f
                 .debug_struct("MemoryNote")
                 .field("kind", &note.kind)
@@ -480,7 +483,8 @@ impl Call {
             | Call::GitPull
             | Call::GitPush
             | Call::Github(_)
-            | Call::MemoryNote(_)) => other,
+            | Call::MemoryNote(_)
+            | Call::BoardRead) => other,
         }
     }
 
@@ -492,6 +496,7 @@ impl Call {
             Call::Github(call) => call.name(),
             Call::IssueDraft(_) => "gh_issue_draft",
             Call::MemoryNote(_) => "memory_note",
+            Call::BoardRead => "board_read",
             Call::FindDir { .. } => "find_dir",
             Call::ListDir { .. } => "list_dir",
             Call::ReadFile { .. } => "read_file",
@@ -612,7 +617,9 @@ impl Call {
             | Call::CreateDir { path }
             | Call::WriteFile { path, .. }
             | Call::EditFile { path, .. } => Cow::Borrowed(path),
-            Call::ProposeBatch | Call::GitStatus | Call::ListPanes => Cow::Borrowed(""),
+            Call::ProposeBatch | Call::GitStatus | Call::ListPanes | Call::BoardRead => {
+                Cow::Borrowed("")
+            }
             Call::GitDiff { path, .. } | Call::GitLog { path, .. } => {
                 Cow::Borrowed(path.as_deref().unwrap_or_default())
             }
@@ -1144,6 +1151,15 @@ const BUILT_INS: [ToolDef; 40] = [
         args: issue_draft::ARGS,
     },
     ToolDef {
+        name: "board_read",
+        description: "Read the task board of this project: tasks with their state, \
+                      notes, branches, dependencies, what is blocked and the live agents \
+                      of each task. Read only: it creates, changes and starts nothing.",
+        access: Access::Read,
+        family: Family::Board,
+        args: &[],
+    },
+    ToolDef {
         name: "memory_note",
         description: memory_note::DESCRIPTION,
         access: Access::Read,
@@ -1437,6 +1453,9 @@ fn parse_built_in(name: &str, args: &Value, set: FamilySet) -> Result<Call, Tool
     }
     if def.family == Family::IssueDraft {
         return Ok(Call::IssueDraft(issue_draft::parse(&parsed)?));
+    }
+    if def.family == Family::Board {
+        return Ok(Call::BoardRead);
     }
     if def.family == Family::Memory {
         return Ok(Call::MemoryNote(memory_note::parse(&parsed)?));

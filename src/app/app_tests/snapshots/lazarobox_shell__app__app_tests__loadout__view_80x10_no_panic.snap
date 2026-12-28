@@ -1,5 +1,6 @@
 ---
 source: src/app/app_tests/loadout.rs
+assertion_line: 1213
 expression: text
 ---
  1 launch  2 launch-task-1-a
@@ -9,6 +10,6 @@ Supervise · 2 tasks · 1 agents · 1 live
 #2 todo other              write        off   off      off        menu
   no live agent            exec         off   off      off        menu
                            git          off   off      off        menu
-                           … 6 more
+                           … 7 more
 effective set of this chat; read-only, any key closes it
  ◐ TASKS  /launch-task-1-a                                         no engine

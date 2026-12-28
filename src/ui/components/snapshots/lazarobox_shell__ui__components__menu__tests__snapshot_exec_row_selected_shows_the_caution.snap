@@ -1,5 +1,6 @@
 ---
 source: src/ui/components/menu.rs
+assertion_line: 1757
 expression: "text(&draw(62, POPUP_H, &menu))"
 ---
 ┌ Menu ──────────────────────────────────────────────────────┐
@@ -12,9 +13,9 @@ expression: "text(&draw(62, POPUP_H, &menu))"
 │ Git write                                              off │
 │ GitHub                                                 off │
 │ Issue draft                                             on │
+│ Board                                                  off │
 │ Approval                                               ask │
 │ Orchestrator                                           off │
-│                                                            │
 │                                                            │
 │                                                            │
 │ Can change files or run code                               │

@@ -2291,6 +2291,20 @@ impl Panes {
                         let _ = wait.send(crate::core::ai::chat::engine::Answer::Screen(text));
                     }
                 }
+                Effect::ToolBoard {
+                    pane,
+                    turn,
+                    call,
+                    board,
+                } => {
+                    let wait = self
+                        .chats
+                        .as_ref()
+                        .and_then(|chats| chats.take(pane, turn, call));
+                    if let Some(wait) = wait {
+                        let _ = wait.send(crate::core::ai::chat::engine::Answer::Board(board));
+                    }
+                }
                 // The model's note was written or refused: the wait is
                 // claimed, and a call that is over is owed nothing.
                 Effect::ToolNote {
@@ -6255,7 +6269,7 @@ mod tests {
         waiting_answer(panes, call)
             .map(|answer| match answer {
                 Answer::Decided(decision) => decision,
-                Answer::Ran(_) | Answer::Screen(_) | Answer::Noted(_) => {
+                Answer::Ran(_) | Answer::Screen(_) | Answer::Noted(_) | Answer::Board(_) => {
                     unreachable!("nothing is parked here")
                 }
             })
