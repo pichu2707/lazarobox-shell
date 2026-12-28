@@ -1441,6 +1441,7 @@ pub(super) fn worker_git_asks() -> Vec<ApprovalAsk> {
             files: Some(1),
             worker: Some(who()),
             listing: None,
+            folder: None,
         },
         ApprovalAsk::Commit(std::sync::Arc::new(CommitReview::by_worker(
             facts,
@@ -1452,6 +1453,7 @@ pub(super) fn worker_git_asks() -> Vec<ApprovalAsk> {
             commit: "0123456789abcdef".into(),
             unmerged: None,
             worker: Some(who()),
+            folder: None,
         },
         super::tool_approval::remote_ask(Some(who())),
         // #973 S4: the push of a worker is answered in the chat only, too.

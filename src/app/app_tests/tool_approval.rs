@@ -2517,6 +2517,7 @@ fn a_git_add_prompts_in_every_approval_mode_with_the_paths_and_the_count() {
             files: Some(2),
             worker: None,
             listing: None,
+            folder: None,
         };
         assert_eq!(announce(&mut a, turn, 1, ask.clone()), Vec::new());
         assert_eq!(pending(&a).map(|(ask, _)| ask), Some(ask));
@@ -2543,12 +2544,14 @@ fn a_workers_git_add_names_the_worker_and_its_y_goes_to_its_session() {
             "2/3 review ollama>llama3:8b".into(),
         )),
         listing: None,
+        folder: None,
     };
     let chat_prompt = shown(ApprovalAsk::GitAdd {
         paths: "src/a.rs".into(),
         files: Some(1),
         worker: None,
         listing: None,
+        folder: None,
     });
     assert_eq!(chat_prompt.target, "stage files in your repository's index");
     for mode in [ApprovalMode::Ask, ApprovalMode::Run] {

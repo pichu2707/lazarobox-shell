@@ -14,6 +14,8 @@ use std::{
     time::Duration,
 };
 
+use tokio::sync::MutexGuard;
+
 use super::{
     Outcome, ToolHost, ToolStatus, TurnScope, ended,
     exec::{IN_REVIEW, NO_JAIL, PROPOSE_FIRST, find},
@@ -744,11 +746,12 @@ pub(super) async fn fetch(
     host: &ToolHost,
     scope: &TurnScope,
     reviewed: Option<ApprovalAsk>,
+    // `git_net`, held by the caller until this returns.
+    _net: MutexGuard<'_, ()>,
 ) -> Reply {
     let Some(nonce) = new_nonce() else {
         return fail(COULD_NOT);
     };
-    let _net = host.git_net.lock().await;
     let step = match approved(host, scope, reviewed, RemoteOp::Fetch).await {
         Ok(step) => step,
         Err(done) => return done,
@@ -889,11 +892,12 @@ pub(super) async fn pull(
     host: &ToolHost,
     scope: &TurnScope,
     reviewed: Option<ApprovalAsk>,
+    // `git_net`, held by the caller until this returns.
+    _net: MutexGuard<'_, ()>,
 ) -> Reply {
     let Some(nonce) = new_nonce() else {
         return fail(COULD_NOT);
     };
-    let _net = host.git_net.lock().await;
     let mut step = match approved(host, scope, reviewed, RemoteOp::Pull).await {
         Ok(step) => step,
         Err(done) => return done,
@@ -1072,11 +1076,12 @@ pub(super) async fn push(
     host: &ToolHost,
     scope: &TurnScope,
     reviewed: Option<ApprovalAsk>,
+    // `git_net`, held by the caller until this returns.
+    _net: MutexGuard<'_, ()>,
 ) -> Reply {
     let Some(nonce) = new_nonce() else {
         return fail(COULD_NOT);
     };
-    let _net = host.git_net.lock().await;
     let step = match approved(host, scope, reviewed, RemoteOp::Push).await {
         Ok(step) => step,
         Err(done) => return done,

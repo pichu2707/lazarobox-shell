@@ -23,6 +23,7 @@ baseline.
 
 ### Fixed
 
+- **A git question is about one folder.** If the chat's folder or its repository changes while `git_add`, `git_commit`, `git_identity_set`, `git_commit_reauthor`, `git_branch_delete`, fetch, pull or push waits for your `y`, nothing runs and the model is told to ask again. When the chat's folder is a link, the question names the real folder.
 - **A linked tasks file is refused in a git repository too.** A `.lzr` or `.lzr/tasks.json` that is a link, which a cloned repository can carry, led the task board to another project's tasks. It is now refused on the panel and in the chat. **If you linked `.lzr` on purpose, the board stops opening:** replace the link with a real folder; the notice names the link and where the tasks are (#929).
 - **Closing the terminal no longer ends with an input/output error.** When something redrew between the close and the moment it was noticed, lazarobox finished its quit work but printed `Error: ... Input/output error` and exited with 1; it now exits with 0.
 - **The fix of a failed fetch or pull is readable whole.** The row of a network failure of `git_fetch` or `git_pull` was cut at 120 characters, mid-fix.

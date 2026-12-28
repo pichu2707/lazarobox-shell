@@ -919,6 +919,7 @@ impl App {
                 paths,
                 files,
                 worker,
+                folder,
                 ..
             } => Some(ApprovalPrompt {
                 whole_command: false,
@@ -936,7 +937,7 @@ impl App {
                 keys: EXTERNAL_KEYS,
                 armed,
                 why: None,
-                notice: None,
+                notice: folder.clone(),
             }),
             // The host made the folder and the branch one clean line each.
             ApprovalAsk::GitInit {
@@ -966,14 +967,18 @@ impl App {
             }),
             // Name and email are one clean line each (checked before the ask), shown
             // as labelled values: two `git config --local` writes run, no shell.
-            ApprovalAsk::GitIdentity { name, email } => Some(ApprovalPrompt {
+            ApprovalAsk::GitIdentity {
+                name,
+                email,
+                folder,
+            } => Some(ApprovalPrompt {
                 whole_command: false,
                 target: "set the commit author in your repository's .git/config".to_owned(),
                 command: format!("user.name: {name} | user.email: {email}"),
                 keys: EXTERNAL_KEYS,
                 armed,
                 why: None,
-                notice: None,
+                notice: folder.clone(),
             }),
             // The host made subject and authors one clean line each.
             ApprovalAsk::Reauthor {
@@ -981,6 +986,7 @@ impl App {
                 subject,
                 from,
                 to,
+                folder,
             } => Some(ApprovalPrompt {
                 whole_command: false,
                 target:
@@ -993,7 +999,7 @@ impl App {
                 keys: EXTERNAL_KEYS,
                 armed,
                 why: None,
-                notice: None,
+                notice: folder.clone(),
             }),
             // The host made the name and the short commit one clean line each,
             // and a worker's label names the worker first, as for a command.
@@ -1002,6 +1008,7 @@ impl App {
                 commit,
                 unmerged,
                 worker,
+                folder,
             } => {
                 let label = worker.as_ref().map(|(_, label)| label.as_str());
                 let (target, notice) = match unmerged {
@@ -1025,7 +1032,10 @@ impl App {
                     keys: EXTERNAL_KEYS,
                     armed,
                     why: None,
-                    notice,
+                    notice: match (folder, notice) {
+                        (Some(folder), Some(lost)) => Some(with_line(folder.clone(), Some(&lost))),
+                        (folder, lost) => folder.clone().or(lost),
+                    },
                 })
             }
             // The host built the ask from validated parts, and `RemoteAsk::new`

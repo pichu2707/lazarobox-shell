@@ -8,8 +8,7 @@ use std::{
     borrow::Cow,
     ffi::OsString,
     fs,
-    os::unix::fs::MetadataExt,
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -17,7 +16,7 @@ use std::{
 
 use super::{
     Outcome, ToolHost, ToolStatus, TurnScope, ended,
-    exec::{root_of, scratch_parent, staged},
+    exec::{Folder, root_of, scratch_parent, staged},
 };
 use crate::{
     core::ai::{
@@ -28,6 +27,7 @@ use crate::{
         memory::local::gitignore,
         memory::redact::redact,
         orchestra::WorkerKey,
+        sanitize::visible,
         toolchain::{SYSTEM_RX, env::scrub},
         tools::{
             Call, GIT_INIT_DONE, ToolError,
@@ -72,6 +72,8 @@ const SECRET_STAGED: &str =
     "the index holds a file that looks like a secret; the user must unstage it";
 const STAGE_TOO_LARGE: &str = "the staged diff is too large to review; stage less";
 const STAGED_CHANGED: &str = "the staged changes changed after the question; ask again";
+const FOLDER_MOVED: &str =
+    "refused: the chat's folder changed after the question; nothing was run: ask again";
 /// How long one read verb may take.
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a commit may take: its hooks may run linters.
@@ -179,6 +181,72 @@ pub(super) async fn ready(host: &ToolHost, scope: &TurnScope) -> Result<(), Cow<
     })
     .await
     .map_err(|_| COULD_NOT)?
+}
+
+/// The folder a git question is about, and the repository that folder is in.
+pub(super) struct GitAsked {
+    folder: Folder,
+    repo: Option<RepoEntry>,
+}
+
+/// The `.git` entry git finds from a folder: where it is and which file.
+type RepoEntry = (PathBuf, u64, u64);
+
+impl GitAsked {
+    /// The real path of the folder.
+    pub(super) fn root(&self) -> &Path {
+        self.folder.root()
+    }
+}
+
+/// The first `.git` at `root` or above it.
+fn repo_entry(root: &Path) -> Option<RepoEntry> {
+    root.ancestors().find_map(|dir| {
+        let meta = fs::symlink_metadata(dir.join(".git")).ok()?;
+        Some((dir.to_path_buf(), meta.dev(), meta.ino()))
+    })
+}
+
+/// The folder a git question is about, held from before the call is judged
+/// until it runs. Every git ask goes through it.
+pub(super) async fn asked_folder(host: &ToolHost, scope: &TurnScope) -> Option<GitAsked> {
+    let (env, origin) = (host.scope_env(scope), scope.origin.clone());
+    tokio::task::spawn_blocking(move || {
+        let folder = Folder::of_chat(&env, &origin)?;
+        let repo = repo_entry(folder.root());
+        Some(GitAsked { folder, repo })
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// The line a question adds when `origin`, the chat's folder, is not the real
+/// path `root`: a link, or a path through one.
+pub(super) fn folder_line(origin: &Path, root: &Path) -> Option<String> {
+    (origin != root).then(|| {
+        let real = visible(&root.to_string_lossy());
+        format!("the chat's folder is a link: this runs in {real}")
+    })
+}
+
+/// The scope an approved call runs in: the chat's folder by the real path the
+/// question was about, so a link changed from here on leads nowhere else.
+/// `None` once the folder is not the approved one.
+pub(super) async fn held(
+    host: &ToolHost,
+    scope: &TurnScope,
+    asked: Option<GitAsked>,
+) -> Option<TurnScope> {
+    let (env, origin) = (host.scope_env(scope), scope.origin.clone());
+    let root = tokio::task::spawn_blocking(move || {
+        let asked = asked?;
+        let root = asked.folder.still_chat(&env, &origin)?;
+        (repo_entry(root) == asked.repo).then(|| root.to_path_buf())
+    })
+    .await
+    .ok()??;
+    Some(scope.at(root))
 }
 
 /// Judges a call before it asks. Reads the disk (the root) and the batch
@@ -382,15 +450,6 @@ pub(super) fn left_behind(root: &Path) -> String {
     )
 }
 
-/// The folder at `root` as it is now: its path, device and inode.
-fn folder_at(root: &Path) -> Result<(PathBuf, u64, u64), String> {
-    let meta = fs::symlink_metadata(root).map_err(|_| INIT_NOT_ASKED)?;
-    if !meta.is_dir() {
-        return Err(INIT_NOT_ASKED.to_owned());
-    }
-    Ok((root.to_path_buf(), meta.dev(), meta.ino()))
-}
-
 /// The run context of a `git_init`, once its folder can take a repository.
 async fn init_context(host: &ToolHost, scope: &TurnScope) -> Result<Ctx, String> {
     let key = scope.git_key().ok_or(COULD_NOT)?;
@@ -439,7 +498,6 @@ async fn plan_init(host: &ToolHost, scope: &TurnScope) -> Result<ApprovalAsk, St
         folder: flat(&ctx.root.to_string_lossy(), INIT_SHOWN).0,
         branch: flat(&branch, INIT_SHOWN).0,
         dotfiles: home.is_some_and(|home| matches!(occupant(&home), Occupant::Repository)),
-        at: folder_at(&ctx.root)?,
         worker: worker_of(scope),
     })
 }
@@ -451,13 +509,15 @@ async fn init(
     scope: &TurnScope,
     reviewed: Option<ApprovalAsk>,
 ) -> Result<(Outcome, ToolStatus, String), String> {
-    let Some(ApprovalAsk::GitInit { branch, at, .. }) = reviewed else {
+    let Some(ApprovalAsk::GitInit { branch, .. }) = reviewed else {
         return Err(INIT_NOT_ASKED.to_owned());
     };
     let ctx = init_context(host, scope).await?;
     let now = init_branch(host, &ctx).await?;
-    // Last before the run: the same folder, not one now at its path.
-    if flat(&now, INIT_SHOWN).0 != branch || folder_at(&ctx.root)? != at {
+    // The folder was held by [`run`]; the branch is the one asked about, and
+    // git would write the repository wherever a `.git` link made since leads.
+    let linked = fs::symlink_metadata(ctx.root.join(".git")).is_ok_and(|m| m.is_symlink());
+    if flat(&now, INIT_SHOWN).0 != branch || linked {
         return Err(INIT_NOT_ASKED.to_owned());
     }
     let done = runtime::init(&ctx, &*host.exec.read, &now).await;
@@ -540,6 +600,7 @@ async fn plan_add(
         files: Some(files.len()),
         worker: worker_of(scope),
         listing: Some(pure::add_digest(&files)),
+        folder: None,
     })
 }
 
@@ -586,6 +647,11 @@ async fn plan_commit(
     repo_identity(&opened, scope)?;
     let (files, diff) = staged_diff(&opened).await?;
     let hooks = pure::hooks_notice(&opened.repo.dir, &opened.repo.configured_hooks);
+    let linked = folder_line(&scope.origin, &opened.ctx.root);
+    let hooks = match (linked, hooks) {
+        (Some(linked), Some(hooks)) => Some(format!("{linked}; {hooks}")),
+        (linked, hooks) => linked.or(hooks),
+    };
     let hooks_dir = opened.repo.dir.hooks();
     let running = tokio::task::spawn_blocking(move || running_hooks(&hooks_dir))
         .await
@@ -608,25 +674,16 @@ fn running_hooks(dir: &str) -> Vec<&'static str> {
 }
 
 /// Runs an approved (or free) verb: judged again, then the jail. `reviewed`
-/// is the ask the user answered, for a commit to compare with the index.
+/// is the ask the user answered, for a commit to compare with the index, and
+/// `asked` the folder it was about: nothing runs once that changed.
 pub(super) async fn run(
     host: &ToolHost,
     scope: &TurnScope,
     call: &Call,
     reviewed: Option<ApprovalAsk>,
+    asked: Option<GitAsked>,
 ) -> (Outcome, ToolStatus, String) {
-    // The network verbs take their own locks, in their own order (#973).
-    match call {
-        Call::GitFetch => return super::git_remote::fetch(host, scope, reviewed).await,
-        Call::GitPull => return super::git_remote::pull(host, scope, reviewed).await,
-        Call::GitPush => return super::git_remote::push(host, scope, reviewed).await,
-        _ => {}
-    }
     let fail = |why: &str| ended(ToolStatus::Error, why.to_owned(), why);
-    // Without a nonce the output cannot be wrapped, so nothing may start.
-    let Some(nonce) = new_nonce() else {
-        return fail(COULD_NOT);
-    };
     // An add or a commit holds the lock from here: a commit's recheck of the
     // index and its `git commit` never interleave with an add (#986).
     let _writing = match call {
@@ -634,6 +691,29 @@ pub(super) async fn run(
             Some(host.git_write.lock().await)
         }
         _ => None,
+    };
+    // The network verbs take their own locks, in their own order (#973): the
+    // first one here, so the folder is checked once it is this call's turn.
+    let net = match call {
+        Call::GitFetch | Call::GitPull | Call::GitPush => Some(host.git_net.lock().await),
+        _ => None,
+    };
+    // The disk may have changed while the prompt was open.
+    let Some(scope) = held(host, scope, asked).await else {
+        return fail(FOLDER_MOVED);
+    };
+    let scope = &scope;
+    if let Some(net) = net {
+        use super::git_remote::{fetch, pull, push};
+        return match call {
+            Call::GitFetch => fetch(host, scope, reviewed, net).await,
+            Call::GitPull => pull(host, scope, reviewed, net).await,
+            _ => push(host, scope, reviewed, net).await,
+        };
+    }
+    // Without a nonce the output cannot be wrapped, so nothing may start.
+    let Some(nonce) = new_nonce() else {
+        return fail(COULD_NOT);
     };
     if let Err(why) = ready(host, scope).await {
         return fail(&why);
@@ -912,6 +992,7 @@ async fn plan_branch(
         commit: tip,
         unmerged,
         worker: None,
+        folder: None,
     })
 }
 
@@ -989,6 +1070,7 @@ async fn plan_reauthor(host: &ToolHost, scope: &TurnScope) -> Result<ApprovalAsk
         subject: head.subject,
         from: head.author,
         to: pure::author_of(&who),
+        folder: None,
     })
 }
 

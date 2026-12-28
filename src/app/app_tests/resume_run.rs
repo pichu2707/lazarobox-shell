@@ -468,6 +468,7 @@ fn a_lifted_conversation_still_asks_for_what_always_asked() {
         ApprovalAsk::GitIdentity {
             name: "a".into(),
             email: "b@example.com".into(),
+            folder: None,
         },
     ];
     for (call, ask) in (1..).zip(asks) {

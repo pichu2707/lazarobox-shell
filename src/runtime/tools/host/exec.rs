@@ -368,6 +368,25 @@ impl Folder {
         })
     }
 
+    /// The chat's folder as it is now, held open: what a question about it is
+    /// judged on, to be checked again after the answer.
+    pub(super) fn of_chat(env: &ToolEnv, origin: &Path) -> Option<Self> {
+        let (_, root) = root_of(env, origin).ok()?;
+        Self::open(&root, &root)
+    }
+
+    /// The real path of this folder while `origin` still leads to it, the
+    /// chat's folder of [`Self::of_chat`]; `None` once it changed.
+    pub(super) fn still_chat(&self, env: &ToolEnv, origin: &Path) -> Option<&Path> {
+        let (_, root) = root_of(env, origin).ok()?;
+        (root == self.root && self.unchanged()).then_some(self.root.as_path())
+    }
+
+    /// The real path the folder was opened at.
+    pub(super) fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// Whether the path of the folder still leads to it. The descriptor held
     /// here keeps its inode from being used again.
     fn unchanged(&self) -> bool {
