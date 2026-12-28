@@ -2,14 +2,14 @@
 
 ## Purpose
 
-Read-only tools, `gh_issue_list`, `gh_issue_view`, `gh_pr_view` and `gh_project_list`, let the chat read the issues and pull requests of the repository of its folder. They are off by default. Two things turn them on: a menu toggle, or a grant the user gives in one chat with `/github` (the command and the dialog are in chat-pane). `gh_issue_comment` and `gh_pr_create` write, one approved text at a time (see The writes). Part of Goal #543. Tags: [auto] = `cargo test` (fake `gh`, fake clock, `TestBackend`); [manual] = real machine with a real `gh`.
+Read-only tools, `gh_issue_list`, `gh_issue_view`, `gh_pr_view`, `gh_project_list` and `gh_project_item_list`, let the chat read the issues and pull requests of the repository of its folder and the Projects (v2) of an owner. They are off by default. Two things turn them on: a menu toggle, or a grant the user gives in one chat with `/github` (the command and the dialog are in chat-pane). `gh_issue_comment` and `gh_pr_create` write, one approved text at a time (see The writes). Part of Goal #543. Tags: [auto] = `cargo test` (fake `gh`, fake clock, `TestBackend`); [manual] = real machine with a real `gh`.
 
 Terms: "GitHub read" = a call of one of the read tools after the arguments passed validation. "Origin" = the git remote named `origin` of the chat's folder. "Local engine" and "cloud engine" are as in agent-tools, with one difference: in these tools an Ollama model whose name ends in `-cloud` counts as a cloud engine. "Turn" = one user message and everything until the final answer.
 
 ## Requirements
 
 ### Requirement: The three tools
-There MUST be exactly the read tools named here and, besides them, the writes of The writes. `gh_issue_list` takes an optional `state` (`open`, `closed` or `all`, default `open`) and an optional `limit` (a whole number, capped), and returns for each issue its number, title, state and labels. `gh_issue_view` takes `number` (a positive whole number) and an optional boolean `comments` (default `false`), and returns the title, state, author, labels and body of the issue; the comments MUST be included only when `comments` is `true`, so the option is visible in the call row. `gh_pr_view` takes `number` and returns a card: title, state, description, head and base branch, the changed files with their added and removed line counts, and the check results. `gh_pr_view` MUST NOT return a diff or any patch text and has no option for one. No tool has a free-text search argument, an author, a label or a repository argument. An unknown or extra argument, a missing or mistyped one, a number that is zero, negative or over the cap, and a duplicate key MUST each return an error result and run nothing. No other verb exists: `gh_pr_merge`, `gh_issue_close`, `gh_api` and the like MUST be unknown tools with every family on.
+There MUST be exactly the read tools named here and, besides them, the writes of The writes. `gh_issue_list` takes an optional `state` (`open`, `closed` or `all`, default `open`) and an optional `limit` (a whole number, capped), and returns for each issue its number, title, state and labels. `gh_issue_view` takes `number` (a positive whole number) and an optional boolean `comments` (default `false`), and returns the title, state, author, labels and body of the issue; the comments MUST be included only when `comments` is `true`, so the option is visible in the call row. `gh_pr_view` takes `number` and returns a card: title, state, description, head and base branch, the changed files with their added and removed line counts, and the check results. `gh_pr_view` MUST NOT return a diff or any patch text and has no option for one. `gh_issue_list` and `gh_issue_view` take an optional `repo` (see Another repository). No tool has a free-text search argument, an author or a label, and no other tool has a repository argument. An unknown or extra argument, a missing or mistyped one, a number that is zero, negative or over the cap, and a duplicate key MUST each return an error result and run nothing. No other verb exists: `gh_pr_merge`, `gh_issue_close`, `gh_api` and the like MUST be unknown tools with every family on.
 
 #### Scenario: Issue list [auto]
 - GIVEN a fake `gh` with three open issues and the tools on
@@ -27,7 +27,7 @@ There MUST be exactly the read tools named here and, besides them, the writes of
 - THEN the card shows title, state, description, branches, both files with line counts and the check results, and holds no patch text
 
 #### Scenario: Bad arguments [auto]
-- GIVEN `gh_issue_view` with no `number`, `number: "7"`, `number: 0`, an extra key `repo`, and a duplicate `number`
+- GIVEN `gh_issue_view` with no `number`, `number: "7"`, `number: 0`, an extra key `repository`, and a duplicate `number`
 - WHEN each is dispatched
 - THEN each returns an error result and `gh` is not started
 
@@ -65,7 +65,7 @@ The three tools MUST be registered, offered and executed only when `[ai.tools] e
 - THEN it returns an error result as an unknown tool, nothing runs, and the tool list of the next turn is unchanged
 
 ### Requirement: The repository is always origin
-The repository MUST be the `origin` of the chat's folder at the moment of the call, read by lazarobox. It MUST NOT come from the model, from a tool argument, or from text the model read. Only a GitHub origin on `github.com` MUST be accepted; the https form and the ssh form of the URL MUST both be recognised. GitHub Enterprise hosts are not supported. When the folder has no `origin` the call MUST be refused with a visible message that says the folder has no `origin` remote, and no other remote is tried. When `origin` is not on GitHub the call MUST be refused with a visible message that says so. When the repository is a fork, the result MUST say so, name the parent repository, and say the parent is not read; the parent MUST NOT be queried. After a folder change (see chat-folder) the next call uses the new folder's `origin`.
+The repository MUST be the `origin` of the chat's folder at the moment of the call, read by lazarobox, but for the reads of Another repository. It MUST NOT come from the model, from any other tool argument, or from text the model read. Only a GitHub origin on `github.com` MUST be accepted; the https form and the ssh form of the URL MUST both be recognised. GitHub Enterprise hosts are not supported. When the folder has no `origin` the call MUST be refused with a visible message that says the folder has no `origin` remote, and no other remote is tried. When `origin` is not on GitHub the call MUST be refused with a visible message that says so. When the repository is a fork, the result MUST say so, name the parent repository, and say the parent is not read; the parent MUST NOT be queried. After a folder change (see chat-folder) the next call uses the new folder's `origin`.
 
 #### Scenario: Https and ssh origins [auto]
 - GIVEN `origin` set to `https://github.com/o/r.git`, and in another run to `git@github.com:o/r.git`
@@ -93,7 +93,7 @@ The repository MUST be the `origin` of the chat's folder at the moment of the ca
 - THEN the result says the repository is a fork of `up/stream` and that the parent is not read, lists the fork's own issues, and no query is made for `up/stream`
 
 #### Scenario: No repository argument [auto]
-- GIVEN a call `gh_issue_list` with `repo: "other/repo"`
+- GIVEN a call `gh_pr_view`, `gh_issue_comment` or `gh_pr_create` with `repo: "other/repo"`
 - WHEN it is dispatched
 - THEN it returns an error result for the extra key and nothing runs
 
@@ -102,8 +102,26 @@ The repository MUST be the `origin` of the chat's folder at the moment of the ca
 - WHEN `gh_issue_list` is called
 - THEN it reads `o/b`
 
+### Requirement: Another repository
+`gh_issue_list` and `gh_issue_view` MUST take an optional `repo`, `owner/name` on `github.com`, checked character by character: a host, a path, a name that ends in `.git` or any other text MUST be an error that runs nothing. When it names `origin`, in any case, the call MUST be the one without it. Any other repository, one of the same owner included, MUST ask before `gh` starts, on every engine and in every mode, once per repository and turn. The question MUST name the repository whole or not be answerable with `y`. No grant, toggle, cloud consent or answer about an owner MUST stand for it. A decline MUST end every ask for another owner or repository of the turn, and at most 3 of them, counted together, MUST be asked per turn. The folder MUST still have an `origin` on GitHub. No tool that writes MUST take the argument.
+
+#### Scenario: A local engine asks [auto]
+- GIVEN a local engine and `origin` `o/r`
+- WHEN `gh_issue_view` is called with `repo: "acme/x"`, and then again in the same turn
+- THEN one question names `acme/x` before `gh` starts, and both calls read `acme/x`
+
+#### Scenario: Same owner [auto]
+- GIVEN `origin` `o/r`
+- WHEN `gh_issue_view` is called with `repo: "o/private"`
+- THEN the question opens
+
+#### Scenario: Declined [auto]
+- GIVEN a declined question for `acme/x`
+- WHEN another repository or another owner is read in the same turn
+- THEN each is `denied` with no question, and a read of `origin` still runs
+
 ### Requirement: Cloud consent
-A GitHub read sends issue and PR text to the engine. On a cloud engine, including an Ollama `*-cloud` model, the first GitHub read of a repository in each turn MUST ask the user before `gh` is started; the prompt MUST show the sanitized `owner/name` and the engine. Only an unmodified lowercase `y` MUST accept, and `n`, Esc, a timeout, a cancel, a closed chat and an app quit MUST end as `denied`. Accepting MUST cover every later GitHub read of that repository in the same turn and MUST NOT carry to the next turn. A declined consent MUST show a visible notice, MUST return `denied` and, in the same turn, MUST NOT ask again: later GitHub calls in that turn return `denied` without a prompt. On a local engine no consent MUST be asked. Consent is separate from the grant: a cloud engine MUST still ask on the first read in the turn right after a grant or with the toggle on. The consent is an approval: the one-pending-approval rule of agent-tools applies, and no approval mode (`ask`, `auto`, `run`) answers it.
+A GitHub read sends issue and PR text to the engine. On a cloud engine, including an Ollama `*-cloud` model, the first GitHub read of a repository in each turn MUST ask the user before `gh` is started; the prompt MUST show the sanitized `owner/name` and the engine. Only an unmodified lowercase `y` MUST accept, and `n`, Esc, a timeout, a cancel, a closed chat and an app quit MUST end as `denied`. Accepting MUST cover every later GitHub read of that repository in the same turn and MUST NOT carry to the next turn. A declined consent MUST show a visible notice, MUST return `denied` and, in the same turn, MUST NOT ask again: later GitHub calls in that turn return `denied` without a prompt. On a local engine no consent MUST be asked, but for Another repository and Projects. Consent is separate from the grant: a cloud engine MUST still ask on the first read in the turn right after a grant or with the toggle on. The consent is an approval: the one-pending-approval rule of agent-tools applies, and no approval mode (`ask`, `auto`, `run`) answers it.
 
 #### Scenario: Local engine reads without asking [auto]
 - GIVEN an Ollama engine with a model that does not end in `-cloud`
@@ -140,8 +158,50 @@ A GitHub read sends issue and PR text to the engine. On a cloud engine, includin
 - WHEN time passes and the model calls another tool
 - THEN the consent is still pending and a second write or ask returns `denied` (`another approval is pending`)
 
+### Requirement: Projects
+`gh_project_list` (optional `owner`) and `gh_project_item_list` (`number`, optional `owner`, optional `limit` of at most 100, default 30) MUST read the Projects (v2) of an owner, by default the owner of `origin`. The owner MUST be a GitHub login checked character by character. An owner other than the one of `origin` MUST ask on every engine, local included, once per owner and turn; a decline MUST end every such ask of the turn, and at most 3 of them, counted with the repositories of Another repository, MUST be asked. The owner of `origin` follows Cloud consent.
+
+The items MUST be issues, pull requests and drafts, each with its status, its repository and number when it has them, its title and at most 12 more fields, one line each, names and values cleaned and redacted as in Data, not instructions. Items of repositories other than `origin` MUST NOT reach the model before the user says `y` to a question that names those repositories, on every engine, whoever owns the project. The question is asked once per project and turn and counts in the limits above; a `y` MUST cover only the repositories it names, and it MUST say how many it does not name. A field of an item that links to another repository follows the same rule. Without a `y`, or with no question left, those items and links MUST be left out, and the result MUST say how many and whether the user declined them or was not asked. Drafts, and items the token cannot see, are of no repository. An item MUST be shown whole or not at all, and the result MUST say how many the project has and how many are not shown.
+
+When `gh` lacks a scope the message MUST give the exact command, `gh auth refresh -s read:project`; a scope that writes MUST NOT be suggested for a project read, and lazarobox MUST NOT run the command.
+
+#### Scenario: Items with drafts [auto]
+- GIVEN a project with 46 items whose first three are an issue, a pull request and a draft
+- WHEN `gh_project_item_list` is called
+- THEN the three are shown with status and fields, in the untrusted-data wrapper, and the result says 43 more are not shown
+
+#### Scenario: An item forges another [auto]
+- GIVEN a draft whose title holds a line break and the text of another item
+- WHEN the items are returned
+- THEN the result holds one item, on one line
+
+#### Scenario: Items of other repositories [auto]
+- GIVEN a project of the owner of `origin` with items of `origin`, of two other repositories, and a draft, on a local engine
+- WHEN `gh_project_item_list` is called and the user answers `n`
+- THEN the question named both repositories, and the result holds the items of `origin` and the draft and says how many were left out
+
+#### Scenario: More repositories than the question names [auto]
+- GIVEN a project with items of more repositories than fit in the question
+- WHEN the user answers `y`
+- THEN the result holds the items of the named ones only, and says how many were left out because they were not asked about
+
+#### Scenario: A link to another repository [auto]
+- GIVEN an item of `origin` with a linked pull request of `acme/x`
+- WHEN the items are read and the user answers `n`
+- THEN the question named `acme/x`, and the item is shown without that link, which is counted
+
+#### Scenario: A renamed repository [auto]
+- GIVEN a `y` to `acme/x`, which GitHub now has as `beta/new`
+- WHEN its issues are read
+- THEN the model gets no text of them, only that it is `beta/new` now
+
+#### Scenario: Missing scope [auto]
+- GIVEN a `gh` whose token lacks the scope, naming `read:project`, `project` or no scope
+- WHEN a project is read
+- THEN the row says to run `gh auth refresh -s read:project`, and `gh` ran once
+
 ### Requirement: Fixed read, no write
-`gh` MUST be run on the host only to perform the three reads, with nothing from the model reaching it other than the validated `state`, `limit`, `number` and `comments` values. The model MUST NOT be able to add a flag, a subcommand, an API path or a repository. The run MUST be off the render thread and the event loop, and MUST end at a time bound pinned by design. A run MUST NOT create or change any file or any GitHub object.
+`gh` MUST be run on the host only to perform the reads, with nothing from the model reaching it other than the validated `state`, `limit`, `number`, `comments`, `owner` and `repo` values. The model MUST NOT be able to add a flag, a subcommand, an API path or a repository other than by `repo`. The run MUST be off the render thread and the event loop, and MUST end at a time bound pinned by design. A run MUST NOT create or change any file or any GitHub object.
 
 #### Scenario: Injection in arguments [auto]
 - GIVEN `gh_issue_view` with `number: 7` and, in other runs, a `state` of `open; rm -rf ~` and `--repo other/x`

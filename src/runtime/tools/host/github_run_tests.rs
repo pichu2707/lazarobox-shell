@@ -158,11 +158,16 @@ fn list() -> Call {
     Call::Github(GhCall::IssueList {
         state: State::Open,
         limit: 20,
+        repo: None,
     })
 }
 
 fn view(number: u32, comments: bool) -> Call {
-    Call::Github(GhCall::IssueView { number, comments })
+    Call::Github(GhCall::IssueView {
+        number,
+        comments,
+        repo: None,
+    })
 }
 
 pub(super) fn drain(rx: &mut mpsc::Receiver<StreamEvent>) -> Vec<StreamEvent> {
@@ -219,6 +224,7 @@ async fn gh_runs_the_fixed_argv_from_the_root_with_a_clean_environment() {
     let call = GhCall::IssueList {
         state: State::Open,
         limit: 20,
+        repo: None,
     };
     let want = [
         crate::core::ai::tools::github::fork_argv(&slug),
@@ -1381,7 +1387,10 @@ async fn foreign_owner_asks_are_capped_per_turn_with_a_visible_reason() {
     }
     let fourth = dispatch.call(projects(Some("a4"))).await;
     assert!(fourth.is_error);
-    assert_eq!(fourth.text, "too many project owners asked this turn");
+    assert_eq!(
+        fourth.text,
+        "too many other owners and repositories asked this turn"
+    );
     assert_eq!(approver.seen.lock().unwrap().len(), 3);
     // An owner already accepted still reads, and the next turn starts over.
     assert!(!dispatch.call(projects(Some("a1"))).await.is_error);
@@ -1502,7 +1511,7 @@ async fn a_parallel_batch_of_four_foreign_owners_asks_three_at_most() {
     assert!(
         refused
             .text
-            .contains("too many project owners asked this turn"),
+            .contains("too many other owners and repositories asked this turn"),
         "{}",
         refused.text
     );
@@ -1514,4 +1523,511 @@ async fn a_decline_stops_the_parallel_asks_already_open() {
     assert!(asked <= 3);
     assert!(outs.iter().all(|o| o.is_error), "{outs:?}");
     assert!(!fs::exists(rig.dir.join("calls")).unwrap(), "gh ran");
+}
+
+// --- projects, slice 2: the items ---
+
+/// The items of the fixture, of acme/roadmap and acme/app.
+const ITEMS: &str = "cat \"$FIX/project-item-list.json\"";
+/// The same with every item in `origin`.
+const OWN_ITEMS: &str = "sed 's#acme/[a-z]*#O/r#g' \"$FIX/project-item-list.json\"";
+
+fn items(owner: Option<&str>) -> Call {
+    Call::Github(GhCall::ProjectItems {
+        number: 4,
+        owner: owner.map(|o| crate::core::ai::tools::github::Owner::new(o).unwrap()),
+        limit: 30,
+    })
+}
+
+// The items are a read like the others: fixed argv, pinned host, no fork
+// probe, and the block of the conversation starts before the result.
+#[tokio::test]
+async fn project_items_run_the_fixed_argv_and_start_the_block() {
+    let rig = rig(Some(ORIGIN), OWN_ITEMS);
+    let (out, events) = one(&rig, items(None)).await;
+    assert!(!out.is_error, "{out:?}");
+    assert!(out.text.starts_with("<untrusted-tool-output id="));
+    assert!(out.text.contains("draft: Rename the tool"), "{}", out.text);
+    assert_eq!(
+        rig.calls(),
+        ["project item-list 4 --owner o --format json --limit 30"]
+    );
+    let env = fs::read_to_string(rig.dir.join("env")).unwrap();
+    assert!(env.lines().any(|l| l == "GH_HOST=github.com"), "{env}");
+    let (words, result) = shape(&events);
+    assert_eq!(words, ["call", "started", "result"]);
+    assert_eq!(result, Some((ToolStatus::Ok, "3 items, 43 more".into())));
+}
+
+// One `y` covers the projects of an owner and their items, and only them.
+#[tokio::test]
+async fn the_items_of_a_foreign_owner_ask_on_a_local_engine_once_with_its_list() {
+    let rig = rig(Some(ORIGIN), OWN_ITEMS);
+    let approver = watch(&rig, Decision::Sent);
+    let (dispatch, _rx) = rig.turn(Locality::Local, approver.clone());
+    assert!(!dispatch.call(items(Some("acme"))).await.is_error);
+    assert!(!dispatch.call(items(Some("ACME"))).await.is_error);
+    let seen = approver.seen.lock().unwrap().clone();
+    assert!(
+        matches!(&seen[..], [(ApprovalAsk::GithubRead { repo, what, .. }, false)]
+            if repo == "acme (not this repo's owner)"
+                && what == "gh_project_item_list #4 of acme (max 30)"),
+        "{seen:?}"
+    );
+    // The owner of origin stays free on a local engine.
+    assert!(!dispatch.call(items(None)).await.is_error);
+    assert_eq!(approver.seen.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_project_that_does_not_exist_is_named() {
+    let script = "echo 'GraphQL: Could not resolve to a ProjectV2 with the number 4. (organization.projectV2)' >&2; exit 1";
+    let rig = rig(Some(ORIGIN), script);
+    let (out, _) = one(&rig, items(Some("acme"))).await;
+    assert!(out.is_error);
+    assert_eq!(out.text, "project #4 of acme was not found");
+}
+
+// A project read needs `read:project` and no more: the command is exact also
+// when gh names no scope lazarobox knows, or the wider one that writes.
+#[tokio::test]
+async fn a_project_read_without_its_scope_gives_the_exact_command() {
+    let want = "gh's token lacks the read:project scope: run gh auth refresh -s read:project in a shell pane and try again";
+    for stderr in [
+        "error: your authentication token is missing required scopes [read:project]",
+        "error: your authentication token is missing required scopes [project]",
+        "error: your authentication token is missing required scopes",
+        "GraphQL: INSUFFICIENT_SCOPES",
+    ] {
+        for call in [items(None), projects(None)] {
+            let rig = rig(Some(ORIGIN), &format!("echo '{stderr}' >&2; exit 1"));
+            let (out, _) = one(&rig, call).await;
+            assert_eq!(out.text, want, "{stderr}");
+            assert_eq!(rig.calls().len(), 1, "lazarobox never runs the command");
+        }
+    }
+}
+
+#[tokio::test]
+async fn too_many_items_say_to_lower_the_limit() {
+    let rig = rig(Some(ORIGIN), "head -c 5000000 /dev/zero");
+    let (out, _) = one(&rig, items(None)).await;
+    assert!(out.is_error);
+    assert_eq!(out.text, "the reply is too large; try a lower limit");
+}
+
+// --- another repository than origin ---
+
+fn view_in(repo: &str) -> Call {
+    Call::Github(GhCall::IssueView {
+        number: 7,
+        comments: false,
+        repo: Some(crate::core::ai::tools::github::Repo::new(repo).unwrap()),
+    })
+}
+
+/// The issue, as the repository the call names has it.
+const VIEW: &str = "R=${5#github.com/}; sed \"s#pichu2707/lazarobox-shell/issues#$R/issues#\" \"$FIX/issue-view.json\"";
+
+/// The `(repo, what)` of every ask, and whether `gh` had run before it.
+fn asked(approver: &Watch) -> Vec<(String, String, bool)> {
+    let seen = approver.seen.lock().unwrap().clone();
+    seen.into_iter()
+        .map(|(ask, ran)| match ask {
+            ApprovalAsk::GithubRead { repo, what, .. } => (repo, what, ran),
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn another_repo_asks_on_a_local_engine_before_gh_once_per_turn() {
+    let rig = rig(Some(ORIGIN), VIEW);
+    let approver = watch(&rig, Decision::Sent);
+    let (dispatch, mut rx) = rig.turn(Locality::Local, approver.clone());
+    let out = dispatch.call(view_in("acme/x")).await;
+    assert!(!out.is_error, "{out:?}");
+    assert!(
+        out.text.contains("GitHub issue #7 of acme/x"),
+        "{}",
+        out.text
+    );
+    assert_eq!(
+        asked(&approver),
+        [(
+            "acme/x".to_owned(),
+            "gh_issue_view #7 in acme/x (not this repo)".to_owned(),
+            false
+        )]
+    );
+    assert_eq!(shape(&drain(&mut rx)).0, ["call", "started", "result"]);
+    let calls = rig.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(
+        calls.iter().all(|c| c.contains("github.com/acme/x ")),
+        "{calls:?}"
+    );
+    assert!(!dispatch.call(view_in("ACME/X")).await.is_error);
+    assert_eq!(asked(&approver).len(), 1);
+    let (next, _rx) = rig.turn(Locality::Local, approver.clone());
+    assert!(!next.call(view_in("acme/x")).await.is_error);
+    assert_eq!(asked(&approver).len(), 2);
+}
+
+// The owner of `origin` is not enough: its other repositories may be private.
+#[tokio::test]
+async fn another_repo_of_the_same_owner_asks_too() {
+    let rig = rig(Some(ORIGIN), VIEW);
+    let approver = watch(&rig, Decision::Sent);
+    let (dispatch, _rx) = rig.turn(Locality::Local, approver.clone());
+    assert!(!dispatch.call(view_in("o/private")).await.is_error);
+    assert_eq!(asked(&approver)[0].0, "o/private");
+}
+
+#[tokio::test]
+async fn the_origin_named_as_an_argument_is_the_origin() {
+    let rig = rig(Some(ORIGIN), VIEW);
+    let approver = watch(&rig, Decision::Sent);
+    let (dispatch, _rx) = rig.turn(Locality::Local, approver.clone());
+    assert!(!dispatch.call(view_in("O/R")).await.is_error);
+    assert!(asked(&approver).is_empty());
+    assert!(rig.calls().iter().all(|c| c.contains("github.com/o/r ")));
+}
+
+// On a cloud engine each repository has its own question, and one answer
+// never stands for the other.
+#[tokio::test]
+async fn a_cloud_engine_asks_for_the_origin_and_for_the_other_repo() {
+    let rig = rig(Some(ORIGIN), VIEW);
+    let approver = watch(&rig, Decision::Sent);
+    let (dispatch, _rx) = rig.turn(Locality::Cloud, approver.clone());
+    for call in [view(7, false), view_in("acme/x"), view_in("acme/x")] {
+        assert!(!dispatch.call(call).await.is_error);
+    }
+    let repos: Vec<String> = asked(&approver).into_iter().map(|a| a.0).collect();
+    assert_eq!(repos, ["o/r", "acme/x"]);
+}
+
+#[tokio::test]
+async fn a_yes_to_an_owner_is_not_a_yes_to_its_repo_nor_the_reverse() {
+    let rig = rig(Some(ORIGIN), "cat \"$FIX/project-list.json\"");
+    let approver = watch(&rig, Decision::Sent);
+    let (dispatch, _rx) = rig.turn(Locality::Local, approver.clone());
+    dispatch.call(projects(Some("acme"))).await;
+    dispatch.call(view_in("acme/x")).await;
+    dispatch.call(view_in("beta/x")).await;
+    assert_eq!(asked(&approver).len(), 3);
+    // Owners and repositories share the limit of the turn.
+    let fourth = dispatch.call(projects(Some("beta"))).await;
+    assert_eq!(
+        fourth.text,
+        "too many other owners and repositories asked this turn"
+    );
+    assert_eq!(asked(&approver).len(), 3);
+}
+
+#[tokio::test]
+async fn a_declined_repo_ends_every_foreign_ask_and_never_runs_gh() {
+    let rig = rig(Some(ORIGIN), VIEW);
+    let approver = watch(&rig, Decision::Denied("no"));
+    let (dispatch, _rx) = rig.turn(Locality::Local, approver.clone());
+    for call in [view_in("acme/x"), view_in("beta/y"), projects(Some("acme"))] {
+        assert!(dispatch.call(call).await.is_error);
+    }
+    assert_eq!(asked(&approver).len(), 1);
+    assert!(rig.calls().is_empty());
+    // The origin is not a foreign one.
+    assert!(!dispatch.call(view(7, false)).await.is_error);
+}
+
+#[tokio::test]
+async fn another_repo_still_needs_an_origin_and_names_itself_when_not_found() {
+    let none = rig(None, VIEW);
+    let (out, _) = one(&none, view_in("acme/x")).await;
+    assert_eq!(out.text, "this folder has no origin remote");
+    assert!(none.calls().is_empty());
+    let missing = rig(
+        Some(ORIGIN),
+        "cat \"$FIX/not-found-issue.stderr\" >&2; exit 1",
+    );
+    let (out, _) = one(&missing, view_in("acme/x")).await;
+    assert_eq!(out.text, "#7 was not found in acme/x");
+}
+
+// --- the repositories of the items of a project ---
+
+const ACME: &str = "2 other repositories";
+const ACME_ASK: &str = "gh_project_item_list #4 of origin owner (max 30): items of acme/roadmap, acme/app (not this repo)";
+
+// The project is of the owner of `origin`, but its items are of repositories
+// nobody accepted: they ask by name on a local engine before the model reads.
+#[tokio::test]
+async fn items_of_other_repositories_ask_by_name_before_the_model_reads_them() {
+    let rig = rig(Some(ORIGIN), ITEMS);
+    let approver = watch(&rig, Decision::Sent);
+    let (dispatch, mut rx) = rig.turn(Locality::Local, approver.clone());
+    let out = dispatch.call(items(None)).await;
+    assert!(out.text.contains("Nested filtering"), "{}", out.text);
+    assert!(!out.text.contains("left out"), "{}", out.text);
+    assert_eq!(asked(&approver), [(ACME.into(), ACME_ASK.into(), true)]);
+    assert_eq!(
+        shape(&drain(&mut rx)).0,
+        ["call", "started", "call", "result", "result"]
+    );
+    // Once per project and turn.
+    assert!(!dispatch.call(items(None)).await.is_error);
+    assert_eq!(asked(&approver).len(), 1);
+    // A `y` to the items is not one to the issues of the repository.
+    dispatch.call(view_in("acme/app")).await;
+    assert_eq!(asked(&approver).len(), 2);
+}
+
+#[tokio::test]
+async fn a_no_gives_only_the_items_of_origin_and_the_drafts_and_says_so() {
+    let mixed = "sed 's#acme/app#O/r#g' \"$FIX/project-item-list.json\"";
+    let rig = rig(Some(ORIGIN), mixed);
+    let approver = watch(&rig, Decision::Denied("no"));
+    let (dispatch, _rx) = rig.turn(Locality::Local, approver.clone());
+    for _ in 0..2 {
+        let out = dispatch.call(items(None)).await;
+        assert!(!out.is_error, "{out:?}");
+        assert!(out.text.contains("Fix the menu"), "{}", out.text);
+        assert!(out.text.contains("Rename the tool"), "{}", out.text);
+        for gone in ["acme", "roadmap", "Nested"] {
+            assert!(!out.text.contains(gone), "{gone}: {}", out.text);
+        }
+        let says = "note: 1 item of other repositories left out: the user did not accept them";
+        assert!(out.text.contains(says), "{}", out.text);
+    }
+    // One question, which names the one repository, and the no ends the rest.
+    let first = &asked(&approver)[..];
+    assert!(matches!(first, [(repo, _, true)] if repo == "acme/roadmap"));
+    assert!(dispatch.call(view_in("beta/x")).await.is_error);
+    assert_eq!(asked(&approver).len(), 1);
+}
+
+// The limit of the turn counts projects too; without a question they are left
+// out, never shown.
+#[tokio::test]
+async fn items_past_the_limit_of_the_turn_are_left_out() {
+    let rig = rig(
+        Some(ORIGIN),
+        &format!("case \"$1\" in project) {ITEMS};; *) {VIEW};; esac"),
+    );
+    let approver = watch(&rig, Decision::Sent);
+    let (dispatch, _rx) = rig.turn(Locality::Local, approver.clone());
+    for repo in ["a/x", "b/x", "c/x"] {
+        assert!(!dispatch.call(view_in(repo)).await.is_error);
+    }
+    let out = dispatch.call(items(None)).await;
+    assert!(!out.is_error && !out.text.contains("acme"), "{}", out.text);
+    let says = "note: 2 items of other repositories left out: not asked about, too many other owners and repositories asked this turn";
+    assert!(out.text.contains(says), "{}", out.text);
+    assert_eq!(asked(&approver).len(), 3);
+}
+
+// A repository accepted in this turn needs no second question, and one that
+// shows up after the question of the project is left out.
+#[tokio::test]
+async fn only_the_repositories_that_were_accepted_are_shown() {
+    let script = "if [ -f \"$DIR/late\" ]; then sed 's#acme/app#late/z#g' \"$FIX/project-item-list.json\"; else cat \"$FIX/project-item-list.json\"; fi";
+    let rig = rig(Some(ORIGIN), script);
+    let approver = watch(&rig, Decision::Sent);
+    let (dispatch, _rx) = rig.turn(Locality::Local, approver.clone());
+    assert!(!dispatch.call(items(None)).await.is_error);
+    fs::write(rig.dir.join("late"), "").unwrap();
+    let out = dispatch.call(items(None)).await;
+    assert!(out.text.contains("acme/roadmap#928"), "{}", out.text);
+    assert!(!out.text.contains("late/z"), "{}", out.text);
+    assert!(out.text.contains("note: 1 item of other"), "{}", out.text);
+    assert_eq!(asked(&approver).len(), 1);
+}
+
+// The owner's `y` is asked before `gh`, the one for its repositories after.
+#[tokio::test]
+async fn the_items_of_a_foreign_owner_ask_for_their_repositories_too() {
+    let rig = rig(Some(ORIGIN), ITEMS);
+    let approver = watch(&rig, Decision::Sent);
+    let (dispatch, _rx) = rig.turn(Locality::Cloud, approver.clone());
+    assert!(!dispatch.call(items(Some("acme"))).await.is_error);
+    let seen = asked(&approver);
+    let repos: Vec<_> = seen.iter().map(|(repo, _, ran)| (&**repo, *ran)).collect();
+    assert_eq!(
+        repos,
+        [("acme (not this repo's owner)", false), (ACME, true)]
+    );
+}
+
+// --- a repository that GitHub follows to another name ---
+
+#[tokio::test]
+async fn a_renamed_repository_gives_nothing_and_is_named() {
+    let moved = VIEW.replace("${5#github.com/}", "beta/new");
+    let list = "echo '[{\"number\":1,\"title\":\"AAAA\",\"url\":\"https://github.com/beta/new/issues/1\"}]'";
+    let script = format!("case \"$2\" in list) {list};; *) {moved};; esac");
+    let rig = rig(Some(ORIGIN), &script);
+    let approver = watch(&rig, Decision::Sent);
+    let (dispatch, _rx) = rig.turn(Locality::Local, approver);
+    let list_in = Call::Github(GhCall::IssueList {
+        state: State::Open,
+        limit: 5,
+        repo: crate::core::ai::tools::github::Repo::new("acme/x"),
+    });
+    for call in [view_in("acme/x"), list_in] {
+        let out = dispatch.call(call).await;
+        assert!(out.is_error);
+        assert_eq!(
+            out.text,
+            "acme/x is beta/new on GitHub now: nothing was read; ask for beta/new by its name"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_answer_that_names_no_repository_gives_nothing() {
+    for url in [
+        "",
+        "https://evil.test/acme/x/issues/7",
+        "https://github.com/acme/x y/issues/7",
+    ] {
+        let script = format!("echo '{{\"number\":7,\"title\":\"AAAA\",\"url\":\"{url}\"}}'");
+        let rig = rig(Some(ORIGIN), &script);
+        let (dispatch, _rx) = rig.turn(Locality::Local, watch(&rig, Decision::Sent));
+        let out = dispatch.call(view_in("acme/x")).await;
+        assert_eq!(out.text, "gh returned something unreadable", "{url}");
+    }
+    // In another case it is the same repository.
+    let script =
+        "echo '{\"number\":7,\"title\":\"AAAA\",\"url\":\"https://github.com/Acme/X/issues/7\"}'";
+    let rig = rig(Some(ORIGIN), script);
+    let (dispatch, _rx) = rig.turn(Locality::Local, watch(&rig, Decision::Sent));
+    assert!(!dispatch.call(view_in("acme/x")).await.is_error);
+}
+
+/// A reply of project items: each a title, a repository and its links.
+fn reply(all: &[(&str, &str, &[&str])]) -> String {
+    let items: Vec<_> = (all.iter())
+        .map(|(title, repo, links)| {
+            serde_json::json!({
+                "title": title,
+                "content": {"type": "Issue", "repository": repo, "number": 1},
+                "linked pull requests": links,
+            })
+        })
+        .collect();
+    serde_json::json!({"items": items, "totalCount": all.len()}).to_string()
+}
+
+/// A rig whose project reply is the file `items`, so a test can change it.
+fn with_reply(json: &str) -> Rig {
+    let rig = rig(Some(ORIGIN), "cat \"$DIR/items\"");
+    fs::write(rig.dir.join("items"), json).unwrap();
+    rig
+}
+
+// A `y` covers what the question named and nothing else.
+#[tokio::test]
+async fn a_yes_covers_only_the_repositories_the_question_named() {
+    let repos: Vec<String> = (0..40).map(|n| format!("owner-{n}/some-name")).collect();
+    let all: Vec<_> = repos.iter().map(|r| ("title", &**r, &[][..])).collect();
+    let rig = with_reply(&reply(&all));
+    let approver = watch(&rig, Decision::Sent);
+    let (dispatch, _rx) = rig.turn(Locality::Local, approver.clone());
+    let out = dispatch.call(items(None)).await;
+    let what = asked(&approver)[0].1.clone();
+    let named = repos.iter().filter(|r| what.contains(&***r)).count();
+    assert!(named > 3 && named < 40, "{what}");
+    let more = format!(
+        "(not this repo); {} more repositories stay left out",
+        40 - named
+    );
+    assert!(what.ends_with(&more), "{what}");
+    for repo in &repos {
+        assert_eq!(
+            out.text.contains(&format!("{repo}#")),
+            what.contains(&**repo),
+            "{repo}"
+        );
+    }
+    let says = format!(
+        "note: {} items of other repositories left out: not asked about",
+        40 - named
+    );
+    assert!(out.text.contains(&says), "{}", out.text);
+}
+
+// The links of an item can be of another repository than the item.
+#[tokio::test]
+async fn a_link_to_another_repository_is_asked_for_like_an_item() {
+    let json = reply(&[(
+        "mine",
+        "o/r",
+        &[
+            "https://github.com/O/R/pull/2",
+            "https://github.com/acme/x/pull/3",
+        ],
+    )]);
+    for (answer, seen) in [(Decision::Sent, true), (Decision::Denied("no"), false)] {
+        let rig = with_reply(&json);
+        let approver = watch(&rig, answer);
+        let (dispatch, _rx) = rig.turn(Locality::Local, approver.clone());
+        let out = dispatch.call(items(None)).await;
+        assert_eq!(asked(&approver)[0].0, "acme/x");
+        assert!(
+            out.text.contains("mine") && out.text.contains("O/R/pull/2"),
+            "{}",
+            out.text
+        );
+        assert_eq!(out.text.contains("acme"), seen, "{}", out.text);
+        let says = "note: 1 link of other repositories left out: the user did not accept them";
+        assert_eq!(out.text.contains(says), !seen, "{}", out.text);
+    }
+}
+
+// The note never says the user refused what nobody asked.
+#[tokio::test]
+async fn a_repository_that_shows_up_later_is_said_to_be_not_asked_about() {
+    let rig = with_reply(&reply(&[("one", "acme/x", &[])]));
+    let approver = watch(&rig, Decision::Sent);
+    let (dispatch, _rx) = rig.turn(Locality::Local, approver.clone());
+    assert!(!dispatch.call(items(None)).await.is_error);
+    fs::write(rig.dir.join("items"), reply(&[("two", "late/z", &[])])).unwrap();
+    let out = dispatch.call(items(None)).await;
+    let says = "1 item of other repositories left out: not asked about, one question per project and turn; to ask, read the repository with gh_issue_list and its repo, or list the project in a later turn";
+    assert!(out.text.contains(says), "{}", out.text);
+    assert!(!out.text.contains("late/z"), "{}", out.text);
+    // As it says: a `y` to the repository brings its items.
+    let issues = "[{\"number\":1,\"title\":\"t\",\"url\":\"https://github.com/late/z/issues/1\"}]";
+    fs::write(rig.dir.join("items"), issues).unwrap();
+    assert!(!dispatch.call(list_in("late/z")).await.is_error);
+    fs::write(rig.dir.join("items"), reply(&[("two", "late/z", &[])])).unwrap();
+    let out = dispatch.call(items(None)).await;
+    assert!(out.text.contains("late/z#1"), "{}", out.text);
+}
+
+// One no ends the questions about other repositories, this one too.
+#[tokio::test]
+async fn a_declined_repository_ends_the_question_about_items() {
+    let rig = with_reply(&reply(&[("one", "acme/x", &[]), ("mine", "o/r", &[])]));
+    let approver = watch(&rig, Decision::Denied("no"));
+    let (dispatch, _rx) = rig.turn(Locality::Local, approver.clone());
+    assert!(dispatch.call(view_in("beta/y")).await.is_error);
+    let out = dispatch.call(items(None)).await;
+    assert_eq!(asked(&approver).len(), 1, "no second question");
+    assert!(
+        out.text.contains("mine") && !out.text.contains("acme"),
+        "{}",
+        out.text
+    );
+    let says = "left out: not asked about, the user declined another repository in this turn";
+    assert!(out.text.contains(says), "{}", out.text);
+}
+
+fn list_in(repo: &str) -> Call {
+    Call::Github(GhCall::IssueList {
+        state: State::Open,
+        limit: 5,
+        repo: crate::core::ai::tools::github::Repo::new(repo),
+    })
 }

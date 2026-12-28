@@ -887,7 +887,8 @@ impl App {
                 Some(ApprovalPrompt {
                     whole_command: false,
                     target: format!(
-                        "send GitHub text of {repo} to {}",
+                        // The engine first: a long name is cut, never it.
+                        "send to {}: GitHub text of {repo}",
                         if *ollama_cloud {
                             "an Ollama cloud model"
                         } else {

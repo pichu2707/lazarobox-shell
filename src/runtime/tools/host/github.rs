@@ -1,5 +1,6 @@
-//! The GitHub read tools in the host: the repository comes from `origin`
-//! (read by lazarobox, never from the model), `gh` runs with a fixed argv, a
+//! The GitHub read tools in the host: the repository comes from `origin`,
+//! read by lazarobox, or is another one the model names and the user accepts
+//! first; `gh` runs with a fixed argv, a
 //! filtered environment and a capped reply, and the answer is rendered by the
 //! pure core. Nothing here prints GitHub text or `gh` output anywhere but in
 //! the wrapped result; every failure is a fixed sentence.
@@ -12,18 +13,21 @@ use std::{
     time::Duration,
 };
 
-use super::{Outcome, ToolHost, ToolStatus, TurnScope, ended, files::lock_set, git::locate_git};
+use super::{
+    Outcome, Owed, ToolHost, ToolStatus, TurnScope, ended, files::lock_set, git::locate_git,
+};
 use crate::{
     core::ai::{
         chat::{
             GH_FAILED_NOTICE,
             approval::{ApprovalAsk, ask_for},
-            engine::StreamEvent,
+            engine::{Answer, CallId, Decision, StreamEvent},
         },
         sanitize::{clean, redact_tokens},
         tools::{
             Call, Locality,
             github::{self as pure, GhCall, GhRepo, Slug, render},
+            summary::clip,
         },
     },
     runtime::{
@@ -57,6 +61,7 @@ const NOT_GITHUB: &str =
 const TIMED_OUT: &str = "GitHub did not answer in time";
 const TOO_LARGE: &str = "the reply is too large";
 const TOO_LARGE_COMMENTS: &str = "the reply is too large; try without comments";
+const TOO_LARGE_ITEMS: &str = "the reply is too large; try a lower limit";
 const UNREADABLE: &str = "gh returned something unreadable";
 const NO_NONCE: &str = "the result cannot be wrapped as data now";
 const CANCELLED: &str = "cancelled";
@@ -147,44 +152,54 @@ pub(super) enum Consent {
     Refused(&'static str),
 }
 
-/// The most project owners other than the one of `origin` that may be asked
-/// in one turn.
+/// The most project owners and repositories other than the ones of `origin`
+/// that may be asked in one turn, counted together.
 const FOREIGN_OWNERS_MAX: usize = 3;
 /// What a call answers once the turn asked for [`FOREIGN_OWNERS_MAX`] owners.
-const TOO_MANY_OWNERS: &str = "too many project owners asked this turn";
+const TOO_MANY_OWNERS: &str = "too many other owners and repositories asked this turn";
 const FOREIGN_YES: &str = "github-owner:";
 const FOREIGN_NO: &str = "github-owner-denied:";
 const FOREIGN_ASKED: &str = "github-owner-asked:";
 /// What the ask says when the owner is not the one of `origin`.
 const FOREIGN_NOTE: &str = "(not this repo's owner)";
+/// What the call says when it names another repository.
+const OTHER_REPO_NOTE: &str = "(not this repo)";
 
 /// Cloud consent, once per repository and turn: `github:<slug>` is an
 /// accepted one, `github-denied:<slug>` a declined one. A project read of an
 /// owner other than the one of `origin` asks on every engine, local included,
-/// once per owner (`github-owner:<owner>`); one decline ends every such ask
-/// of the turn, and at most [`FOREIGN_OWNERS_MAX`] owners are asked.
+/// once per owner (`github-owner:<owner>`), and so does a read of another
+/// repository, whoever owns it (`github-owner:<owner>/<name>`): neither
+/// answer stands for the other. One decline ends every such ask of the turn,
+/// and at most [`FOREIGN_OWNERS_MAX`] are asked.
 pub(super) fn consent(scope: &TurnScope, call: &GhCall, slug: &Slug) -> Consent {
     let owner = call.project_owner(slug);
     // GitHub logins are case-insensitive: keys and checks use the lowercase.
     let login = owner.map(|o| o.as_str().to_ascii_lowercase());
-    let foreign = login.as_deref().is_some_and(|login| {
-        !slug
-            .owner()
-            .is_some_and(|o| o.as_str().eq_ignore_ascii_case(login))
-    });
+    let repo = call.repository(slug);
+    let other_repo = repo != *slug;
+    let foreign = other_repo
+        || login.as_deref().is_some_and(|login| {
+            !slug
+                .owner()
+                .is_some_and(|o| o.as_str().eq_ignore_ascii_case(login))
+        });
     // An Ollama `*-cloud` model counts as cloud here, and says so.
     let ollama_cloud = scope.locality != Locality::Cloud && scope.ollama_cloud;
     if !foreign && scope.locality != Locality::Cloud && !scope.ollama_cloud {
         return Consent::Free;
     }
     // A project read is keyed by its owner: it names no repository.
-    let target = login.clone().unwrap_or_else(|| slug.to_string());
-    let (yes, no) = match (&login, foreign) {
-        (Some(login), true) => (
-            format!("{FOREIGN_YES}{login}"),
-            format!("{FOREIGN_NO}{login}"),
+    let target = login.unwrap_or_else(|| match other_repo {
+        true => repo.to_string().to_ascii_lowercase(),
+        false => slug.to_string(),
+    });
+    let (yes, no) = match foreign {
+        true => (
+            format!("{FOREIGN_YES}{target}"),
+            format!("{FOREIGN_NO}{target}"),
         ),
-        _ => (
+        false => (
             format!("github:{target}"),
             format!("github-denied:{target}"),
         ),
@@ -214,13 +229,17 @@ pub(super) fn consent(scope: &TurnScope, call: &GhCall, slug: &Slug) -> Consent 
     let shown = match (&owner, foreign) {
         (Some(owner), true) => format!("{owner} {FOREIGN_NOTE}"),
         (Some(owner), false) => owner.to_string(),
-        _ => slug.to_string(),
+        _ => repo.to_string(),
     };
     match ask_for(&Call::Github(*call), Locality::Cloud) {
         Some(ApprovalAsk::GithubRead { what, .. }) => Consent::Ask(
             Box::new(ApprovalAsk::GithubRead {
                 repo: shown,
-                what,
+                // The prompt never cuts this line, however long the name.
+                what: match other_repo {
+                    true => format!("{what} {OTHER_REPO_NOTE}"),
+                    false => what,
+                },
                 ollama_cloud,
             }),
             yes,
@@ -246,6 +265,185 @@ pub(super) fn recheck_foreign(scope: &TurnScope, yes: &str, no: &str) -> Option<
         .filter(|k| k.starts_with(FOREIGN_YES))
         .count();
     (!allowed.contains(yes) && accepted >= FOREIGN_OWNERS_MAX).then_some(TOO_MANY_OWNERS)
+}
+
+/// The row of the question about the items of a project, a call of its own.
+const ITEMS_ROW: &str = "github";
+/// A repository whose items were accepted with those of a project.
+const PROJECT_REPO: &str = "github-project-repo:";
+/// A repository the question about a project named, whatever the answer.
+const PROJECT_NAMED: &str = "github-project-named:";
+const HOW_TO_ASK: &str = "one question per project and turn; to ask, read the repository with gh_issue_list and its repo, or list the project in a later turn";
+
+/// The items of a project may be of any repository, and another one than
+/// `origin` always asks: before the model reads them, once per project and
+/// turn, inside the limits of [`consent`]. A link of an item counts like an
+/// item. A `y` covers what the question named; the rest is left out. Returns
+/// the reply to show and the note that says what is not in it, and why.
+async fn accepted_items(
+    host: &ToolHost,
+    scope: &TurnScope,
+    call: &GhCall,
+    origin: &Slug,
+    json: String,
+) -> (String, String) {
+    let others = render::other_repos(&json, origin);
+    let GhCall::ProjectItems { number, .. } = *call else {
+        return (json, String::new());
+    };
+    let owner = call.project_owner(origin).map(|o| o.to_string());
+    let project = format!("{}#{number}", owner.unwrap_or_default()).to_ascii_lowercase();
+    let of_project = |repo: &str| format!("{PROJECT_REPO}{project}:{repo}");
+    let accepted = || -> Vec<String> {
+        let allowed = lock_set(&scope.allowed);
+        let yes = |repo: &String| {
+            allowed.contains(&of_project(repo))
+                || (!repo.is_empty() && allowed.contains(&format!("{FOREIGN_YES}{repo}")))
+        };
+        others.iter().filter(|repo| yes(repo)).cloned().collect()
+    };
+    let missing = || -> Vec<String> {
+        let had = accepted();
+        others
+            .iter()
+            .filter(|r| !had.contains(r))
+            .cloned()
+            .collect()
+    };
+    // A repository with no valid name cannot be named, so it is never asked.
+    let new: Vec<String> = missing().into_iter().filter(|r| !r.is_empty()).collect();
+    let (names, shown) = render::named(&new);
+    let named_key = |repo: &str| format!("{PROJECT_NAMED}{project}:{repo}");
+    if !new.is_empty() {
+        let more = new.len() - shown;
+        match ask_items(host, scope, call, &project, &new[..shown], &names, more).await {
+            None => {}
+            Some(yes) => {
+                let mut allowed = lock_set(&scope.allowed);
+                allowed.extend(new[..shown].iter().map(|repo| named_key(repo)));
+                if yes {
+                    allowed.extend(new[..shown].iter().map(|repo| of_project(repo)));
+                }
+            }
+        }
+    }
+    let (json, left) = render::keep_repos(&json, origin, &accepted());
+    if left == render::Left::default() {
+        return (json, String::new());
+    }
+    let count = |n: usize, what: &str| {
+        (n > 0).then(|| format!("{n} {what}{}", if n == 1 { "" } else { "s" }))
+    };
+    let what: Vec<String> = [count(left.items, "item"), count(left.links, "link")]
+        .into_iter()
+        .flatten()
+        .collect();
+    let missing = missing();
+    let allowed = lock_set(&scope.allowed);
+    let told = (missing
+        .iter()
+        .filter(|repo| allowed.contains(&named_key(repo))))
+    .count();
+    let why = if told == missing.len() {
+        "the user did not accept them".to_owned()
+    } else {
+        let some = if told > 0 { "some " } else { "" };
+        let because = if missing.iter().all(String::is_empty) {
+            "GitHub gives no valid name of their repository"
+        } else if allowed.iter().any(|key| key.starts_with(FOREIGN_NO)) {
+            "the user declined another repository in this turn"
+        } else if allowed.contains(&format!("{FOREIGN_ASKED}project:{project}")) {
+            HOW_TO_ASK
+        } else {
+            TOO_MANY_OWNERS
+        };
+        format!("{some}not asked about, {because}")
+    };
+    let what = what.join(" and ");
+    (
+        json,
+        format!("{what} of other repositories left out: {why}"),
+    )
+}
+
+/// Asks for the items of `repos`, with their `names`, on a call of its own, and
+/// says that `more` repositories stay out. `None` with no question: the project
+/// was asked about in this turn, the user declined another repository, or the
+/// limit is reached.
+async fn ask_items(
+    host: &ToolHost,
+    scope: &TurnScope,
+    call: &GhCall,
+    project: &str,
+    repos: &[String],
+    names: &str,
+    more: usize,
+) -> Option<bool> {
+    let (yes, no, asked) = (
+        format!("{FOREIGN_YES}project:{project}"),
+        format!("{FOREIGN_NO}project:{project}"),
+        format!("{FOREIGN_ASKED}project:{project}"),
+    );
+    {
+        let mut allowed = lock_set(&scope.allowed);
+        let count = |prefix: &str| allowed.iter().filter(|k| k.starts_with(prefix)).count();
+        if allowed.contains(&asked)
+            || count(FOREIGN_NO) > 0
+            || count(FOREIGN_ASKED) >= FOREIGN_OWNERS_MAX
+        {
+            return None;
+        }
+        allowed.insert(asked);
+    }
+    let ask = ApprovalAsk::GithubRead {
+        repo: match repos {
+            [one] => one.clone(),
+            _ => format!("{} other repositories", repos.len()),
+        },
+        what: format!(
+            "{} {}: items of {names} {OTHER_REPO_NOTE}{}",
+            call.name(),
+            call.argument(),
+            match more {
+                0 => String::new(),
+                1 => "; 1 more repository stays left out".to_owned(),
+                n => format!("; {n} more repositories stay left out"),
+            }
+        ),
+        ollama_cloud: scope.locality != Locality::Cloud && scope.ollama_cloud,
+    };
+    let id = CallId(host.next.fetch_add(1, Ordering::Relaxed));
+    let pending = scope.approver.ask(id, &ask);
+    let Ok(slot) = scope.events.clone().reserve_owned().await else {
+        return None;
+    };
+    if scope.approver.is_over() {
+        return None;
+    }
+    let announce = StreamEvent::ToolCall {
+        id,
+        name: ITEMS_ROW.to_owned(),
+        summary: clip("items of other repositories?"),
+        approval: Some(Box::new(ask)),
+        restored: Vec::new(),
+        server: None,
+    };
+    if scope.events.send(announce).await.is_err() {
+        return None;
+    }
+    let owed = Owed {
+        id,
+        slot: Some(slot),
+        work: None,
+    };
+    let sent = matches!(pending.await, Answer::Decided(Decision::Sent))
+        && recheck_foreign(scope, &yes, &no).is_none();
+    lock_set(&scope.allowed).insert(if sent { yes } else { no });
+    match sent {
+        true => owed.answer(ToolStatus::Ok, "accepted"),
+        false => owed.answer(ToolStatus::Denied, "left out"),
+    }
+    Some(sent)
 }
 
 /// The environment of `gh`: the inherited one without what could point it at
@@ -468,8 +666,9 @@ fn required_scope(low: &str) -> Option<&'static str> {
 
 /// The fixed sentence for an authentication, scope or repository failure of
 /// `gh`, picked by substrings of its stderr: what to run, never `gh`'s text.
-/// A rate limit is not one of these: it keeps its own cause.
-fn auth_failure(stderr: &str) -> Option<String> {
+/// A rate limit is not one of these: it keeps its own cause. A `project` read
+/// needs `read:project` and is never told to ask for the scope that writes.
+fn auth_failure(stderr: &str, project: bool) -> Option<String> {
     let low = stderr.to_ascii_lowercase();
     let has = |needles: &[&str]| needles.iter().any(|n| low.contains(n));
     if has(&["rate limit", "http 429"]) {
@@ -481,7 +680,11 @@ fn auth_failure(stderr: &str) -> Option<String> {
         "missing scope",
         "missing the scope",
     ]) {
-        return Some(match required_scope(&low) {
+        let scope = match required_scope(&low) {
+            None | Some("project") if project => Some("read:project"),
+            scope => scope,
+        };
+        return Some(match scope {
             Some(scope) => format!(
                 "gh's token lacks the {scope} scope: run gh auth refresh -s {scope} in a shell pane and try again"
             ),
@@ -532,6 +735,9 @@ fn stderr_notice(code: i32, stderr: &str) -> String {
     }
 }
 
+/// What `gh` prints for a project number the owner does not have.
+const NO_PROJECT: &str = "Could not resolve to a ProjectV2 with the number";
+
 /// The fixed sentence for a `gh` that ended badly, and the user's notice with
 /// `gh`'s stderr when it exited badly. The sentence is never `gh`'s own text.
 fn failure(split: &Split, call: &GhCall, slug: &Slug) -> Option<(String, Option<String>)> {
@@ -539,7 +745,7 @@ fn failure(split: &Split, call: &GhCall, slug: &Slug) -> Option<(String, Option<
     let stderr = String::from_utf8_lossy(&split.stderr);
     let number = match *call {
         GhCall::IssueView { number, .. } | GhCall::PrView { number } => Some(number),
-        GhCall::IssueList { .. } | GhCall::ProjectList { .. } => None,
+        _ => None,
     };
     let mut notice = None;
     let sentence = if ended.timed_out {
@@ -547,6 +753,7 @@ fn failure(split: &Split, call: &GhCall, slug: &Slug) -> Option<(String, Option<
     } else if split.over {
         match call {
             GhCall::IssueView { comments: true, .. } => TOO_LARGE_COMMENTS,
+            GhCall::ProjectItems { .. } => TOO_LARGE_ITEMS,
             _ => TOO_LARGE,
         }
         .to_owned()
@@ -556,9 +763,18 @@ fn failure(split: &Split, call: &GhCall, slug: &Slug) -> Option<(String, Option<
         (ended.exit, number, stderr.contains("with the number of"))
     {
         format!("#{n} was not found in {slug}")
-    } else if let (Some(code), Some(auth)) =
-        (ended.exit.filter(|code| *code != 0), auth_failure(&stderr))
+    } else if let (Some(1), GhCall::ProjectItems { number, .. }, true) =
+        (ended.exit, call, stderr.contains(NO_PROJECT))
     {
+        let owner = call.project_owner(slug).map(|o| o.to_string());
+        format!(
+            "project #{number} of {} was not found",
+            owner.unwrap_or_default()
+        )
+    } else if let (Some(code), Some(auth)) = (
+        ended.exit.filter(|code| *code != 0),
+        auth_failure(&stderr, call.is_project()),
+    ) {
         notice = Some(stderr_notice(code, &stderr));
         auth
     } else if stderr.contains("gh auth login") {
@@ -587,8 +803,10 @@ pub(super) async fn run(
     host: &ToolHost,
     scope: &TurnScope,
     call: &GhCall,
-    planned: Planned,
+    mut planned: Planned,
 ) -> (Outcome, ToolStatus, String) {
+    let repo = call.repository(&planned.slug);
+    let origin = std::mem::replace(&mut planned.slug, repo);
     // With no nonce the result cannot be wrapped, so `gh` must not run.
     let Some(nonce) = new_nonce() else {
         return ended(ToolStatus::Error, NO_NONCE.to_owned(), NO_NONCE);
@@ -600,8 +818,8 @@ pub(super) async fn run(
     scope.github_read.store(true, Ordering::Relaxed);
     scope.shell_blocked.store(true, Ordering::Relaxed);
     // A project read names no repository: there is no fork to note.
-    let note = match call {
-        GhCall::ProjectList { .. } => String::new(),
+    let mut note = match call {
+        call if call.is_project() => String::new(),
         _ => fork_note(host, &planned).await,
     };
     let argv = pure::argv(call, &planned.slug);
@@ -609,15 +827,7 @@ pub(super) async fn run(
     if argv.is_empty() {
         return ended(ToolStatus::Error, START_FAILED.to_owned(), START_FAILED);
     }
-    let split = match gh(
-        host,
-        &planned,
-        argv,
-        host.gh.bound,
-        matches!(call, GhCall::ProjectList { .. }),
-    )
-    .await
-    {
+    let split = match gh(host, &planned, argv, host.gh.bound, call.is_project()).await {
         Ok(split) => split,
         Err(_) => return ended(ToolStatus::Error, START_FAILED.to_owned(), START_FAILED),
     };
@@ -627,7 +837,24 @@ pub(super) async fn run(
         }
         return ended(ToolStatus::Error, why.clone(), &why);
     }
-    let json = String::from_utf8_lossy(&split.stdout);
+    let mut json = String::from_utf8_lossy(&split.stdout).into_owned();
+    // The user said yes to a name: GitHub may have followed it to another.
+    if planned.slug != origin {
+        let asked = &planned.slug;
+        match render::moved(&json, asked) {
+            Ok(None) => {}
+            Ok(Some(now)) => {
+                let why = format!(
+                    "{asked} is {now} on GitHub now: nothing was read; ask for {now} by its name"
+                );
+                return ended(ToolStatus::Error, why.clone(), &why);
+            }
+            Err(_) => return ended(ToolStatus::Error, UNREADABLE.to_owned(), UNREADABLE),
+        }
+    }
+    if matches!(call, GhCall::ProjectItems { .. }) {
+        (json, note) = accepted_items(host, scope, call, &origin, json).await;
+    }
     match render::render(&nonce, call, &planned.slug, &note, &json) {
         Ok(out) => ended(ToolStatus::Ok, out.text, &out.summary),
         Err(_) => ended(ToolStatus::Error, UNREADABLE.to_owned(), UNREADABLE),

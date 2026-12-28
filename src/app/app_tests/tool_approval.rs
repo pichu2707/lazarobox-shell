@@ -2705,7 +2705,7 @@ fn a_github_read_prompts_in_every_mode_and_only_a_lowercase_y_accepts() {
         let prompt = a.approval_prompt(id2()).unwrap();
         assert_eq!(
             prompt.target,
-            format!("send GitHub text of o/r to {engine}")
+            format!("send to {engine}: GitHub text of o/r")
         );
         assert_eq!(prompt.command, "gh_pr_view #7");
         // The text is sent to the provider: the wording says "send".
@@ -2719,7 +2719,7 @@ fn a_github_read_prompts_in_every_mode_and_only_a_lowercase_y_accepts() {
 }
 
 // The host fills the repository in before the prompt is drawn; an empty one
-// would show "send GitHub text of  to the engine". Debug builds refuse it.
+// would show "GitHub text of " and no name. Debug builds refuse it.
 #[test]
 #[cfg(debug_assertions)]
 #[should_panic(expected = "repository")]

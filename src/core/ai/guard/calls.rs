@@ -310,10 +310,12 @@ mod tests {
             Call::Github(GhCall::IssueView {
                 number: 1,
                 comments: false,
+                repo: None,
             }),
             Call::Github(GhCall::IssueList {
                 state: State::Open,
                 limit: 5,
+                repo: None,
             }),
             Call::Orchestra(OrchCall::Finish {
                 summary: "s".into(),

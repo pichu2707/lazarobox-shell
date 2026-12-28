@@ -8,7 +8,11 @@ use crate::core::ai::tools::{
 };
 
 fn view(number: u32, comments: bool) -> GhCall {
-    GhCall::IssueView { number, comments }
+    GhCall::IssueView {
+        number,
+        comments,
+        repo: None,
+    }
 }
 fn slug() -> Slug {
     slug_of("https://github.com/o/r").unwrap()
@@ -95,20 +99,21 @@ fn argv_is_the_exact_vector_of_each_call() {
     assert_eq!(
         args(GhCall::IssueList {
             state: State::Closed,
-            limit: 7
+            limit: 7,
+            repo: None
         })
         .join(" "),
-        "issue list --repo github.com/o/r --state closed --limit 8 --json number,title,state,author,labels,updatedAt"
+        "issue list --repo github.com/o/r --state closed --limit 8 --json number,title,state,author,labels,updatedAt,url"
     );
     assert_eq!(
         args(view(12, false)).join(" "),
-        "issue view 12 --repo github.com/o/r --json number,title,state,author,labels,body"
+        "issue view 12 --repo github.com/o/r --json number,title,state,author,labels,body,url"
     );
     assert!(
         args(view(12, true))
             .last()
             .unwrap()
-            .ends_with(",body,comments")
+            .ends_with(",body,url,comments")
     );
     assert_eq!(
         args(GhCall::PrView { number: 9 }).join(" "),
@@ -132,7 +137,13 @@ fn parsed(name: &str, args: Value) -> Result<Call, ToolError> {
 #[test]
 fn the_list_has_defaults_a_closed_state_and_a_clamped_limit() {
     let list = |a| parsed("gh_issue_list", a);
-    let want = |state, limit| Ok(Call::Github(GhCall::IssueList { state, limit }));
+    let want = |state, limit| {
+        Ok(Call::Github(GhCall::IssueList {
+            state,
+            limit,
+            repo: None,
+        }))
+    };
     assert_eq!(list(json!({})), want(State::Open, 20));
     assert_eq!(
         list(json!({"state": "all", "limit": 5})),
@@ -178,7 +189,7 @@ fn a_bad_number_is_refused_and_never_clamped_to_issue_one() {
             );
         }
         assert_eq!(
-            parsed(name, json!({"number": 7, "repo": "o/x"})),
+            parsed(name, json!({"number": 7, "repository": "o/x"})),
             Err(ToolError::ExtraArgument)
         );
     }
@@ -195,7 +206,7 @@ fn a_bad_number_is_refused_and_never_clamped_to_issue_one() {
         Ok(Call::Github(view(7, true)))
     );
     assert_eq!(
-        parsed("gh_issue_list", json!({"repo": "o/x"})),
+        parsed("gh_pr_view", json!({"number": 7, "repo": "o/x"})),
         Err(ToolError::ExtraArgument)
     );
 }
@@ -260,15 +271,16 @@ fn a_call_holds_no_model_text() {
     let call = parsed("gh_issue_view", json!({"number": 3, "comments": true})).unwrap();
     assert_eq!(
         format!("{call:?}"),
-        "Github(IssueView { number: 3, comments: true })"
+        "Github(IssueView { number: 3, comments: true, repo: None })"
     );
 }
 
-const NAMES: [&str; 4] = [
+const NAMES: [&str; 5] = [
     "gh_issue_list",
     "gh_issue_view",
     "gh_pr_view",
     "gh_project_list",
+    "gh_project_item_list",
 ];
 
 fn every_family_but_github() -> FamilySet {
@@ -351,6 +363,7 @@ fn the_schemas_take_only_what_the_validation_allows() {
             "properties": {
                 "comments": {"type": "boolean"},
                 "number": {"type": "integer", "minimum": 1, "maximum": 4294967295u64},
+                "repo": {"type": "string"},
             },
             "required": ["number"],
             "additionalProperties": false,
@@ -370,7 +383,13 @@ fn the_schemas_take_only_what_the_validation_allows() {
             tool.name
         );
         assert_eq!(tool.access, crate::core::ai::tools::Access::Read);
-        assert!(tool.schema["properties"].get("repo").is_none());
+        let takes_repo = ["gh_issue_list", "gh_issue_view"].contains(&&*tool.name);
+        assert_eq!(
+            tool.schema["properties"].get("repo").is_some(),
+            takes_repo,
+            "{}",
+            tool.name
+        );
     }
 }
 
@@ -494,4 +513,147 @@ fn a_project_argv_never_carries_an_empty_owner() {
         owner: Owner::new("acme"),
     };
     assert!(argv(&call, &broken).join(" ").contains("--owner acme "));
+}
+
+// Projects, slice 2: the items of one project.
+fn items(number: u32, owner: Option<&str>, limit: u8) -> GhCall {
+    GhCall::ProjectItems {
+        number,
+        owner: owner.map(|o| Owner::new(o).unwrap()),
+        limit,
+    }
+}
+
+#[test]
+fn the_project_items_take_a_number_an_owner_and_a_clamped_limit() {
+    let list = |a| parsed("gh_project_item_list", a);
+    let want = |call| Ok(Call::Github(call));
+    assert_eq!(list(json!({"number": 4})), want(items(4, None, 30)));
+    assert_eq!(
+        list(json!({"number": 4, "owner": "acme", "limit": 900})),
+        want(items(4, Some("acme"), 100))
+    );
+    assert_eq!(list(json!({})), Err(ToolError::MissingArgument));
+    for bad in [
+        json!({"number": 0}),
+        json!({"number": "4"}),
+        json!({"number": 4, "owner": "@me"}),
+        json!({"number": 4, "owner": "--query"}),
+        json!({"number": 4, "limit": "5"}),
+    ] {
+        assert_eq!(list(bad.clone()), Err(ToolError::WrongType), "{bad}");
+    }
+    assert_eq!(
+        list(json!({"number": 4, "query": "status:Done"})),
+        Err(ToolError::ExtraArgument)
+    );
+}
+
+#[test]
+fn the_project_items_argv_is_fixed_and_the_row_names_the_project() {
+    assert_eq!(
+        args(items(4, None, 30)).join(" "),
+        "project item-list 4 --owner o --format json --limit 30"
+    );
+    let call = items(4, Some("acme"), 7);
+    assert_eq!(
+        args(call).join(" "),
+        "project item-list 4 --owner acme --format json --limit 7"
+    );
+    assert_eq!(call.name(), "gh_project_item_list");
+    assert_eq!(call.argument(), "#4 of acme (max 7)");
+    assert_eq!(items(4, None, 30).argument(), "#4 of origin owner (max 30)");
+    let broken = Slug {
+        owner: String::new(),
+        repo: "r".into(),
+    };
+    assert!(argv(&items(4, None, 30), &broken).is_empty());
+}
+
+// Another repository: `owner/name` and nothing that `gh` could read another way.
+#[test]
+fn a_repo_is_an_owner_and_a_name_and_nothing_else() {
+    let longest = format!("{}/{}", "a".repeat(39), "b".repeat(100));
+    for good in ["acme/x", "A-b/C.d_e-1", "a/.github", &longest] {
+        assert_eq!(Repo::new(good).unwrap().to_string(), good);
+    }
+    for bad in [
+        "",
+        "acme",
+        "/x",
+        "acme/",
+        "acme/x/y",
+        "github.com/acme/x",
+        "https://github.com/acme/x",
+        "ghe.example.com/acme/x",
+        "acme/-x",
+        "-acme/x",
+        "acme/..",
+        "acme/.",
+        "acme/x.git",
+        "acme/x.GIT",
+        "acme/x y",
+        "acme/x\n",
+        " acme/x",
+        "acme/x?y",
+        "acme/x#1",
+        "acme/\u{e9}",
+        "ac\u{200b}me/x",
+        &format!("a/{}", "b".repeat(101)),
+        &format!("{}/x", "a".repeat(40)),
+    ] {
+        assert!(Repo::new(bad).is_none(), "{bad:?}");
+        for (name, mut args) in [
+            ("gh_issue_list", json!({})),
+            ("gh_issue_view", json!({"number": 1})),
+        ] {
+            args["repo"] = json!(bad);
+            assert!(parsed(name, args).is_err(), "{name} {bad:?}");
+        }
+    }
+}
+
+#[test]
+fn the_issue_reads_take_another_repo_and_the_row_names_it() {
+    let list = parsed("gh_issue_list", json!({"repo": "acme/x", "limit": 5})).unwrap();
+    assert_eq!(list.argument(), "open (max 5) in acme/x");
+    let view = parsed(
+        "gh_issue_view",
+        json!({"number": 7, "comments": true, "repo": "acme/x"}),
+    )
+    .unwrap();
+    assert_eq!(view.argument(), "#7 comments in acme/x");
+}
+
+#[test]
+fn a_call_reads_the_repo_it_names_and_else_the_origin() {
+    let call = |repo: &str| GhCall::IssueView {
+        number: 7,
+        comments: false,
+        repo: Repo::new(repo),
+    };
+    assert_eq!(call("acme/x").repository(&slug()).to_string(), "acme/x");
+    // The origin in another case is the origin, spelled as the origin is.
+    assert_eq!(call("O/R").repository(&slug()), slug());
+    assert_eq!(view(7, false).repository(&slug()), slug());
+    let pr = GhCall::PrView { number: 7 };
+    assert_eq!(pr.repository(&slug()), slug());
+}
+
+// The writes go to `origin` alone: no argument of theirs names a repository.
+#[test]
+fn no_write_takes_a_repo() {
+    let all = set().with(Family::Write).with(Family::GithubWrite);
+    let tools = crate::core::ai::tools::registry_with(&[], all);
+    for (name, mut args) in [
+        ("gh_issue_comment", json!({"number": 1, "body": "b"})),
+        ("gh_pr_create", json!({"title": "t", "body": "b"})),
+    ] {
+        let tool = tools.iter().find(|t| t.name == name).unwrap();
+        assert!(tool.schema["properties"].get("repo").is_none(), "{name}");
+        let call = |args: &Value| parse_call_in(name, args, &Qualified::default(), all);
+        assert!(call(&args).is_ok(), "{name}");
+        args["repo"] = json!("acme/x");
+        assert_eq!(call(&args), Err(ToolError::ExtraArgument), "{name}");
+    }
 }
