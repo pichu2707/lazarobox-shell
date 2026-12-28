@@ -1174,3 +1174,51 @@ fn a_tool_behind_a_link_gets_the_folder_it_really_is_in() {
     assert_eq!(tools, [Program::Go]);
     assert!(spec.rx.contains(&install), "{:?}", spec.rx);
 }
+
+/// Aborts a command that wrote `made` and is still running.
+async fn dropped_after_writing(w: &World) {
+    let (task, mut rx) = running(w, "echo x > made; echo up; sleep 30", None);
+    while told(&mut rx).await != ["up"] {}
+    task.abort();
+    let _ = task.await;
+    // The look after a dropped run is taken on its own thread.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+}
+
+#[tokio::test]
+async fn what_a_dropped_run_changed_is_told_at_once() {
+    let w = world();
+    let heard: Arc<Mutex<Vec<String>>> = Arc::default();
+    let into = heard.clone();
+    w.host.tell_files(Arc::new(move |pane, lines| {
+        assert_eq!(pane, key().pane());
+        into.lock().unwrap().extend(lines);
+    }));
+    dropped_after_writing(&w).await;
+    let said = heard.lock().unwrap().join("\n");
+    assert!(said.contains(r#"created "made""#), "{said}");
+    // The model still gets it with the next result; the user is not told twice.
+    let (out, events) = call(&w, User::yes(), line("true")).await;
+    assert!(out.text.contains(r#"created "made""#), "{}", out.text);
+    assert!(!notices(&events).join("\n").contains("made"), "{events:?}");
+}
+
+#[tokio::test]
+async fn a_closed_pane_keeps_nothing_of_a_dropped_run() {
+    let w = world();
+    dropped_after_writing(&w).await;
+    w.host.forget_conversation(key().pane());
+    let (out, events) = call(&w, User::yes(), line("true")).await;
+    assert!(!out.text.contains("made"), "{}", out.text);
+    assert!(!notices(&events).join("\n").contains("made"), "{events:?}");
+}
+
+// Esc after this is no stop: the row must not say the command was killed.
+#[tokio::test]
+async fn the_end_of_the_program_is_told_before_its_files_are_looked_at() {
+    let w = world();
+    let (_, events) = call(&w, User::yes(), line("true")).await;
+    let at = |wanted: fn(&StreamEvent) -> bool| events.iter().position(wanted);
+    let ended = at(|e| matches!(e, StreamEvent::ToolEnded { id } if *id == ROW));
+    assert!(ended.is_some(), "{events:?}");
+}

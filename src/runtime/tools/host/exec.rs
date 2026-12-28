@@ -235,6 +235,9 @@ pub(super) struct Exec {
     /// What runs that were dropped changed, by pane, until a later run tells
     /// it.
     pub(super) left: Arc<Mutex<HashMap<crate::runtime::PaneId, Vec<changes::Report>>>>,
+    /// Told what a dropped run changed as soon as it is known: its turn is
+    /// over and no result carries it to the user.
+    pub(super) tell: Arc<std::sync::OnceLock<Tell>>,
     pub(super) gate: RunGate,
     /// What the jail probe says now.
     pub(super) jail: Box<dyn Fn() -> JailSupport + Send + Sync>,
@@ -257,6 +260,9 @@ pub(super) struct Exec {
     pub(super) commit_unreaped: bool,
 }
 
+/// Takes lines for the chat of a pane, from any thread.
+pub(crate) type Tell = Arc<dyn Fn(crate::runtime::PaneId, Vec<String>) + Send + Sync>;
+
 impl Exec {
     /// The real machine.
     pub(super) fn system() -> Self {
@@ -267,6 +273,7 @@ impl Exec {
             approved: Mutex::default(),
             changed: Mutex::default(),
             left: Arc::default(),
+            tell: Arc::default(),
             gate: RunGate::default(),
             jail: Box::new(crate::runtime::jail::probe),
             helper: std::env::current_exe().and_then(fs::canonicalize).ok(),

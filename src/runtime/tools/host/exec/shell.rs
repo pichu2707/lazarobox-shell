@@ -19,6 +19,7 @@ use crate::core::ai::tools::shell::{
 use crate::runtime::run_check;
 use crate::runtime::tools::changes::{self, Files, Report};
 use crate::runtime::tools::host::Locality;
+use crate::runtime::tools::host::exec::Tell;
 use crate::runtime::tools::host::files::lock_set;
 
 /// Whether `root` has a repository: an empty `.git` is what a killed run left.
@@ -172,15 +173,12 @@ async fn attempt(
     }
     remember(host, scope, &asked, prompted);
     let why = permit.why();
-    // Only the chat's own line has a row to show its lines under. A full
-    // channel drops a telling; the next one holds the last lines anyway.
+    // A full channel drops a telling; the next one holds the last lines
+    // anyway. Only a chat gets here, so there is a row to show them under.
     let events = scope.events.clone();
     let live = move |lines| events.try_send(StreamEvent::ToolLive { id, lines }).is_ok();
-    let live: Option<&LiveSink> = match scope.read_scope {
-        None => Some(&live),
-        Some(_) => None,
-    };
-    let mut done = start(host, permit, asked, now.locked, notices, live).await;
+    let row = (id, &scope.events);
+    let mut done = start(host, permit, asked, now.locked, notices, (&live, row)).await;
     drop(slot);
     if let (Some(why), Ok((end, _))) = (why, &mut done) {
         let note = format!("ran without asking: {why}");
@@ -845,6 +843,7 @@ async fn look(root: PathBuf) -> Result<Files, String> {
 /// Holds the look before a run: a run that is dropped is looked at as it
 /// goes, on a thread of its own, and told by a later one.
 struct Watch {
+    tell: std::sync::Arc<std::sync::OnceLock<Tell>>,
     before: Option<Files>,
     root: PathBuf,
     pane: crate::runtime::PaneId,
@@ -857,10 +856,15 @@ impl Drop for Watch {
             return;
         };
         let (root, pane, left) = (self.root.clone(), self.pane, self.left.clone());
+        let tell = self.tell.clone();
         std::thread::spawn(move || {
             let files = changes::compare(&before, &changes::look(&root));
-            if !files.lines().is_empty() {
+            let lines = files.lines();
+            if !lines.is_empty() {
                 lock_set(&left).entry(pane).or_default().push(files);
+                if let Some(tell) = tell.get() {
+                    tell(pane, lines);
+                }
             }
         });
     }
@@ -873,7 +877,7 @@ async fn start(
     plan: ShellPlan,
     locked: Option<Vec<PathBuf>>,
     notices: &mut Vec<String>,
-    live: Option<&LiveSink>,
+    (live, (id, events)): (&LiveSink, (CallId, &tokio::sync::mpsc::Sender<StreamEvent>)),
 ) -> Result<Done, String> {
     let nonce = new_nonce().ok_or(COULD_NOT)?;
     let helper = host.exec.helper.clone().ok_or(NO_SANDBOX)?;
@@ -963,8 +967,11 @@ async fn start(
         root: watched.clone(),
         pane: plan.key.pane(),
         left: host.exec.left.clone(),
+        tell: host.exec.tell.clone(),
     };
-    let (mut end, ran) = report(host, launch, &nonce, notices, live).await;
+    let (mut end, ran) = report(host, launch, &nonce, notices, Some(live)).await;
+    // From here on a stop kills nothing.
+    let _ = events.send(StreamEvent::ToolEnded { id }).await;
     let after = look(watched).await?;
     let mine = (watch.before.take()).map(|before| changes::compare(&before, &after));
     let earlier = lock_set(&host.exec.left).remove(&plan.key.pane());
@@ -981,7 +988,10 @@ async fn start(
                 .push_str("\nchanged by an earlier command that did not finish:");
         }
         end.0.text.push_str(&note);
-        notices.extend(files.lines());
+        // What was dropped was told as soon as it was known.
+        if !dropped || host.exec.tell.get().is_none() {
+            notices.extend(files.lines());
+        }
     }
     let summary = &end.2;
     if summary.starts_with("exit code 127 ") || summary.starts_with("exit code 126 ") {

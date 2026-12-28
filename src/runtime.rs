@@ -528,6 +528,11 @@ pub async fn run(start_args: crate::core::start::StartArgs) -> io::Result<()> {
         env::var_os("XDG_RUNTIME_DIR").as_deref(),
         store_dir.as_deref(),
     );
+    // What a dropped command changed is said when it is known, turn or none.
+    let files_tx = hub_tx.clone();
+    tool_host.tell_files(Arc::new(move |pane, lines| {
+        let _ = files_tx.blocking_send(AppEvent::FilesLeft(pane, lines));
+    }));
     // The runs of orchestrating panes (D1): worker turns go through the chat's
     // runner, prompt overrides and socket folders. Their events go to the app
     // on their own channel, because a worker can outlive a turn.

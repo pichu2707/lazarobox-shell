@@ -92,6 +92,11 @@ impl ToolHost {
         lock(&self.stages).forget_edited(pane);
     }
 
+    /// Where to say what a dropped run changed; the first one set stays.
+    pub(crate) fn tell_files(&self, tell: super::exec::Tell) {
+        let _ = self.exec.tell.set(tell);
+    }
+
     /// The oldest orphan of `pane` for the user to review, one batch at a
     /// time. A batch the turn never proposed is sealed now, so the model can
     /// no longer add to it. `turn_live`: a turn of the chat still runs, so

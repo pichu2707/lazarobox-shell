@@ -449,6 +449,11 @@ pub enum StreamEvent {
         id: CallId,
         lines: Vec<String>,
     },
+    /// The program of the call `id` is over, its result not there yet: what it
+    /// changed is being looked at. Nothing is left to stop.
+    ToolEnded {
+        id: CallId,
+    },
     /// The end of the call `id`, exactly one per `ToolCall`.
     ToolResult {
         id: CallId,
