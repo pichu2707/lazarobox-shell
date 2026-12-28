@@ -25,7 +25,7 @@ use super::{
 use crate::{
     core::ai::{
         chat::{approval::ApprovalAsk, remote_ask::RemoteAsk},
-        toolchain::{Layout, SYSTEM_RX, Vars, env::scrub, toolchain_spec},
+        toolchain::{Layout, SYSTEM_RX, Vars, env::scrub, toolchain_spec_listed},
         tools::{
             ToolError,
             allow::Program,
@@ -310,7 +310,8 @@ fn find_ssh(path: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
 }
 
 /// Every place a worker can write, as the jails grant them: the root, the git
-/// dirs, the run folders and the caches of every toolchain that is installed.
+/// dirs, the run folders and the shared caches of every toolchain that is
+/// installed (a contained run writes the project's own instead of those).
 /// No config file, socket or program of the network step may lie in one.
 fn writable_places(opened: &Opened) -> Vec<PathBuf> {
     let (ctx, read) = (&opened.ctx, &*opened.read);
@@ -345,7 +346,8 @@ fn writable_places(opened: &Opened) -> Vec<PathBuf> {
             },
             started: Vec::new(),
         };
-        if let Ok(spec) = toolchain_spec(&layout, &|p| crate::runtime::jail::resolve(p)) {
+        let resolve = |p: &std::path::Path| crate::runtime::jail::resolve(p);
+        if let Ok(spec) = toolchain_spec_listed(&layout, &resolve, &crate::runtime::jail::list) {
             places.extend(spec.rwx.into_iter().chain(spec.rw).chain(spec.rw_files));
         }
     }

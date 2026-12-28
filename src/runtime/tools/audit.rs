@@ -73,15 +73,35 @@ const MAY_SCRATCH: &[&str] = &["scratch.rs"];
 
 /// The only `FS_WRITE` names (and `fs::` calls) `scratch.rs` may use.
 /// `remove_dir` removes an empty folder only: the one made to be locked.
-const SCRATCH_WRITE: &[&str] = &[
-    "DirBuilder",
-    "remove_dir",
-    "remove_dir_all",
-    "set_permissions",
-];
+const SCRATCH_WRITE: &[&str] = &["DirBuilder", "remove_dir"];
 
-/// The only `libc::` names `scratch.rs` may use.
-const SCRATCH_LIBC_ALLOWED: &[&str] = &["getpid"];
+/// The only `libc::` names `scratch.rs` may use. It removes a tree through the
+/// descriptors of its folders: without recursion, never following a link.
+const SCRATCH_LIBC_ALLOWED: &[&str] = &[
+    "getpid",
+    "openat",
+    "unlinkat",
+    "renameat",
+    "fchmodat",
+    "fdopendir",
+    "readdir",
+    "closedir",
+    "close",
+    "c_int",
+    "AT_REMOVEDIR",
+    "AT_SYMLINK_NOFOLLOW",
+    "O_RDONLY",
+    "O_DIRECTORY",
+    "O_NOFOLLOW",
+    "O_CLOEXEC",
+    // What is mounted inside a tree is told apart and left where it is.
+    "fstatat",
+    "stat",
+    "syscall",
+    "SYS_openat2",
+    "O_PATH",
+    "EXDEV",
+];
 
 /// The files that may start a process: the spawn core of `run_command`. The
 /// socket bans, the write bans and the `libc` list still hold for them.
@@ -280,7 +300,7 @@ pub const SCRATCH_SIDE: Allow = Allow {
     fs_write: true,
     only: Some(SCRATCH_WRITE),
     libc: SCRATCH_LIBC_ALLOWED,
-    syscall: "",
+    syscall: "SYS_openat2",
 };
 
 /// `git/net.rs`: moves, removes and fills the files of an export.
@@ -1029,15 +1049,17 @@ mod tests {
 
     #[test]
     fn the_scratch_file_may_only_make_and_remove_folders_and_set_their_mode() {
-        let good = "fn f() { DirBuilder::new(); std::fs::remove_dir_all(p); \
-                    std::fs::set_permissions(p, m); libc::getpid(); }";
+        let good = "fn f() { DirBuilder::new(); std::fs::remove_dir(p); libc::unlinkat(a, p, 0); \
+                    libc::renameat(a, p, b, q); libc::fchmodat(a, p, m, 0); libc::getpid(); }";
         assert_eq!(planted(&[("scratch.rs", good)]), Vec::<String>::new());
         for bad in [
             "fn f() { std::fs::write(p, b) }",
             "fn f() { std::fs::remove_file(p) }",
+            "fn f() { std::fs::remove_dir_all(p) }",
+            "fn f() { std::fs::set_permissions(p, m) }",
             "fn f() { std::fs::create_dir(p) }",
             "fn f() { let _ = OpenOptions::new(); }",
-            "fn f() { libc::unlinkat(a, p, 0) }",
+            "fn f() { libc::linkat(a, p, b, q, 0) }",
             "fn f() { libc::getrandom(a, 1, 0) }",
         ] {
             assert!(!file_problems("scratch.rs", bad).is_empty(), "{bad}");

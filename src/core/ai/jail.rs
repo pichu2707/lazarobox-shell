@@ -1241,6 +1241,10 @@ pub struct JailSpec {
     /// cannot be written, moved or unmounted even inside the `rwx` root. Only
     /// with [`contain`](Self::contain): the helper refuses one without it.
     pub locked: Vec<PathBuf>,
+    /// Private folders of the project, each mounted at the path of the cache
+    /// in `cache_onto` at the same place. Needs `contain`.
+    pub cache_from: Vec<PathBuf>,
+    pub cache_onto: Vec<PathBuf>,
 }
 
 /// Whether the jailed program may listen on TCP (Landlock ABI 4+; below that
@@ -1677,6 +1681,8 @@ impl JailArgs {
             ("--rw-file", &self.spec.rw_files),
             ("--rw-except", &self.spec.rw_except),
             ("--lock", &self.spec.locked),
+            ("--cache-from", &self.spec.cache_from),
+            ("--cache-onto", &self.spec.cache_onto),
         ];
         for (flag, paths) in lists {
             for path in paths {
@@ -1782,6 +1788,8 @@ pub fn parse_args(args: &[OsString]) -> Result<JailArgs, ArgError> {
             Some("--rw-file") => &mut spec.rw_files,
             Some("--rw-except") => &mut spec.rw_except,
             Some("--lock") => &mut spec.locked,
+            Some("--cache-from") => &mut spec.cache_from,
+            Some("--cache-onto") => &mut spec.cache_onto,
             _ => return Err(ArgError(ARG_UNKNOWN_FLAG)),
         };
         let path = PathBuf::from(value);

@@ -52,6 +52,21 @@ pub fn resolve(path: &Path) -> Option<PathBuf> {
     std::fs::canonicalize(path).ok()
 }
 
+/// The lister `toolchain_spec_listed` needs: the files and folders in `path`,
+/// links left out.
+pub fn list(path: &Path) -> Option<Vec<(PathBuf, bool)>> {
+    let mut out: Vec<(PathBuf, bool)> = std::fs::read_dir(path)
+        .ok()?
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let kind = entry.file_type().ok()?;
+            (!kind.is_symlink()).then(|| (entry.path(), kind.is_dir()))
+        })
+        .collect();
+    out.sort();
+    Some(out)
+}
+
 /// Runs the helper with the arguments that follow `__jail-exec`. On success
 /// the process image is replaced and this never returns; it returns the exit
 /// status only when the program did not run.
@@ -156,7 +171,7 @@ mod imp {
     use std::ffi::{CStr, CString, OsString};
     use std::fs;
     use std::os::fd::AsRawFd;
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
     use std::os::unix::process::CommandExt;
     use std::path::{Path, PathBuf};
     use std::process::Command;
@@ -209,6 +224,16 @@ mod imp {
         if let JailSupport::Unavailable(off) = support_from_abi(abi) {
             return Err(Failure::NotEnforced(off.text()));
         }
+        if job.spec.cache_from.len() != job.spec.cache_onto.len() {
+            return Err(Failure::NotEnforced(
+                "a cache mount lacks a side".to_owned(),
+            ));
+        }
+        if !job.spec.cache_from.is_empty() && !job.spec.contain {
+            return Err(Failure::NotEnforced(
+                "a cache mount needs the command containment".to_owned(),
+            ));
+        }
         if !job.spec.locked.is_empty() && !job.spec.contain {
             return Err(Failure::NotEnforced(
                 "a locked path needs the command containment".to_owned(),
@@ -223,16 +248,35 @@ mod imp {
                  this kernel has ABI {abi}"
             )));
         }
+        let mut spec = job.spec.clone();
         if job.spec.contain {
             contain(&job.spec).map_err(Failure::NotEnforced)?;
+            spec.rw.extend(pnpm_locks().map_err(Failure::NotEnforced)?);
         } else if job.spec.private_proc {
             private_proc().map_err(Failure::NotEnforced)?;
         }
-        enforce(&job.spec, abi).map_err(Failure::NotEnforced)?;
+        enforce(&spec, abi).map_err(Failure::NotEnforced)?;
         if job.spec.contain {
             keep_to_itself().map_err(Failure::NotEnforced)?;
         }
         launch(&job)
+    }
+
+    /// The folder pnpm 11 and later keep their store locks in, made in the
+    /// empty `/tmp` of a contained command and writable there. One that is
+    /// there already is not this command's, so it gets no rule.
+    fn pnpm_locks() -> Result<Option<PathBuf>, String> {
+        if !fs::symlink_metadata("/tmp").is_ok_and(|meta| meta.is_dir()) {
+            return Ok(None);
+        }
+        // SAFETY: `getuid` cannot fail and touches no memory.
+        let uid = unsafe { libc::getuid() };
+        let folder = PathBuf::from(format!("/tmp/pnpm-store-operation-locks-{uid}"));
+        match fs::DirBuilder::new().mode(0o700).create(&folder) {
+            Ok(()) => Ok(Some(folder)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(None),
+            Err(e) => Err(format!("{}: {e}", folder.display())),
+        }
     }
 
     /// Every descriptor above the standard three closes when the program
@@ -296,7 +340,27 @@ mod imp {
             trial_mount()?;
         }
         if let Some(spec) = command.filter(|spec| !spec.trial) {
-            super::sockets::hide(spec)?;
+            // Before anything is covered, so each side is still where it was.
+            // A cache the user does not have gets its mount point afterwards,
+            // in the cover, so that nothing is made in the home itself.
+            let failed = |path: &Path, e: String| format!("{}: {e}", path.display());
+            let mut shown = spec.clone();
+            let mut missing = Vec::new();
+            for (own, cache) in spec.cache_from.iter().zip(&spec.cache_onto) {
+                let held = held(own).map_err(|e| failed(cache, e))?;
+                if fs::symlink_metadata(cache).is_ok() {
+                    stand_in(&held.1, cache).map_err(|e| failed(cache, e))?;
+                } else {
+                    shown.rw.retain(|path| path != cache);
+                    missing.push((held, cache));
+                }
+            }
+            super::sockets::hide(&shown)?;
+            for ((_own, source), cache) in missing {
+                make_in_cover(spec, cache)
+                    .and_then(|()| stand_in(&source, cache))
+                    .map_err(|e| failed(cache, e))?;
+            }
             let locked = &spec.locked;
             if !locked.is_empty() {
                 let cwd = std::env::current_dir().map_err(|e| format!("working directory: {e}"))?;
@@ -494,6 +558,29 @@ mod imp {
             return Err("a link".to_owned());
         }
         Ok((file, CString::new(name).map_err(|e| e.to_string())?))
+    }
+
+    /// Mounts the folder `own` where `cache` is, so that path leads to the
+    /// project's own files. No link is followed on either side.
+    fn stand_in(source: &CStr, cache: &Path) -> Result<(), String> {
+        let (_cache, target) = held(cache)?;
+        mount(Some(source), &target, None, libc::MS_BIND, None).map_err(|e| e.to_string())
+    }
+
+    /// Makes `folder` only where it lands on the empty home that covers the
+    /// user's: on the same file system as that cover, not in a folder that was
+    /// brought back.
+    fn make_in_cover(spec: &JailSpec, folder: &Path) -> Result<(), String> {
+        let io = |e: std::io::Error| e.to_string();
+        let home = spec.home.as_deref().filter(|home| folder.starts_with(home));
+        let home = home.ok_or("outside the home, so it cannot be made")?;
+        let cover = fs::metadata(home).map_err(io)?.dev();
+        let there = folder.ancestors().find(|a| fs::symlink_metadata(a).is_ok());
+        let there = there.ok_or("no folder above it")?;
+        if fs::symlink_metadata(there).map_err(io)?.dev() != cover {
+            return Err("its folder is not the command's own, so it cannot be made".to_owned());
+        }
+        fs::create_dir_all(folder).map_err(io)
     }
 
     /// Mounts `path` over itself, as writable as it was: a mount point cannot

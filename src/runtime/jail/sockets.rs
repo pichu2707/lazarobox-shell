@@ -27,7 +27,7 @@ const FOLDER_VARS: [&str; 7] = [
     "GOMODCACHE",
 ];
 /// Folders of the home that toolchains reach by name, and that may be links.
-const HOME_NAMES: [&str; 11] = [
+const HOME_NAMES: [&str; 13] = [
     ".cargo/registry",
     ".cargo/git",
     ".rustup",
@@ -39,6 +39,9 @@ const HOME_NAMES: [&str; 11] = [
     ".local/share/pnpm",
     ".nvm",
     ".cache/pre-commit",
+    // A Homebrew prefix in the home: libraries and venvs go through these.
+    ".linuxbrew/opt",
+    ".linuxbrew/etc",
 ];
 /// What tools look up by name in the home and above the project. An empty file
 /// stands where each one is, with no rule that lets it be read: gone, a registry

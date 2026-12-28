@@ -175,25 +175,6 @@ fn deep(base: &Path, levels: usize) -> PathBuf {
 }
 
 #[test]
-fn the_chmod_walk_uses_no_recursion_so_a_deep_tree_cannot_overflow_the_stack() {
-    let parent = tempfile::tempdir().unwrap();
-    let base = parent.path().join("t");
-    std::fs::create_dir(&base).unwrap();
-    let bottom = deep(&base, DEEP);
-    std::fs::set_permissions(&bottom, std::fs::Permissions::from_mode(0o500)).unwrap();
-    // A small stack: one frame per level would not fit in it.
-    let walker = base.clone();
-    std::thread::Builder::new()
-        .stack_size(64 * 1024)
-        .spawn(move || make_removable(&walker))
-        .unwrap()
-        .join()
-        .unwrap();
-    let mode = std::fs::metadata(&bottom).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o700, "the deepest folder was reached");
-}
-
-#[test]
 fn a_deep_read_only_tree_is_removed_by_a_scratch_finish() {
     let parent = tempfile::tempdir().unwrap();
     let scratch = Scratch::unique(parent.path(), "run").unwrap();
@@ -205,36 +186,79 @@ fn a_deep_read_only_tree_is_removed_by_a_scratch_finish() {
     assert!(!path.exists());
 }
 
-#[test]
-fn the_chmod_walk_stops_at_its_depth_bound() {
-    let parent = tempfile::tempdir().unwrap();
-    let bottom = deep(parent.path(), 20);
-    std::fs::set_permissions(&bottom, std::fs::Permissions::from_mode(0o500)).unwrap();
-    walk(parent.path(), 10, usize::MAX);
-    let mode = std::fs::metadata(&bottom).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o500, "past the bound nothing is changed");
-    walk(parent.path(), 100, usize::MAX);
-    let mode = std::fs::metadata(&bottom).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o700);
+/// A chain of `levels` folders named `d` at `top`, built from the bottom with
+/// short paths only: no path can name its deepest folder.
+pub(crate) fn chain(top: &Path, levels: usize) {
+    let next = top.with_file_name("chain-next");
+    for _ in 0..levels {
+        std::fs::create_dir(&next).unwrap();
+        std::fs::rename(top, next.join("d")).unwrap();
+        std::fs::rename(&next, top).unwrap();
+    }
 }
 
+const CHILD: &str = "LAZAROBOX_TEST_DEEP_REMOVAL";
+
+// A program decides how deep a tree is: removing one must need neither a
+// frame nor an open folder per level. In a process of its own, so that the
+// low open-files limit is nobody else's and a crash fails only this test.
 #[test]
-fn the_chmod_walk_stops_at_its_entry_bound() {
-    let parent = tempfile::tempdir().unwrap();
-    for n in 0..30 {
-        let dir = parent.path().join(format!("f{n:02}"));
-        std::fs::create_dir(&dir).unwrap();
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+fn a_tree_deeper_than_any_stack_goes_with_few_open_files() {
+    use std::os::unix::process::CommandExt;
+
+    if std::env::var_os(CHILD).is_none() {
+        let name =
+            "runtime::tools::scratch::tests::a_tree_deeper_than_any_stack_goes_with_few_open_files";
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child.args([name, "--exact", "--nocapture"]).env(CHILD, "1");
+        // SAFETY: `setrlimit` is async-signal-safe.
+        unsafe {
+            child.pre_exec(|| {
+                let few = libc::rlimit {
+                    rlim_cur: 20,
+                    rlim_max: 20,
+                };
+                match libc::setrlimit(libc::RLIMIT_NOFILE, &few) {
+                    0 => Ok(()),
+                    _ => Err(std::io::Error::last_os_error()),
+                }
+            });
+        }
+        let out = child.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && said.contains("1 passed"),
+            "{said}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return;
     }
-    walk(parent.path(), usize::MAX, 10);
-    let changed = (0..30)
-        .filter(|n| {
-            let dir = parent.path().join(format!("f{n:02}"));
-            std::fs::metadata(dir).unwrap().permissions().mode() & 0o777 == 0o700
-        })
-        .count();
-    assert!(changed < 30, "the walk visited every entry");
-    walk(parent.path(), usize::MAX, usize::MAX);
+    let parent = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("kept"), "x").unwrap();
+    let scratch = Scratch::unique(parent.path(), "run").unwrap();
+    let path = scratch.path().to_path_buf();
+    let top = path.join("d");
+    std::fs::create_dir(&top).unwrap();
+    // At the bottom: links out, a file and folders with no permissions.
+    std::os::unix::fs::symlink(outside.path(), top.join("out-folder")).unwrap();
+    std::os::unix::fs::symlink(outside.path().join("kept"), top.join("out-file")).unwrap();
+    std::fs::create_dir_all(top.join("shut/inner")).unwrap();
+    std::fs::write(top.join("shut/inner/f"), "x").unwrap();
+    let mode = |bits| std::fs::Permissions::from_mode(bits);
+    std::fs::set_permissions(top.join("shut/inner"), mode(0)).unwrap();
+    std::fs::set_permissions(top.join("shut"), mode(0)).unwrap();
+    chain(&top, 60_000);
+    std::os::unix::fs::symlink(outside.path(), path.join("link")).unwrap();
+    let left = std::thread::Builder::new()
+        .stack_size(64 * 1024)
+        .spawn(move || scratch.finish())
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(left, Vec::<PathBuf>::new());
+    assert!(!path.exists());
+    assert!(outside.path().join("kept").is_file());
 }
 
 #[test]
@@ -262,4 +286,19 @@ fn a_folder_that_was_there_or_got_content_stays() {
     fs::write(lzr.join("note"), "x").unwrap();
     drop(held);
     assert!(lzr.join("note").is_file());
+}
+
+// Nothing is emptied across a mount point or another file system: only asked
+// here, with `/proc` of the system, and nothing is touched.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_mounted_folder_is_told_from_one_of_the_tree() {
+    let root = std::fs::File::open("/").unwrap();
+    assert!(elsewhere(&root, c"proc"));
+    let parent = tempfile::tempdir().unwrap();
+    std::fs::create_dir(parent.path().join("own")).unwrap();
+    std::fs::write(parent.path().join("file"), "x").unwrap();
+    let parent = std::fs::File::open(parent.path()).unwrap();
+    assert!(!elsewhere(&parent, c"own"));
+    assert!(!elsewhere(&parent, c"file"));
 }
