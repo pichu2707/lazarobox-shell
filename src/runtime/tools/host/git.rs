@@ -48,7 +48,8 @@ use crate::{
 pub(super) const COULD_NOT: &str = "could not run git";
 pub(super) const NOT_A_REPO: &str = "the project is not a git repository";
 /// [`NOT_A_REPO`] for a turn that can create one.
-const NOT_A_REPO_INIT: &str = "the project is not a git repository; call git_init to create one";
+pub(super) const NOT_A_REPO_INIT: &str =
+    "the project is not a git repository; call git_init to create one";
 /// How much of the folder and of the branch an init ask shows.
 const INIT_SHOWN: usize = 200;
 const INIT_NOT_ASKED: &str = "the repository was not the one the user approved; ask again";
@@ -246,7 +247,7 @@ pub(super) async fn plan(
 
 /// `why`, naming `git_init` when the chat's folder can take a repository and
 /// the turn can create one.
-fn or_init(host: &ToolHost, scope: &TurnScope, why: &'static str) -> &'static str {
+pub(super) fn or_init(host: &ToolHost, scope: &TurnScope, why: &'static str) -> &'static str {
     // A plain folder reads as one of these two, by what git finds above it.
     let no_repo = why == NOT_A_REPO || why == REPO_REFUSED;
     if !no_repo || !scope.families.contains(Family::GitStage) {
