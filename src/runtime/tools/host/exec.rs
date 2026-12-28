@@ -29,7 +29,7 @@ use super::{
     gate::{CHAT_BUSY, RunGate},
 };
 use crate::core::ai::chat::approval::NOTE_MARK;
-use crate::core::ai::chat::engine::StreamEvent;
+use crate::core::ai::chat::engine::{CallId, StreamEvent};
 use crate::core::width::cut;
 use crate::runtime::chat::{elf_search_dirs, read_head, read_loader};
 use crate::{
@@ -64,7 +64,7 @@ use crate::{
         integrity::{Change, Kind},
         locked, new_nonce,
         open::{fd_path, hold_beneath},
-        runner::{Job, Uncontained, Unreported, containment, run_jailed},
+        runner::{Job, LiveSink, Uncontained, Unreported, containment, run_jailed_live},
         scratch::Scratch,
         stage::Stages,
     },
@@ -990,8 +990,9 @@ pub(super) async fn run(
     scope: &TurnScope,
     call: &Call,
     asked: Option<Asked>,
+    id: CallId,
 ) -> ((Outcome, ToolStatus, String), Option<Work>) {
-    let (done, ran) = attempt(host, scope, call, asked).await;
+    let (done, ran) = attempt(host, scope, call, asked, id).await;
     let (end, work) = ran.unzip();
     // A worker's command reaches the coordinator through `collect` (W6).
     if let Some(worker) = &scope.read_scope {
@@ -1014,7 +1015,13 @@ pub(super) fn shown(call: &Call) -> (String, String) {
 }
 
 /// [`run`], with how the command ended when it ran.
-async fn attempt(host: &ToolHost, scope: &TurnScope, call: &Call, asked: Option<Asked>) -> Done {
+async fn attempt(
+    host: &ToolHost,
+    scope: &TurnScope,
+    call: &Call,
+    asked: Option<Asked>,
+    id: CallId,
+) -> Done {
     let fail = |why: &str| (ended(ToolStatus::Error, why.to_owned(), why), None);
     // Without a nonce the output cannot be wrapped, so nothing may start.
     let Some(nonce) = new_nonce() else {
@@ -1075,7 +1082,16 @@ async fn attempt(host: &ToolHost, scope: &TurnScope, call: &Call, asked: Option<
     }
     plan.folder = asked.folder;
     let mut notices = Vec::new();
-    let done = go(host, plan, &nonce, &mut notices).await;
+    // Only the chat's own command has a row to show its lines under: a
+    // worker's lines are not told. A full channel drops a telling; the next
+    // one holds the last lines anyway.
+    let events = scope.events.clone();
+    let live = move |lines| events.try_send(StreamEvent::ToolLive { id, lines }).is_ok();
+    let live: Option<&LiveSink> = match scope.read_scope {
+        None => Some(&live),
+        Some(_) => None,
+    };
+    let done = go(host, plan, &nonce, &mut notices, live).await;
     drop(permit);
     for line in notices {
         let _ = scope.events.send(StreamEvent::Notice(line)).await;
@@ -1095,6 +1111,7 @@ async fn go(
     plan: Plan,
     nonce: &str,
     notices: &mut Vec<String>,
+    live: Option<&LiveSink>,
 ) -> Result<Done, String> {
     let Some(helper) = host.exec.helper.clone() else {
         return Err(NO_SANDBOX.to_owned());
@@ -1136,7 +1153,7 @@ async fn go(
     // What the run changed is told on every path, an error included: the
     // watched places are read whatever the program did, and a run that is
     // dropped hands its changes over through the sink.
-    let ran = match run_jailed(job, &*read).await {
+    let ran = match run_jailed_live(job, &*read, live).await {
         Ok(ran) => ran,
         Err(_) => return Ok((failed(COULD_NOT, unreported.drain(), nonce), None)),
     };

@@ -370,3 +370,32 @@ fn with_tools_off_a_new_chat_shows_no_hint() {
     answer(&mut a, id2(), BLOCK);
     assert!(!screen(&a).contains("Ctrl+Space e"));
 }
+
+// Quitting kills the command the chat runs: the quit question names it.
+#[test]
+fn the_quit_prompt_names_the_command_a_chat_runs() {
+    use crate::core::ai::chat::engine::CallId;
+    let mut a = super::github_grant::tools_app();
+    let (turn, _) = super::github_grant::send(&mut a);
+    for event in [
+        StreamEvent::ToolCall {
+            id: CallId(9),
+            name: "run_command".into(),
+            summary: "cargo test".into(),
+            approval: None,
+            restored: Vec::new(),
+            server: None,
+        },
+        StreamEvent::ToolLive {
+            id: CallId(9),
+            lines: Vec::new(),
+        },
+    ] {
+        a.update(AppEvent::Chat(id2(), turn, event));
+    }
+    press(&mut a, "q");
+    assert_eq!(
+        a.status_label(200).as_deref(),
+        Some("Quit? still running: cargo test (y/n)")
+    );
+}

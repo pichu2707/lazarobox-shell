@@ -51,6 +51,8 @@ fn rows(lines: &[Line]) -> Vec<String> {
                 LineKind::ToolAlert => 'X',
                 LineKind::Usage => 'G',
                 LineKind::Queued => 'Q',
+                LineKind::Running => 'N',
+                LineKind::Live => 'O',
                 LineKind::Blank => '_',
             };
             format!("{k}|{}", l.text)

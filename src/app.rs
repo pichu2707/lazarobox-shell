@@ -1954,10 +1954,12 @@ impl App {
     /// columns. Three jobs at most, each shortened to [`JOB_NAME_MAX`]
     /// columns; fewer when they do not fit, then only how many.
     pub fn status_label(&self, room: usize) -> Option<String> {
-        let running: Vec<&str> = self
-            .still_running
-            .iter()
-            .map(String::as_str)
+        // The commands the chats run die with the quit, like the pane jobs.
+        let commands = (self.panes.values())
+            .filter_map(PaneState::chat_state)
+            .filter_map(ChatState::running_command);
+        let running: Vec<&str> = commands
+            .chain(self.still_running.iter().map(String::as_str))
             .chain(self.serving_others.then_some(SHARED_SERVER))
             .collect();
         if self.input == InputMode::Confirm(Confirm::Quit)

@@ -2622,6 +2622,10 @@ impl ChatState {
                 self.tool_call(id, name, summary);
                 Follow::Nothing
             }
+            StreamEvent::ToolLive { id, lines } => {
+                self.tool_live(id, lines, now);
+                Follow::Nothing
+            }
             StreamEvent::ToolResult {
                 id,
                 status,

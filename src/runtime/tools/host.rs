@@ -1532,7 +1532,7 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                 // Only after `y`: the sandbox starts here and nowhere else.
                 (Decision::Sent, call @ Call::RunCommand { .. }) => {
                     denied_command = None;
-                    let (done, work) = exec::run(&host, &scope, &call, asked.take()).await;
+                    let (done, work) = exec::run(&host, &scope, &call, asked.take(), id).await;
                     owed.work = work;
                     done
                 }

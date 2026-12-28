@@ -218,7 +218,12 @@ fn text_that_imitates_a_row_is_plain_answer_text() {
 fn texts_of(state: &ChatState, width: usize) -> Vec<(LineKind, String)> {
     transcript::build(state, width)
         .into_iter()
-        .filter(|l| matches!(l.kind, LineKind::Tool | LineKind::ToolAlert))
+        .filter(|l| {
+            matches!(
+                l.kind,
+                LineKind::Tool | LineKind::ToolAlert | LineKind::Running | LineKind::Live
+            )
+        })
         .map(|l| (l.kind, l.text))
         .collect()
 }
@@ -305,4 +310,129 @@ fn the_locality_of_an_engine_comes_from_its_adapter_kind() {
         assert_eq!(engine::locality(&req.engine), Some(want));
     }
     let _ = ready();
+}
+
+fn live(id: u64, lines: &[&str]) -> StreamEvent {
+    StreamEvent::ToolLive {
+        id: CallId(id),
+        lines: lines.iter().map(|&line| line.to_owned()).collect(),
+    }
+}
+
+/// A turn whose `run_command` runs, started at the instant given back.
+fn running(state: &mut ChatState) -> (u64, std::time::Instant) {
+    let (turn, _) = sent(state, "test it");
+    state.apply(turn, call(1, "run_command", "cargo test"));
+    let start = std::time::Instant::now();
+    state.apply_at(turn, live(1, &[]), start);
+    (turn, start)
+}
+
+#[test]
+fn a_running_command_shows_its_last_lines_until_its_result() {
+    let mut state = chat();
+    let (turn, start) = running(&mut state);
+    state.apply_at(turn, live(1, &["one", "two"]), start + secs(3));
+    let shown = texts_of(&state, 60);
+    let at = shown.iter().position(|(_, t)| t == "  running").unwrap();
+    assert_eq!(shown[at].0, LineKind::Running);
+    assert_eq!(shown[at - 1].1, "» run_command cargo test");
+    assert_eq!(shown[at + 1], (LineKind::Live, "  ┊ one".to_owned()));
+    assert_eq!(shown[at + 2], (LineKind::Live, "  ┊ two".to_owned()));
+    // The time counts from the start, not from the latest lines.
+    assert_eq!(state.live_since(), Some(start));
+    assert_eq!(state.running_command(), Some("cargo test"));
+    state.apply(turn, result(1, ToolStatus::Ok, "exit code 0 after 3.0s"));
+    let done = texts_of(&state, 60);
+    assert!(
+        !done
+            .iter()
+            .any(|(k, _)| matches!(k, LineKind::Running | LineKind::Live))
+    );
+    assert!(
+        done.iter()
+            .any(|(_, t)| t == "  ok: exit code 0 after 3.0s")
+    );
+    assert_eq!((state.live_since(), state.running_command()), (None, None));
+}
+
+#[test]
+fn a_live_line_is_cut_to_a_narrow_pane_with_wide_characters() {
+    let mut state = chat();
+    let (turn, _) = running(&mut state);
+    state.apply(turn, live(1, &["漢字漢字漢字漢字", "a\tb"]));
+    for width in [1, 5, 9, 14] {
+        for (kind, text) in texts_of(&state, width) {
+            if kind == LineKind::Live {
+                assert!(wrap::text_width(&text) <= width.max(5), "{width}: {text:?}");
+                assert!(!text.contains('\t'));
+            }
+        }
+    }
+    let shown = texts_of(&state, 9);
+    assert_eq!(
+        shown.iter().filter(|(k, _)| *k == LineKind::Live).count(),
+        2
+    );
+}
+
+#[test]
+fn a_command_that_is_cancelled_or_cut_by_the_turn_says_it_was_stopped() {
+    for cancels in [true, false] {
+        let mut state = chat();
+        let (turn, _) = running(&mut state);
+        if cancels {
+            state.cancel();
+        } else {
+            state.apply(turn, StreamEvent::Error(ChatError::Interrupted));
+        }
+        assert_eq!(
+            rows(&state)[0].result(),
+            Some((ToolStatus::Error, tool::STOPPED))
+        );
+        assert_eq!(state.live_since(), None);
+    }
+}
+
+#[test]
+fn live_lines_do_not_move_a_scrolled_transcript() {
+    let mut state = chat();
+    let (turn, _) = sent(&mut state, "go");
+    state.apply(turn, delta("alpha\nbravo\ncharlie"));
+    state.apply(turn, call(1, "run_command", "cargo test"));
+    state.apply(turn, live(1, &[]));
+    // The user reads the answer, which stands under the running row.
+    let lines = state.lines(60);
+    let top = lines.iter().position(|l| l.text == "bravo").unwrap();
+    state.set_scroll(transcript::Scroll::Pinned(top));
+    let at = |state: &ChatState| {
+        let transcript::Scroll::Pinned(top) = state.scroll() else {
+            panic!("it follows");
+        };
+        state.lines(60)[top].text.clone()
+    };
+    state.apply(turn, live(1, &["one", "two", "three"]));
+    assert_eq!(at(&state), "bravo");
+    state.apply(turn, result(1, ToolStatus::Ok, "exit code 0"));
+    assert_eq!(at(&state), "bravo");
+    // Above the row nothing moves either.
+    state.set_scroll(transcript::Scroll::Pinned(0));
+    let first = at(&state);
+    state.apply(turn, call(2, "run_command", "ls"));
+    state.apply(turn, live(2, &["x"]));
+    assert_eq!(at(&state), first);
+}
+
+#[test]
+fn live_lines_after_the_result_change_nothing() {
+    let mut state = chat();
+    let (turn, _) = running(&mut state);
+    state.apply(turn, result(1, ToolStatus::Ok, "done"));
+    state.apply(turn, live(1, &["late"]));
+    assert!(!texts_of(&state, 60).iter().any(|(_, t)| t.contains("late")));
+    assert_eq!(state.live_since(), None);
+}
+
+fn secs(n: u64) -> std::time::Duration {
+    std::time::Duration::from_secs(n)
 }

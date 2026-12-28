@@ -439,6 +439,13 @@ pub enum StreamEvent {
         /// `approval` is.
         server: Option<Box<(String, String)>>,
     },
+    /// The command of the call `id` runs: its last lines, cleaned and
+    /// redacted. The first one comes as it starts. It is shown, never stored
+    /// and never sent to a model.
+    ToolLive {
+        id: CallId,
+        lines: Vec<String>,
+    },
     /// The end of the call `id`, exactly one per `ToolCall`.
     ToolResult {
         id: CallId,

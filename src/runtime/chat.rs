@@ -247,6 +247,8 @@ impl Pipe {
             }],
             // A fixed event of the host, with no text.
             StreamEvent::GithubStarted => vec![StreamEvent::GithubStarted],
+            // Cleaned and redacted line by line by the host that ran it.
+            StreamEvent::ToolLive { id, lines } => vec![StreamEvent::ToolLive { id, lines }],
             // The user's own queued text, which the app matches against its
             // queue: it passes as it is.
             StreamEvent::NoteTaken(text) => vec![StreamEvent::NoteTaken(text)],

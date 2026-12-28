@@ -85,10 +85,9 @@ impl Capture {
         // Head: the head and what follows it, cut where the head ends.
         let mut window = self.head.clone();
         window.extend(&self.ahead);
-        let head_end = match secret_start(&window, HEAD) {
-            Some(start) => start,
-            None => HEAD,
-        };
+        // A value after its name can start past the cut: nothing of it is in
+        // the head then.
+        let head_end = secret_start(&window, HEAD).map_or(HEAD, |start| start.min(HEAD));
         // Tail: what precedes it and its first bytes, cut where it starts.
         let window = &ring[..(behind + LOOK).min(ring.len())];
         let tail_start = secret_end(window, behind).unwrap_or(behind);
@@ -391,6 +390,37 @@ mod tests {
         assert_eq!(whole.bytes(), bytewise.bytes());
         assert_eq!(whole.bytes(), odd.bytes());
         assert_eq!(whole.total(), 100_000);
+    }
+
+    // A secret's name before the end of the head and its value after it: the
+    // value starts past the cut, and nothing of it may show.
+    #[test]
+    fn a_value_that_starts_past_the_head_neither_panics_nor_shows() {
+        for before in HEAD - 40..HEAD + 4 {
+            for blanks in [1, 10, 60, 1500] {
+                let mut data = "x".repeat(before);
+                data += &format!(" token={}QQQQWWWW\n", " ".repeat(blanks));
+                data += &"y".repeat(40_000);
+                let text = fed(&[data.as_bytes()]).text();
+                assert!(!text.contains("QQQ"), "{before} {blanks}");
+                assert!(!text.contains("WWW"), "{before} {blanks}");
+            }
+        }
+    }
+
+    // The same at the start of the tail.
+    #[test]
+    fn a_value_at_the_start_of_the_tail_does_not_show() {
+        for after in TAIL - 40..TAIL + 40 {
+            for blanks in [1, 10, 60] {
+                let mut data = "x".repeat(40_000);
+                data += &format!(" token={}QQQQWWWW\n", " ".repeat(blanks));
+                data += &"y".repeat(after);
+                let text = fed(&[data.as_bytes()]).text();
+                assert!(!text.contains("QQQ"), "{after} {blanks}");
+                assert!(!text.contains("WWW"), "{after} {blanks}");
+            }
+        }
     }
 
     #[test]
