@@ -5,7 +5,10 @@
 use super::*;
 use crate::app::tool::TOOLS_OFF;
 use crate::core::{
-    ai::chat::{approval::ApprovalAsk, engine::CallId},
+    ai::{
+        chat::{approval::ApprovalAsk, engine::CallId},
+        tools::registry::Family,
+    },
     tasks::board_view::{self, BoardText},
 };
 
@@ -94,8 +97,9 @@ impl App {
         if !live {
             return Vec::new();
         }
-        // Turned off while the read was on its way: nothing goes.
-        if !self.ai.tools_enabled() {
+        // Turned off while the read was on its way, all tools or the Board
+        // switch: nothing goes.
+        if !self.ai.tools_enabled() || !self.offered_families(pane).contains(Family::Board) {
             return Self::deny(pane, turn, call, TOOLS_OFF);
         }
         // Never silent: a board that could not be read says why in the chat.

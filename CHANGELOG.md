@@ -22,7 +22,7 @@ baseline.
 
 ### Fixed
 
-- **A linked tasks file is refused in a git repository too.** A `.lzr` or `.lzr/tasks.json` that is a link, which a cloned repository can carry, led the task board to another project's tasks. It is now refused on the panel and in the chat, with a line that names it (#929).
+- **A linked tasks file is refused in a git repository too.** A `.lzr` or `.lzr/tasks.json` that is a link, which a cloned repository can carry, led the task board to another project's tasks. It is now refused on the panel and in the chat. **If you linked `.lzr` on purpose, the board stops opening:** replace the link with a real folder; the notice names the link and where the tasks are (#929).
 - **A command stopped just as it starts is stopped cleanly.** A SIGTERM, SIGINT or SIGHUP that reached the Linux sandbox helper before it was ready to pass it on ended the helper instead of the program; it now waits until the helper can.
 - **`go run` works a second time on unchanged code (#1142).** Since Go 1.24 the second run started the program from the build cache, which a command may write and never execute, and failed with `permission denied`. Each `go run` now links the program again into its own temporary folder, reusing the compiled packages.
 

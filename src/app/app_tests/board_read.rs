@@ -11,6 +11,7 @@ use crate::core::{
             approval::ApprovalAsk,
             engine::{CallId, Decision, ToolStatus},
         },
+        config::ToolToggle,
         memory::local::port::{LocalCmd, TasksReply},
     },
     tasks::{
@@ -27,6 +28,7 @@ fn ask(cloud: bool) -> ApprovalAsk {
 
 /// The turn's `board_read` call 1, and the number its load carries.
 fn asked(a: &mut App, turn: u64, cloud: bool) -> u64 {
+    a.ai.set_toggle(ToolToggle::Board, true);
     let effects = announce(a, turn, 1, ask(cloud));
     let [
         Effect::LocalMemory(LocalCmd::TasksLoad {
@@ -235,6 +237,24 @@ fn tools_turned_off_while_the_read_is_on_its_way_stop_it() {
     let (mut a, turn) = live();
     let seq = asked(&mut a, turn, false);
     a.ai.set_tools_enabled(false);
+    let effects = loaded(&mut a, seq, TasksReply::Loaded(store(&["a"])));
+    assert!(
+        matches!(
+            &effects[..],
+            [Effect::ToolDecision {
+                decision: Decision::Denied(_),
+                ..
+            }]
+        ),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn the_board_switch_turned_off_while_the_read_is_on_its_way_stops_it() {
+    let (mut a, turn) = live();
+    let seq = asked(&mut a, turn, false);
+    a.ai.set_toggle(ToolToggle::Board, false);
     let effects = loaded(&mut a, seq, TasksReply::Loaded(store(&["a"])));
     assert!(
         matches!(

@@ -3386,7 +3386,13 @@ mod tests {
                     let TasksReply::Failed(Failure::Io(why)) = reply else {
                         panic!("{reply:?}");
                     };
-                    assert_eq!(why, format!("{named}; refused"));
+                    let at = if file { &target } else { &other };
+                    let next = format!(
+                        "{named}; refused: replace it with a real {}; the tasks are in {}",
+                        if file { "file" } else { "folder" },
+                        at.display()
+                    );
+                    assert_eq!(why, next);
                 }
                 assert_eq!(fs::read(&target).unwrap(), before);
             }
