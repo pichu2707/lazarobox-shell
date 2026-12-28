@@ -1133,12 +1133,60 @@ async fn go(
         .await
         .map_err(|_| COULD_NOT.to_owned())??
     };
+    let launch = Launch {
+        job,
+        private,
+        key_sink: unreported,
+        shown: argv_text,
+        program: Some(program),
+        root,
+        locks,
+        contained,
+        unprotected,
+        offline,
+    };
+    Ok(report(host, launch, nonce, notices).await)
+}
+
+/// A job ready to start, and what its result is told with.
+struct Launch {
+    job: Job,
+    private: Option<(Private, bool)>,
+    /// Where the changes of a dropped run are.
+    key_sink: Unreported,
+    /// The argv as the result shows it.
+    shown: Vec<String>,
+    /// `None` for `run_shell`, which may start any of them.
+    program: Option<Program>,
+    root: PathBuf,
+    /// Whether anything is read-only for this run.
+    locks: bool,
+    contained: bool,
+    unprotected: Option<String>,
+    offline: bool,
+}
+
+/// Runs the job and words its result.
+async fn report(host: &ToolHost, launch: Launch, nonce: &str, notices: &mut Vec<String>) -> Done {
+    let Launch {
+        job,
+        private,
+        key_sink: unreported,
+        shown,
+        program,
+        root,
+        locks,
+        contained,
+        unprotected,
+        offline,
+    } = launch;
+    let read = host.exec.read.clone();
     // What the run changed is told on every path, an error included: the
     // watched places are read whatever the program did, and a run that is
     // dropped hands its changes over through the sink.
     let ran = match run_jailed(job, &*read).await {
         Ok(ran) => ran,
-        Err(_) => return Ok((failed(COULD_NOT, unreported.drain(), nonce), None)),
+        Err(_) => return (failed(COULD_NOT, unreported.drain(), nonce), None),
     };
     let mut changes = ran.changes;
     changes.extend(unreported.drain());
@@ -1151,13 +1199,13 @@ async fn go(
             .iter()
             .fold(why, |why, word| why.trim_start_matches(word));
         let why = format!("{NOT_ENFORCED}: {}", cut(&visible(why), REASON_SHOWN));
-        return Ok((failed(&why, changes, nonce), None));
+        return (failed(&why, changes, nonce), None);
     }
     if contained {
         host.exec.contained.store(true, Ordering::Relaxed);
     }
     let capture = &ran.done.capture;
-    let outcome = RunOutcome::new(argv_text, ran.done.ended, capture, ran.done.duration);
+    let outcome = RunOutcome::new(shown, ran.done.ended, capture, ran.done.duration);
     let mut text = outcome.render(nonce, capture);
     let summary = text.lines().next().unwrap_or_default().to_owned();
     if let Some(note) = changes_note(&changes, nonce) {
@@ -1172,7 +1220,7 @@ async fn go(
         notices.push(SERVICES_NOTE.to_owned());
     }
     if !contained
-        && program == Program::Go
+        && program.is_none_or(|program| program == Program::Go)
         && !summary.starts_with("exit code 0 ")
         && text.contains("go/pkg/mod")
         && text.contains("permission denied")
@@ -1200,7 +1248,13 @@ async fn go(
         if stopped {
             notices.push(LOCKED_NOTE.to_owned());
         }
-        if let Some(note) = locked::hooks_note(&root, program)
+        let hooks = match program {
+            Some(program) => locked::hooks_note(&root, program),
+            None => [Program::Cargo, Program::Npm]
+                .into_iter()
+                .find_map(|program| locked::hooks_note(&root, program)),
+        };
+        if let Some(note) = hooks
             && host
                 .exec
                 .hooks_told
@@ -1272,7 +1326,7 @@ async fn go(
         facts: outcome.facts(),
         tail: outcome.digest,
     };
-    Ok((ended(ToolStatus::Ok, text, &summary), Some((end, work))))
+    (ended(ToolStatus::Ok, text, &summary), Some((end, work)))
 }
 
 /// An error result that still says what the run changed.
@@ -1310,7 +1364,7 @@ fn private_caches(
     base: Option<PathBuf>,
     (root, tmp): (&Path, &Path),
     (home, cargo_home): (&Path, &Path),
-    tool: Program,
+    cargo: bool,
     wanted: bool,
 ) -> Result<Option<Private>, String> {
     if !spec.contain {
@@ -1319,7 +1373,7 @@ fn private_caches(
     let resolve = |p: &Path| crate::runtime::jail::resolve(p);
     let mut shared = private_grants(spec, tmp, home, cargo_home, &resolve);
     // cargo cannot make these in the home: the helper does, in its cover.
-    if tool == Program::Cargo && cargo_home.starts_with(home) {
+    if cargo && cargo_home.starts_with(home) {
         let folders = ["registry", "git"].map(|name| cargo_home.join(name));
         for folder in folders {
             if fs::symlink_metadata(&folder)
@@ -1424,6 +1478,59 @@ fn pnpm_store(home: &Path, root: &Path, private: &Private) -> Vec<(OsString, OsS
         .into()
 }
 
+/// Gives a run the project's own caches for `tools`: mounted over the user's,
+/// or named by a variable where the user has none. The `bool` says that no
+/// package is in them yet.
+fn caches_for(
+    read: &(dyn Fn(&str) -> Option<OsString> + Sync),
+    home: &Path,
+    spec: &mut JailSpec,
+    build_env: &mut Vec<(OsString, OsString)>,
+    caches: Option<PathBuf>,
+    (root, tmp): (&Path, &Path),
+    tools: &[Program],
+) -> Result<Option<(Private, bool)>, String> {
+    // Its real path: what is missing in it is made and mounted by that name.
+    let cargo_home = read("CARGO_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".cargo"));
+    let cargo_home = fs::canonicalize(&cargo_home).unwrap_or(cargo_home);
+    let mut missing: Vec<(&str, &str)> = tools
+        .iter()
+        .flat_map(|tool| missing_caches(read, home, *tool, spec.contain))
+        .collect();
+    missing.dedup();
+    let private = private_caches(
+        spec,
+        caches,
+        (root, tmp),
+        (home, &cargo_home),
+        tools.contains(&Program::Cargo),
+        !missing.is_empty(),
+    )?;
+    for (name, place) in missing {
+        let under = private.as_ref().map_or(tmp, |p| &p.folder);
+        let last = Path::new(place).file_name().unwrap_or_default();
+        let own =
+            caches::extra(under, last).map_err(|why| format!("{NO_CACHES}: {why}: {under:?}"))?;
+        spec.rw.push(own.clone());
+        build_env.push((name.into(), own.into_os_string()));
+    }
+    if let Some(private) = &private
+        && tools.contains(&Program::Pnpm)
+    {
+        build_env.extend(pnpm_store(home, root, private));
+    }
+    // Asked before the run: a failed one may leave something behind.
+    let cold = private.as_ref().is_some_and(|private| {
+        let holds: Vec<PathBuf> = (tools.iter())
+            .flat_map(|tool| package_folders(*tool, private))
+            .collect();
+        !holds.is_empty() && !holds.iter().any(|folder| caches::holds_files(folder))
+    });
+    Ok(private.map(|private| (private, cold)))
+}
+
 /// Builds the job: the scratch folder, the program found on the scrubbed
 /// `PATH`, and the sandbox rules. Reads and makes folders: blocking.
 fn job(
@@ -1453,42 +1560,19 @@ fn job(
         spec.home = Some(home.clone());
         spec.locked = locked;
     }
-    // Its real path: what is missing in it is made and mounted by that name.
-    let cargo_home = read("CARGO_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".cargo"));
-    let cargo_home = fs::canonicalize(&cargo_home).unwrap_or(cargo_home);
-    let missing = missing_caches(read, &home, tool, spec.contain);
-    let private = private_caches(
+    let private = caches_for(
+        read,
+        &home,
         &mut spec,
+        &mut build_env,
         caches,
         (&plan.folder.root, scratch.path()),
-        (&home, &cargo_home),
-        tool,
-        !missing.is_empty(),
+        &[tool],
     )?;
-    for (name, place) in missing {
-        let under = private.as_ref().map_or(scratch.path(), |p| &p.folder);
-        let last = Path::new(place).file_name().unwrap_or_default();
-        let own =
-            caches::extra(under, last).map_err(|why| format!("{NO_CACHES}: {why}: {under:?}"))?;
-        spec.rw.push(own.clone());
-        build_env.push((name.into(), own.into_os_string()));
-    }
-    if let Some(private) = &private
-        && tool == Program::Pnpm
-    {
-        build_env.extend(pnpm_store(&home, &plan.folder.root, private));
-    }
-    // Asked before the run: a failed one may leave something behind.
-    let cold = private.as_ref().is_some_and(|private| {
-        let holds = package_folders(tool, private);
-        !holds.is_empty() && !holds.iter().any(|folder| caches::holds_files(folder))
-    });
     let job = Job {
         helper,
         spec,
-        tool,
+        tool: Some(tool),
         program,
         argv: plan.request.args.iter().map(OsString::from).collect(),
         root: plan.folder.root,
@@ -1499,7 +1583,7 @@ fn job(
         build_env,
         unreported,
     };
-    Ok((job, private.map(|private| (private, cold))))
+    Ok((job, private))
 }
 
 /// The program found on the scrubbed `PATH`, that environment and the rules

@@ -2152,7 +2152,7 @@ async fn a_run_from_a_project_under_the_home_is_contained_end_to_end() {
         let job = runner::Job {
             helper: helper.clone(),
             spec,
-            tool: Program::Npm,
+            tool: Some(Program::Npm),
             program: shell.clone(),
             argv: [
                 "-c",
@@ -2388,7 +2388,7 @@ async fn a_shared_go_cache_takes_modules_and_no_toolchain() {
     let job = runner::Job {
         helper: PathBuf::from(env!("CARGO_BIN_EXE_lazarobox-shell")),
         spec,
-        tool: Program::Npm,
+        tool: Some(Program::Npm),
         program: shell,
         argv: ["-c", &script].map(OsString::from).to_vec(),
         root: root.clone(),

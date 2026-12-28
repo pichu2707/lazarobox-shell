@@ -55,7 +55,8 @@ pub struct Job {
     pub helper: PathBuf,
     /// The rules for the run (`toolchain_spec`); [`profile`] adds the rest.
     pub spec: JailSpec,
-    pub tool: Program,
+    /// `None` for `run_shell`: the program is bash, not one tool.
+    pub tool: Option<Program>,
     /// The canonical program and its argv (the allow-list already judged them).
     pub program: PathBuf,
     pub argv: Vec<OsString>,
@@ -432,12 +433,18 @@ pub async fn run_jailed(
     // The user's git config is not granted, and git dies on one it cannot
     // read: a test that makes its own repository would fail.
     env.push(("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()));
-    if job.tool == Program::Bun {
+    // A shell command line may start any of the tools.
+    if job.tool.is_none_or(|tool| tool == Program::Bun) {
         env.extend(crate::core::ai::toolchain::env::bun(&tmp));
     }
     // `go run` and `go test` execute what they build, and the private TMPDIR
     // never executes: they get a folder under the `rwx` root.
-    if job.tool == Program::Go {
+    let go = match job.tool {
+        Some(tool) => tool == Program::Go,
+        None => (job.argv.last())
+            .is_some_and(|line| line.to_string_lossy().split_whitespace().any(|w| w == "go")),
+    };
+    if go {
         let gotmp = Scratch::unique(&job.root, ".lbx-gotmp")?;
         env.push((OsString::from("GOTMPDIR"), gotmp.path().into()));
         cleanup.0.push(gotmp);
@@ -446,7 +453,7 @@ pub async fn run_jailed(
         min_abi: None,
         // The proxies (`cargo`, `go`) run under their own name, whatever they
         // canonicalize to.
-        arg0: Some(OsString::from(job.tool.name())),
+        arg0: Some(OsString::from(job.tool.map_or("bash", Program::name))),
         spec: profile(job.spec),
         program: job.program,
         argv: job.argv,
