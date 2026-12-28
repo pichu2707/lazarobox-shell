@@ -14,9 +14,17 @@ baseline.
 
 - **A chat can read the task board.** With the new **Board** switch of the Tools tab (`board = true` in `[ai.tools]`, off by default), the `board_read` tool gives a chat the tasks of its folder's board: state, notes, branch, dependencies, what is blocked and the agents of each. It only reads, works with the board closed, asks first on a cloud engine (an Ollama `*-cloud` model gets it unasked until the conversation reads GitHub text, as with files), and leaves auto-run as it was: task text is marked as untrusted data, as the text of a project file is. Workers and the coordinator never get it (#929).
 
+### Changed
+
+- **Limits of a contained command.** On Linux 5.14 or later it has at most 4096 processes and threads at once.
+- **An empty `.git` folder is removed.** In the project's root it is no repository: it goes after a command, and Go then gets `-buildvcs=false` (your `GOFLAGS` stay).
+- **More files count as build files.** Lockfiles, the settings of the Rust, Node, Python and Go tools and of the test runners, `.npmrc`, `.yarnrc`, `binding.gyp`, `GNUmakefile`, `*.config.*`, `.*rc` files and `tsconfig*.json` now carry the warning in the batch review, and a batch with one of them always opens it.
+
 ### Fixed
 
 - **A linked tasks file is refused in a git repository too.** A `.lzr` or `.lzr/tasks.json` that is a link, which a cloned repository can carry, led the task board to another project's tasks. It is now refused on the panel and in the chat, with a line that names it (#929).
+- **A command stopped just as it starts is stopped cleanly.** A SIGTERM, SIGINT or SIGHUP that reached the Linux sandbox helper before it was ready to pass it on ended the helper instead of the program; it now waits until the helper can.
+- **`go run` works a second time on unchanged code (#1142).** Since Go 1.24 the second run started the program from the build cache, which a command may write and never execute, and failed with `permission denied`. Each `go run` now links the program again into its own temporary folder, reusing the compiled packages.
 
 ## [1.68.0] - 2026-12-28
 

@@ -66,6 +66,9 @@ pub struct ChatRequest {
     /// model ask for a file read; no adapter does, so the bytes an engine
     /// receives do not depend on it.
     pub github_read: bool,
+    /// The GitHub block still holds: read and not lifted. `run_shell` goes by
+    /// it.
+    pub shell_blocked: bool,
     /// Local-only mode was on when the app built the turn. Only the runtime
     /// reads it, to start just the `local = true` MCP servers; no adapter
     /// does, so the bytes an engine receives do not depend on it.

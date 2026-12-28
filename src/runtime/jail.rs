@@ -251,6 +251,7 @@ mod imp {
         let mut spec = job.spec.clone();
         if job.spec.contain {
             contain(&job.spec).map_err(Failure::NotEnforced)?;
+            limit_processes().map_err(Failure::NotEnforced)?;
             spec.rw.extend(pnpm_locks().map_err(Failure::NotEnforced)?);
         } else if job.spec.private_proc {
             private_proc().map_err(Failure::NotEnforced)?;
@@ -334,7 +335,10 @@ mod imp {
         // The program's wait status, told by the PID 1: it cannot end by a
         // signal itself, so its own exit cannot carry one.
         let [read, write] = pipe()?;
-        enter_namespaces(read, write)?;
+        // A signal to relay that arrives before the handler is there waits for
+        // it, instead of ending the helper.
+        let mask = hold_relayed();
+        enter_namespaces(read, write, &mask)?;
         mount_proc(data).map_err(|e| denied("proc (a private one needs Linux 5.8)", &e))?;
         if command.is_some() {
             trial_mount()?;
@@ -377,8 +381,11 @@ mod imp {
         // SAFETY: the process has one thread, so the child may go on freely.
         match unsafe { libc::fork() } {
             -1 => Err(denied("fork", &std::io::Error::last_os_error())),
-            0 => Ok(()),
-            program => relay_exit(program, Relay::Tell(write)),
+            0 => {
+                set_mask(&mask);
+                Ok(())
+            }
+            program => relay_exit(program, Relay::Tell(write), &mask),
         }
     }
 
@@ -398,7 +405,11 @@ mod imp {
     /// exec'd later keeps no capability: a helper run as root is refused,
     /// since the identity map would keep its capabilities inside the
     /// namespace.
-    fn enter_namespaces(read: libc::c_int, write: libc::c_int) -> Result<(), String> {
+    fn enter_namespaces(
+        read: libc::c_int,
+        write: libc::c_int,
+        mask: &libc::sigset_t,
+    ) -> Result<(), String> {
         // SAFETY: plain syscalls; the helper is single-threaded here.
         let (uid, gid, real_uid) = unsafe { (libc::geteuid(), libc::getegid(), libc::getuid()) };
         if uid == 0 || real_uid == 0 {
@@ -448,7 +459,7 @@ mod imp {
                 unsafe { libc::close(ends[0]) };
                 // SAFETY: closes the descriptor this process owns.
                 unsafe { libc::close(write) };
-                relay_exit(child, Relay::Hear(read))
+                relay_exit(child, Relay::Hear(read), mask)
             }
         }
     }
@@ -693,10 +704,32 @@ mod imp {
         Tell(libc::c_int),
     }
 
+    /// Blocks the signals [`relay_exit`] forwards and returns the mask of
+    /// before.
+    fn hold_relayed() -> libc::sigset_t {
+        // SAFETY: both sets are initialized before they are read, and these
+        // calls cannot fail with these arguments.
+        unsafe {
+            let mut held: libc::sigset_t = std::mem::zeroed();
+            let mut before: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut held);
+            for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+                libc::sigaddset(&mut held, sig);
+            }
+            libc::sigprocmask(libc::SIG_BLOCK, &held, &mut before);
+            before
+        }
+    }
+
+    fn set_mask(mask: &libc::sigset_t) {
+        // SAFETY: a set the kernel filled, in a process with one thread.
+        unsafe { libc::sigprocmask(libc::SIG_SETMASK, mask, std::ptr::null_mut()) };
+    }
+
     /// Waits for `child` and ends as it ended: its exit code, or the same
     /// signal (see [`Relay`]). Forwards SIGTERM, SIGINT and SIGHUP meanwhile,
     /// and reaps whatever else is left to it. Never returns.
-    fn relay_exit(child: libc::pid_t, relay: Relay) -> ! {
+    fn relay_exit(child: libc::pid_t, relay: Relay, mask: &libc::sigset_t) -> ! {
         CHILD.store(child, std::sync::atomic::Ordering::Relaxed);
         for (sig, handler) in [
             (libc::SIGTERM, forward as extern "C" fn(libc::c_int)),
@@ -707,6 +740,7 @@ mod imp {
             // SAFETY: the handlers only call async-signal-safe functions.
             unsafe { libc::signal(sig, handler as libc::sighandler_t) };
         }
+        set_mask(mask);
         let mut status = 0;
         loop {
             // SAFETY: `status` is a valid int that outlives the call.
@@ -780,6 +814,58 @@ mod imp {
         Err(Failure::Exec(job.program.display().to_string(), error))
     }
 
+    /// The most processes and threads of a contained command.
+    const PROCESSES: u64 = 4096;
+
+    /// Bounds the processes of the new user namespace. Since Linux 5.14 the
+    /// kernel counts them per namespace (`ucounts`), so the user's own do not
+    /// count; before that the count is the user's everywhere, and no limit is
+    /// set. Called after `unshare`: before it, this would bound the user.
+    fn limit_processes() -> Result<(), String> {
+        // SAFETY: an all-zero `utsname` is valid, and `uname` only fills it.
+        let mut name: libc::utsname = unsafe { std::mem::zeroed() };
+        // SAFETY: `name` outlives the call.
+        if unsafe { libc::uname(&mut name) } != 0 {
+            return Ok(());
+        }
+        // SAFETY: the kernel ends `release` with a zero byte.
+        let release = unsafe { std::ffi::CStr::from_ptr(name.release.as_ptr()) };
+        let mut parts = (release.to_str().unwrap_or_default())
+            .split(|c: char| !c.is_ascii_digit())
+            .map(|part| part.parse::<u32>().unwrap_or(0));
+        let version = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+        if version < (5, 14) {
+            return Ok(());
+        }
+        set_limit(libc::RLIMIT_NPROC, PROCESSES)
+    }
+
+    /// Sets both bounds of one limit of this process.
+    fn set_limit(resource: libc::__rlimit_resource_t, value: u64) -> Result<(), String> {
+        // A value this platform cannot hold is an error, never "no limit".
+        let value = libc::rlim_t::try_from(value).map_err(|_| RLIMIT_REASON.to_owned())?;
+        let mut current = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `current` is a valid struct that outlives the call.
+        if unsafe { libc::getrlimit(resource, &mut current) } != 0 {
+            return Err(RLIMIT_REASON.to_owned());
+        }
+        // A hard limit the parent already lowered stays: raising it is
+        // EPERM, and the lower bound is the stricter one anyway.
+        let value = value.min(current.rlim_max);
+        let rlim = libc::rlimit {
+            rlim_cur: value,
+            rlim_max: value,
+        };
+        // SAFETY: `rlim` is a valid, initialized struct that outlives the call.
+        if unsafe { libc::setrlimit(resource, &rlim) } != 0 {
+            return Err(RLIMIT_REASON.to_owned());
+        }
+        Ok(())
+    }
+
     /// Sets the spec's resource limits (soft and hard) on this process, so the
     /// program inherits them through `exec`.
     fn set_limits(spec: &JailSpec) -> Result<(), String> {
@@ -789,27 +875,7 @@ mod imp {
                 Limit::FileSize => libc::RLIMIT_FSIZE,
                 Limit::CpuSeconds => libc::RLIMIT_CPU,
             };
-            // A value this platform cannot hold is an error, never "no limit".
-            let value = libc::rlim_t::try_from(*value).map_err(|_| RLIMIT_REASON.to_owned())?;
-            let mut current = libc::rlimit {
-                rlim_cur: 0,
-                rlim_max: 0,
-            };
-            // SAFETY: `current` is a valid struct that outlives the call.
-            if unsafe { libc::getrlimit(resource, &mut current) } != 0 {
-                return Err(RLIMIT_REASON.to_owned());
-            }
-            // A hard limit the parent already lowered stays: raising it is
-            // EPERM, and the lower bound is the stricter one anyway.
-            let value = value.min(current.rlim_max);
-            let rlim = libc::rlimit {
-                rlim_cur: value,
-                rlim_max: value,
-            };
-            // SAFETY: `rlim` is a valid, initialized struct that outlives the call.
-            if unsafe { libc::setrlimit(resource, &rlim) } != 0 {
-                return Err(RLIMIT_REASON.to_owned());
-            }
+            set_limit(resource, *value)?;
         }
         Ok(())
     }
