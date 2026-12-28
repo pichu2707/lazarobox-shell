@@ -1645,8 +1645,8 @@ mod limit;
 pub(crate) use git::locate_git;
 mod orphan;
 mod review;
-#[cfg(test)]
 #[cfg(target_os = "linux")]
+#[cfg(test)]
 mod shell_tests;
 
 #[cfg(test)]
