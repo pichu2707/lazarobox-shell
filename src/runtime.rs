@@ -25,7 +25,6 @@ pub mod ai_detect;
 pub mod anim;
 mod auto_type;
 pub mod bounded_read;
-#[cfg(target_os = "linux")]
 pub mod caches;
 pub mod chat;
 pub mod chat_store;
