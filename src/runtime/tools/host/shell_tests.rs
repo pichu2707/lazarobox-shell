@@ -977,3 +977,34 @@ async fn a_change_while_the_github_read_is_told_runs_nothing() {
     assert!(!w.proj.join("sub/made").exists() && !w.proj.join("old/made").exists());
     drain.abort();
 }
+
+// A `go` that `PATH` reaches by a link, installed outside the system folders:
+// its own install is granted, as `run_command` grants it.
+#[test]
+fn a_tool_behind_a_link_gets_the_folder_it_really_is_in() {
+    let w = world();
+    let base = std::fs::canonicalize(w.base()).unwrap();
+    let install = base.join("toolcache/go/1.0/x64");
+    script(&install.join("bin/go"), "#!/bin/sh\n");
+    std::fs::create_dir_all(base.join("links")).unwrap();
+    std::os::unix::fs::symlink(install.join("bin/go"), base.join("links/go")).unwrap();
+    std::fs::create_dir_all(base.join("t")).unwrap();
+    let path = format!("{}:/usr/bin:/bin", base.join("links").display());
+    let home = w.home.clone();
+    let read = move |name: &str| match name {
+        "PATH" => Some(std::ffi::OsString::from(&path)),
+        "HOME" => Some(home.clone().into()),
+        _ => None,
+    };
+    let root = std::fs::canonicalize(&w.proj).unwrap();
+    let ((spec, ..), tools) = shell::sandbox_of(
+        &read,
+        Some(w.home.clone().into()),
+        &root,
+        &base.join("t"),
+        &[Program::Go],
+    )
+    .unwrap();
+    assert_eq!(tools, [Program::Go]);
+    assert!(spec.rx.contains(&install), "{:?}", spec.rx);
+}
