@@ -133,6 +133,14 @@ mod tests {
         // SAFETY: both descriptors are valid out pointers; the rest is unset.
         let made = unsafe { libc::openpty(&mut host, &mut side, none, none.cast(), none.cast()) };
         assert_eq!(made, 0);
+        for fd in [host, side] {
+            // A child of another test must not keep the terminal open.
+            // SAFETY: a flag on a descriptor just opened.
+            assert_eq!(
+                unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) },
+                0
+            );
+        }
         // SAFETY: just opened, and owned by nobody else.
         unsafe { (OwnedFd::from_raw_fd(host), OwnedFd::from_raw_fd(side)) }
     }
