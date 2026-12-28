@@ -75,6 +75,7 @@ fn probe(a: &mut App, after: u64, t0: u64) -> Vec<Effect> {
 
 fn report(end: End) -> RunReport {
     RunReport {
+        on: None,
         number: 1,
         end,
         cwd: Some((LAUNCH.into(), CwdSource::Proc)),

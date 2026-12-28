@@ -605,6 +605,7 @@ mod tests {
 
     fn report() -> Box<RunReport> {
         Box::new(RunReport {
+            on: None,
             number: 2,
             end: End::Settled,
             cwd: None,

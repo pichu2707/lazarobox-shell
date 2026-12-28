@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use crate::core::ai::tools::remote::Remote;
 use crate::core::ai::tools::shell::Effects;
 use crate::core::ai::{
     chat::{
@@ -74,10 +75,12 @@ pub const QUEUE_FULL: &str = "approval queue full";
 /// The outcome line of a run action that was declined or withdrawn.
 pub const RUN_CANCELLED: &str = "cancelled";
 
-/// The outcome line of a command typed into pane `number`, with why it was
-/// not run when `y` in `run` mode could not run it.
-pub fn run_sent_line(number: usize, not_run: Option<&str>) -> String {
-    let line = format!("sent to pane {number}; press Enter there to run it");
+/// The outcome line of a command typed into pane `number`, with the other
+/// machine the pane is on, and why it was not run when `y` in `run` mode could
+/// not run it.
+pub fn run_sent_line(number: usize, on: Option<&Remote>, not_run: Option<&str>) -> String {
+    let on = on.map_or(String::new(), |on| format!(" (on {on})"));
+    let line = format!("sent to pane {number}{on}; press Enter there to run it");
     match not_run {
         Some(why) => format!("{line} (not run: {why})"),
         None => line,
@@ -946,6 +949,9 @@ pub const HALF_TYPED: &str = "the pane has a half-typed line";
 /// Why `y` in `run` mode types a command instead of running it: one Enter
 /// cannot end a multi-line paste, and its output has no single echo row.
 pub const MULTI_LINE: &str = "a multi-line command is typed, not run";
+/// Why a run was not written: the pane is on a machine the question did not
+/// name, so it is asked again.
+pub const TURNED_REMOTE: &str = "the pane turned remote before the command could run";
 /// Why a run was not written: a program owns the terminal.
 pub const BUSY: &str = "the pane is running a program";
 /// The reasons that are the state of the pane, true only while it lasts.
@@ -1854,8 +1860,8 @@ mod tests {
     // outcome: shown, never stored or sent.
     #[test]
     fn a_sent_line_with_the_reason_is_still_a_run_outcome() {
-        let plain = run_sent_line(1, None);
-        let why = run_sent_line(1, Some(NO_CWD));
+        let plain = run_sent_line(1, None, None);
+        let why = run_sent_line(1, None, Some(NO_CWD));
         assert_eq!(plain, "sent to pane 1; press Enter there to run it");
         assert_eq!(
             why,

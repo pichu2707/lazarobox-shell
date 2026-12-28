@@ -24,6 +24,7 @@ pub mod memory_note;
 pub mod panes;
 pub mod paths;
 pub mod registry;
+pub mod remote;
 pub mod report;
 pub mod run;
 pub mod screen;

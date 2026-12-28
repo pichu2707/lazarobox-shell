@@ -483,6 +483,7 @@ async fn a_command_in_a_pane_never_says_that_it_did_its_work() {
     use crate::core::ai::tools::settle::End;
     let ran = |end| -> Arc<dyn Approver> {
         Arc::new(Ran(RunReport {
+            on: None,
             number: 3,
             end,
             cwd: None,
@@ -540,6 +541,7 @@ impl Approver for Ran {
 fn the_system_line_exists_for_cd_only() {
     use crate::core::ai::tools::{report::CwdSource, settle::End};
     let mut report = RunReport {
+        on: None,
         number: 3,
         end: End::Settled,
         cwd: Some(("/home/u/dev".into(), CwdSource::Proc)),
@@ -562,6 +564,7 @@ async fn a_ran_answer_to_a_call_that_is_not_a_command_is_denied() {
     let (_dir, home, host) = fixture();
     let (mut scope, mut rx) = scope(Locality::Cloud, &home);
     scope.approver = Arc::new(Ran(RunReport {
+        on: None,
         number: 1,
         end: End::Settled,
         cwd: Some(("/home/u".into(), CwdSource::Proc)),
@@ -589,6 +592,7 @@ async fn a_ran_answer_becomes_the_wrapped_result_and_a_ran_row() {
     let (_dir, home, host) = fixture();
     let (mut scope, mut rx) = scope(Locality::Cloud, &home);
     scope.approver = Arc::new(Ran(RunReport {
+        on: None,
         number: 3,
         end: End::Settled,
         cwd: Some(("/home/u".into(), CwdSource::Proc)),

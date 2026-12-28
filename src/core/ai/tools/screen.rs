@@ -50,6 +50,17 @@ fn marker(kept: usize) -> String {
 /// the pane runs an alternate-screen app; `scrollback_asked`: the model asked
 /// for history.
 pub fn build(rows: &[LineText], alt: bool, scrollback_asked: bool) -> Option<Screen> {
+    build_noted(rows, alt, scrollback_asked, None)
+}
+
+/// [`build`] with `first` as the first line of the text: where the pane is,
+/// when it is not this machine.
+pub fn build_noted(
+    rows: &[LineText],
+    alt: bool,
+    scrollback_asked: bool,
+    first: Option<&str>,
+) -> Option<Screen> {
     // Strip what the review shows as `<U+XXXX>`, so the preview is the text.
     let visible: String = clean(&join(rows))
         .chars()
@@ -65,7 +76,8 @@ pub fn build(rows: &[LineText], alt: bool, scrollback_asked: bool) -> Option<Scr
         .lines()
         .skip_while(|l| l.trim().is_empty())
         .collect();
-    let prefix = note.map_or(0, |n| n.len() + 1);
+    let notes: Vec<&str> = first.into_iter().chain(note).collect();
+    let prefix = notes.iter().map(|n| n.len() + 1).sum::<usize>();
     let mut skip = 0;
     let mut cut = false;
     // Drop the oldest line until the text and its marker fit the cap.
@@ -95,7 +107,7 @@ pub fn build(rows: &[LineText], alt: bool, scrollback_asked: bool) -> Option<Scr
     }
     let kept = body.lines().count();
     let mut text = String::new();
-    if let Some(note) = note {
+    for note in &notes {
         text.push_str(note);
         text.push('\n');
     }

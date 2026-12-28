@@ -584,6 +584,7 @@ async fn a_report_answering_a_batch_denies_it_and_closes_the_batch() {
     use crate::core::ai::tools::settle::End;
     let w = world();
     let report = RunReport {
+        on: None,
         number: 1,
         end: End::Settled,
         cwd: None,

@@ -16,6 +16,7 @@ use std::{
 use crate::core::ai::{
     chat::approval_rows::command_rows,
     sanitize::{clean, redact_tokens},
+    tools::remote::{self, remote_of},
 };
 
 /// The longest argument written, in characters.
@@ -242,6 +243,17 @@ pub fn line(facts: &Facts, home: Option<&Path>) -> String {
     };
     let focus = if facts.focused { " (focused)" } else { "" };
     let focus = format!("{focus}{}", if facts.ended { " (ended)" } else { "" });
+    let away = (facts.fg.as_ref()).and_then(|fg| Some((remote_of(&fg.argv)?, &fg.argv)));
+    if let Some((remote, argv)) = away {
+        // Its arguments can hold keys, options or commands: the name only.
+        let text = format!(
+            "pane {}{focus} on {}; local cwd: {cwd} program: {}",
+            facts.number,
+            remote.place(),
+            remote::program(argv)
+        );
+        return cap(&text, LINE_CAP);
+    }
     cap(
         &format!(
             "pane {}{focus} cwd: {cwd} program: {program}{running}",

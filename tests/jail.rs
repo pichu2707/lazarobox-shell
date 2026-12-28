@@ -1398,12 +1398,18 @@ fn trace(request: libc::c_uint, pid: libc::pid_t, data: usize) {
 // The signal is sent while the helper is held right after its fork, the moment
 // a loaded machine may leave it in: it must not arrive before it is caught.
 #[test]
-fn a_sigterm_right_after_the_fork_waits_for_the_helpers_handler() {
-    use std::os::unix::process::CommandExt;
-
+fn a_signal_right_after_the_fork_waits_for_the_helpers_handler() {
     if !private_proc_available() {
         return;
     }
+    for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        signal_right_after_the_fork(signal);
+    }
+}
+
+fn signal_right_after_the_fork(signal: libc::c_int) {
+    use std::os::unix::process::CommandExt;
+
     let spec = job("/bin/true", &[], |spec| spec.private_proc = true);
     let mut command = Command::new(env!("CARGO_BIN_EXE_lazarobox-shell"));
     command
@@ -1434,21 +1440,24 @@ fn a_sigterm_right_after_the_fork_waits_for_the_helpers_handler() {
     let child = child as libc::pid_t;
     wait_for_stop(child);
     // SAFETY: a plain signal to the helper this test started.
-    unsafe { libc::kill(pid, libc::SIGTERM) };
+    unsafe { libc::kill(pid, signal) };
     trace(libc::PTRACE_DETACH, child, 0);
     trace(libc::PTRACE_CONT, pid, 0);
     // The next stops are the signals about to be delivered to it.
     loop {
         let sig = libc::WSTOPSIG(wait_for_stop(pid));
-        if sig == libc::SIGTERM {
+        if sig == signal {
             break;
         }
         trace(libc::PTRACE_CONT, pid, sig as usize);
     }
-    let caught = signal_set(pid, "SigCgt:") & (1 << (libc::SIGTERM - 1)) != 0;
-    trace(libc::PTRACE_DETACH, pid, libc::SIGTERM as usize);
+    let caught = signal_set(pid, "SigCgt:") & (1 << (signal - 1)) != 0;
+    trace(libc::PTRACE_DETACH, pid, signal as usize);
     helper.wait().unwrap();
-    assert!(caught, "SIGTERM reaches the helper before its handler");
+    assert!(
+        caught,
+        "signal {signal} reaches the helper before its handler"
+    );
 }
 
 // What the helper does to its own signals is not handed to the program.

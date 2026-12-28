@@ -23,6 +23,7 @@ use super::{
     typed_run::{NOT_SENT, Typed, closed_line, interrupted_line},
     *,
 };
+use crate::core::ai::chat::approval::TURNED_REMOTE;
 use crate::core::ai::sanitize;
 use crate::core::ai::tools::settle::QUIET;
 use crate::core::ai::{
@@ -107,6 +108,8 @@ struct Running {
     cd_target: Option<PathBuf>,
     /// The pane's number when it was written, for a pane that closes.
     number: usize,
+    /// The other machine the pane was on when it was written.
+    on: Option<Remote>,
     /// The user pressed Ctrl+C or Ctrl+D in the pane while the run went on
     /// after the cut-off: the next probe ends the follow.
     interrupted: bool,
@@ -115,7 +118,12 @@ struct Running {
 impl RunSlot {
     /// The user's Enter on the typed line `typed`, written at `written` in
     /// pane `number`: settled like a run, with no call to answer.
-    pub(super) fn following(typed: Typed, number: usize, written: Instant) -> Self {
+    pub(super) fn following(
+        typed: Typed,
+        number: usize,
+        on: Option<Remote>,
+        written: Instant,
+    ) -> Self {
         let settle = Settle::new(typed.anchor, written).with_floor(typed.floor);
         Self {
             chat: typed.chat,
@@ -130,6 +138,7 @@ impl RunSlot {
                 },
                 cd_target: None,
                 number,
+                on,
                 interrupted: false,
             }),
             by_user: false,
@@ -388,7 +397,10 @@ impl App {
         }
         // The user already said `y`: typing is what `y` did before `run`.
         let types = slot.by_user && !slot.unseen;
-        if let (true, RunEvent::NotRun { reason, .. }) = (types, &event) {
+        // A machine the question did not name is asked about, never typed to.
+        if let (true, RunEvent::NotRun { reason, .. }) = (types, &event)
+            && *reason != TURNED_REMOTE
+        {
             let command = slot.command.clone();
             return self.type_run(
                 slot.chat,
@@ -516,6 +528,7 @@ impl App {
             cwd: cwd.clone(),
         };
         let (number, written) = (self.pane_number(target), (self.clock)());
+        let on = self.remote_of_pane(target).cloned();
         if let Some(pty) = self.panes.get_mut(&target).and_then(PaneState::pty_mut) {
             // A hidden cursor gives no line to move past: the first probe that
             // sees one anchors the run (see `Settle::unanchored`).
@@ -535,6 +548,7 @@ impl App {
                 },
                 cd_target,
                 number,
+                on,
                 interrupted: false,
             });
             pty.run = Some(slot);
@@ -816,6 +830,7 @@ impl App {
             End::FullScreen | End::UserTyped | End::PaneGone => None,
         };
         let report = RunReport {
+            on: run.on,
             number,
             end,
             cwd: cwd_result(real_cwd, osc7),
@@ -839,6 +854,7 @@ impl App {
                     settle: run.settle.limits(Limits::Continue),
                     cd_target: None,
                     number: report.number,
+                    on: report.on.clone(),
                     interrupted: false,
                 }),
                 by_user: false,
@@ -907,6 +923,7 @@ impl App {
                         turn: slot.turn,
                         call: slot.call,
                         report: Box::new(RunReport {
+                            on: run.on,
                             number: run.number,
                             end: End::PaneGone,
                             cwd: None,
