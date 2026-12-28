@@ -125,7 +125,10 @@ fn hung_up() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::{
+        os::fd::{FromRawFd, OwnedFd},
+        time::Instant,
+    };
 
     fn pty() -> (OwnedFd, OwnedFd) {
         let (mut host, mut side) = (-1, -1);
@@ -155,6 +158,11 @@ mod tests {
         let fd = side.as_raw_fd();
         assert!(forgive_on(fd, failed(), true).is_err(), "still there");
         drop(host);
+        // A child that another test is starting holds a copy until it runs.
+        let end = Instant::now() + Duration::from_secs(10);
+        while !hung(fd).unwrap() && Instant::now() < end {
+            thread::sleep(Duration::from_millis(5));
+        }
         assert!(forgive_on(fd, failed(), true).is_ok(), "hung up");
         assert!(forgive_on(fd, failed(), false).is_err(), "never a terminal");
         assert!(forgive_on(fd, Ok(()), false).is_ok());
