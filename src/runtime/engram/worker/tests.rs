@@ -2113,7 +2113,7 @@ async fn a_pass_stopped_between_its_saves_posts_no_more_saves_and_no_end() {
     }
     rig.fake
         .on("GET /observations/", observation("lzr/0123456789abcdef"));
-    rig.fake.0.lock().unwrap().revoke = Some(("POST /observations".into(), permit));
+    rig.fake.0.lock().unwrap().revoke = Some(("GET /observations/".into(), permit));
     rig.link.send(cmd);
     let done = outcomes(&rig.answer().await);
     assert!(
@@ -2126,4 +2126,47 @@ async fn a_pass_stopped_between_its_saves_posts_no_more_saves_and_no_end() {
         "{:?}",
         rig.fake.keys()
     );
+}
+
+/// Runs `cmd`, turning local only on when a call starting with `at` leaves.
+async fn stopped_at(at: &str, topic: &str, mut cmd: MemCmd) -> (Vec<Outcome>, Vec<String>) {
+    let mut rig = up();
+    let permit = MirrorPermit::default();
+    if let MemCmd::Mirror { permit: held, .. } = &mut cmd {
+        held.clone_from(&permit);
+    }
+    rig.fake.on("GET /observations/", observation(topic));
+    rig.fake.0.lock().unwrap().revoke = Some((at.into(), permit));
+    rig.link.send(cmd);
+    let done = outcomes(&rig.answer().await);
+    (done, rig.fake.keys())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pass_stopped_while_a_note_is_read_does_not_delete_it() {
+    let cmd = mirror_cmd(gone_note());
+    let (done, keys) = stopped_at("GET /observations/7", "lzr/gone", cmd).await;
+    assert_eq!(done, [Outcome::Down; 2]);
+    assert!(
+        keys.last().unwrap().starts_with("GET /observations/7"),
+        "{keys:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pass_stopped_while_a_note_is_saved_does_not_read_it_back() {
+    let cmd = mirror_cmd(Vec::new());
+    let topic = "lzr/0123456789abcdef";
+    let (done, keys) = stopped_at("POST /observations", topic, cmd).await;
+    assert_eq!(done, [Outcome::Down]);
+    assert_eq!(keys.last().unwrap(), "POST /observations", "{keys:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pass_stopped_after_its_last_save_posts_no_session_end() {
+    let cmd = mirror_cmd(Vec::new());
+    let topic = "lzr/0123456789abcdef";
+    let (done, keys) = stopped_at("GET /observations/", topic, cmd).await;
+    assert!(matches!(done[..], [Outcome::Saved(_)]), "{done:?}");
+    assert!(keys.iter().all(|k| !k.ends_with("/end")), "{keys:?}");
 }

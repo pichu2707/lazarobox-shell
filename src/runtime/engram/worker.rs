@@ -664,7 +664,7 @@ impl<T: Transport, L: Launcher> Worker<T, L> {
         Ok(parse_owner(reply.status, &reply.body, &topic, project))
     }
 
-    /// One pass of the plan. `permit` is looked at before every note.
+    /// One pass of the plan. `permit` is looked at before every request.
     async fn try_mirror(
         &mut self,
         root: &Root,
@@ -686,6 +686,9 @@ impl<T: Transport, L: Launcher> Worker<T, L> {
                 Some(false) => Outcome::NotOurs,
                 None => Outcome::Refused,
                 Some(true) => {
+                    if permit.revoked() {
+                        return Ok(());
+                    }
                     let reply = self.send(&route::delete(removal.obs, project)).await?;
                     match parse_delete(reply.status, &reply.body) {
                         DeleteOutcome::Deleted => Outcome::Deleted,
@@ -719,7 +722,12 @@ impl<T: Transport, L: Launcher> Worker<T, L> {
             let call = route::save(&session, project, &note, Some(&key));
             let reply = self.send(&call).await?;
             // engram's dedupe can answer with an identical note of the user's.
-            let outcome = match parse_saved(reply.status, &reply.body) {
+            let saved = parse_saved(reply.status, &reply.body);
+            // Unread, the copy is saved again by a later pass, under its topic.
+            if saved.is_ok() && permit.revoked() {
+                return Ok(());
+            }
+            let outcome = match saved {
                 Ok(saved) => match self.is_copy(saved.id, &out.id, project).await? {
                     Some(true) => Outcome::Saved(saved.id),
                     Some(false) => Outcome::NotOurs,
@@ -729,7 +737,9 @@ impl<T: Transport, L: Launcher> Worker<T, L> {
             };
             done.insert(out.id.clone(), outcome);
         }
-        self.end(&session, project, None, "").await;
+        if !permit.revoked() {
+            self.end(&session, project, None, "").await;
+        }
         Ok(())
     }
 
