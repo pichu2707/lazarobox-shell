@@ -11,8 +11,7 @@ use crate::core::ai::{
     memory::local::pii,
     sanitize::redact_tokens,
     tools::{
-        content::is_hidden,
-        diff::escape,
+        diff::{code, escape, seen},
         github::Slug,
         github_write::{GhWrite, Visibility, mentions},
     },
@@ -90,7 +89,9 @@ impl GithubWriteReview {
         if redact_tokens(text) != text {
             push(lines, LineKind::Warning, WARN_CODES.to_owned());
         }
-        let hidden = text.chars().filter(|c| marked(*c)).count();
+        // Not `lines()`: a carriage return and a last line break are sent too.
+        let rows: Vec<(String, usize)> = text.split('\n').map(shown).collect();
+        let hidden: usize = rows.iter().map(|(_, hidden)| hidden).sum();
         if hidden > 0 {
             let s = if hidden == 1 { "" } else { "s" };
             push(
@@ -99,13 +100,11 @@ impl GithubWriteReview {
                 format!("{hidden} hidden character{s}, shown as <U+...>"),
             );
         }
-        // Not `lines()`: a carriage return and a last line break are sent too.
-        let rows: Vec<&str> = text.split('\n').collect();
         let s = if rows.len() == 1 { "" } else { "s" };
         let head = format!("body: {} line{s}, {} bytes", rows.len(), text.len());
         push(lines, LineKind::Hunk, head);
-        for row in rows {
-            push(lines, LineKind::Context, format!(" {}", shown(row)));
+        for (row, _) in rows {
+            push(lines, LineKind::Context, format!(" {row}"));
         }
         Self {
             review: Arc::new(BatchReview::new(doc).with_summary(what)),
@@ -134,30 +133,29 @@ fn odd_blank(c: char) -> bool {
     c.is_whitespace() && !matches!(c, ' ' | '\t' | '\n')
 }
 
-/// Whether [`shown`] writes `c` as its code.
-fn marked(c: char) -> bool {
-    c != '\t' && c != '\n' && (c.is_control() || is_hidden(c) || odd_blank(c))
-}
-
-/// One line of the text as the user reads it: hidden characters and odd
-/// blanks as their code, and the blanks nobody sees at its end counted.
-fn shown(row: &str) -> String {
+/// One line of the text as the user reads it, and how many characters it
+/// writes as their code: the hidden ones and the odd blanks. The blanks nobody
+/// sees at its end are counted.
+fn shown(row: &str) -> (String, usize) {
     let kept = row.trim_end_matches([' ', '\t']);
     let blanks = row.len() - kept.len();
     let mut out = String::with_capacity(row.len());
-    for c in kept.chars() {
-        if odd_blank(c) {
-            out.push_str(&format!("<U+{:04X}>", c as u32));
-        } else {
-            out.push(c);
+    let mut hidden = 0;
+    for part in kept.split_inclusive(odd_blank) {
+        let blank = part.chars().next_back().filter(|c| odd_blank(*c));
+        let text = &part[..part.len() - blank.map_or(0, char::len_utf8)];
+        hidden += seen(text).iter().filter(|(_, drawn)| !drawn).count();
+        out.push_str(&escape(text));
+        if let Some(blank) = blank {
+            hidden += 1;
+            out.push_str(&code(blank));
         }
     }
-    let mut out = escape(&out).into_owned();
     if blanks > 0 {
         let s = if blanks == 1 { "" } else { "s" };
         out.push_str(&format!("<{blanks} blank{s} at the end>"));
     }
-    out
+    (out, hidden)
 }
 
 #[cfg(test)]

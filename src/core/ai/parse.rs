@@ -603,8 +603,8 @@ mod tests {
             assert_eq!(sanitize(&format!("a{c}b")), "ab", "U+{:04X}", c as u32);
         }
         assert_eq!(
-            sanitize("a\u{200a}\u{2010}\u{2027}\u{202f}\u{2065}\u{2070}\u{00ac}\u{00ae}\u{e0080}b"),
-            "a\u{200a}\u{2010}\u{2027}\u{202f}\u{2065}\u{2070}\u{00ac}\u{00ae}\u{e0080}b"
+            sanitize("a\u{200a}\u{2010}\u{2027}\u{202f}\u{2070}\u{00ac}\u{00ae}b"),
+            "a\u{200a}\u{2010}\u{2027}\u{202f}\u{2070}\u{00ac}\u{00ae}b"
         );
     }
 

@@ -23,6 +23,7 @@ baseline.
 
 ### Security
 
+- **The review of a batch and of a commit shows every character.** About 4,000 characters that a terminal does not draw (parts of Hangul letters, reserved code points, tags) were neither shown nor written out, and any number of accents could pile up in one cell. Each is now written as its code (`<U+2065>`), a letter keeps at most 3 marks, and a text that spells `<U+` itself has its `<` written out.
 - **Each project has its own package caches (Linux).** `run_command` no longer reads or writes your cargo, npm, pnpm, yarn, pip or Go caches: the project's own folder stands at the same path. The first run of a project downloads again; lazarobox says where the folder is and how big.
 - **A command writes less of your package caches.** Where the caches stay yours, `run_command` no longer writes `~/.npm/_npx`, the pnpm store or its programs, any place a Go toolchain could be put, a cache that is a link to some other folder, or the hook environments of pre-commit. A new Go module host then has to be downloaded from a pane, and lazarobox says so. What is compiled or hardlinked from a cache is still open: see the README.
 - **`npm`, `go` and `cargo` work without their cache folders.** A command with no `~/.npm`, no Go cache or no cargo registry gets a folder it can write instead of failing with `permission denied`.

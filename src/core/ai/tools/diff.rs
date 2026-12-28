@@ -20,7 +20,10 @@ use std::borrow::Cow;
 
 use similar::{Algorithm, ChangeTag, DiffTag, TextDiff};
 
-use crate::core::ai::tools::content::is_hidden;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthChar;
+
+use crate::core::ai::sanitize::{is_filler, is_format};
 
 /// The most the diff algorithm may run.
 pub const DEADLINE: Duration = Duration::from_millis(500);
@@ -62,27 +65,95 @@ impl Line {
 }
 
 /// `text` made safe to show, as [`Line::display_text`] does: also for the
-/// paths a review shows.
+/// paths a review shows. Every character is on screen or written as its code
+/// ([`seen`]), and a `<U+` of the text itself has its `<` written as a code.
 pub fn escape(text: &str) -> Cow<'_, str> {
-    if !text.chars().any(unsafe_char) {
+    if text.bytes().all(|b| matches!(b, b'\t' | b' '..=b'~')) && !text.contains("<U+") {
         return Cow::Borrowed(text);
     }
+    let seen = seen(text);
     let mut out = String::with_capacity(text.len() + 16);
-    for c in text.chars() {
-        if unsafe_char(c) {
-            out.push_str(&format!("<U+{:04X}>", c as u32));
-        } else {
+    for (i, &(c, drawn)) in seen.iter().enumerate() {
+        // A text that spells an escape must not pass for one.
+        let spelled = c == '<' && matches!(seen[i + 1..], [('U', _), ('+', _), ..]);
+        if drawn && !spelled {
             out.push(c);
+        } else {
+            out.push_str(&code(c));
         }
+    }
+    if out == text {
+        return Cow::Borrowed(text);
     }
     Cow::Owned(out)
 }
 
+/// A character as a review writes it when it cannot be drawn.
+pub fn code(c: char) -> String {
+    format!("<U+{:04X}>", u32::from(c))
+}
+
+/// The most marks a letter keeps: more of them pile up in one cell, where
+/// nobody can read them.
+const MARKS_MAX: usize = 3;
+
+/// Every character of `text` and whether the user sees it when it is drawn as
+/// it is. A character with no width is seen only as a mark on the letter
+/// before it, or as the vowel or the end of a Hangul syllable: alone, the
+/// renderer drops it.
+pub fn seen(text: &str) -> Vec<(char, bool)> {
+    let mut out = Vec::with_capacity(text.len());
+    for cluster in text.graphemes(true) {
+        let mut letter: Option<char> = None;
+        let mut marks = 0;
+        for c in cluster.chars() {
+            let drawn = if unsafe_char(c) {
+                false
+            } else if has_width(c) {
+                marks = 0;
+                true
+            } else {
+                marks += 1;
+                let on = letter.is_some_and(|l| !hangul_tail(c) || hangul(l));
+                on && marks <= MARKS_MAX
+            };
+            letter = match drawn {
+                true if has_width(c) => Some(c).filter(|c| !c.is_whitespace()),
+                true => letter,
+                false => None,
+            };
+            out.push((c, drawn));
+        }
+    }
+    out
+}
+
+/// `text` without what a reader does not see: hidden characters, controls and
+/// every character with no width. What is left of a token split by them is
+/// the token.
+pub fn visible_only(text: &str) -> String {
+    let plain = |c: &char| matches!(c, '\n' | '\t') || !unsafe_char(*c) && has_width(*c);
+    text.chars().filter(plain).collect()
+}
+
+fn has_width(c: char) -> bool {
+    c == '\t' || c.width().is_some_and(|w| w > 0)
+}
+
+/// The vowels and final consonants of Hangul, which join the letter before.
+fn hangul_tail(c: char) -> bool {
+    matches!(c, '\u{1160}'..='\u{11ff}' | '\u{d7b0}'..='\u{d7ff}')
+}
+
+fn hangul(c: char) -> bool {
+    matches!(c, '\u{1100}'..='\u{11ff}' | '\u{a960}'..='\u{a97f}' | '\u{ac00}'..='\u{d7ff}')
+}
+
 /// Whether a character must not reach a terminal as it is: a control (C0,
-/// DEL, C1 including CSI U+009B), a bidi or other invisible format character,
-/// or a line or paragraph separator. A tab is shown as it is.
+/// DEL, C1 including CSI U+009B), a bidi or other invisible character. A tab is
+/// shown as it is.
 fn unsafe_char(c: char) -> bool {
-    c != '\t' && (c.is_control() || is_hidden(c) || matches!(c, '\u{2028}' | '\u{2029}'))
+    c != '\t' && (c.is_control() || is_format(c) || is_filler(c))
 }
 
 /// Rows with their place in both texts. A start is 1-based; an empty side
