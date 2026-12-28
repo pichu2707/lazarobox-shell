@@ -151,6 +151,32 @@ pub fn secret_across(text: &str, cut: usize) -> Option<usize> {
     None
 }
 
+/// Where the last word of `text` starts, if more text could make it, or part
+/// of it, a secret that [`spans`] does not find yet: it holds the opening of a
+/// token or of a URL's userinfo, or it follows an authorization scheme. For
+/// text that is still arriving.
+pub fn growing_secret(text: &str) -> Option<usize> {
+    let start = text.rfind([' ', '\t']).map_or(0, |at| at + 1);
+    let word = &text[start..];
+    if word.is_empty() {
+        return None;
+    }
+    let holds = |opening: &[u8]| word.as_bytes().windows(opening.len()).any(|w| w == opening);
+    let token = PREFIXES.iter().any(|(prefix, _)| holds(prefix))
+        || [b"AKIA", b"ASIA", b"AIza"].into_iter().any(|o| holds(o))
+        || word.contains("eyJ");
+    // The userinfo ends at the first of these.
+    let userinfo = word
+        .rsplit_once("://")
+        .is_some_and(|(_, rest)| !rest.contains(['/', '?', '#', '@', '"', '\'', '<', '>']));
+    let before = text[..start].trim_end_matches([' ', '\t']).as_bytes();
+    let scheme = SCHEMES.iter().any(|scheme| {
+        before.len() >= scheme.len()
+            && before[before.len() - scheme.len()..].eq_ignore_ascii_case(scheme)
+    });
+    (token || userinfo || scheme).then_some(start)
+}
+
 struct Scan<'a> {
     text: &'a str,
     bytes: &'a [u8],
