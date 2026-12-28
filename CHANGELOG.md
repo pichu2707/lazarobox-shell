@@ -13,11 +13,19 @@ baseline.
 ### Added
 
 - **A chat can read the task board.** With the new **Board** switch of the Tools tab (`board = true` in `[ai.tools]`, off by default), the `board_read` tool gives a chat the tasks of its folder's board: state, notes, branch, dependencies, what is blocked and the agents of each. It only reads, works with the board closed, asks first on a cloud engine (an Ollama `*-cloud` model gets it unasked until the conversation reads GitHub text, as with files), and leaves auto-run as it was: task text is marked as untrusted data, as the text of a project file is. Workers and the coordinator never get it (#929).
-- **A running command shows what it is doing.** Under the `run_command` call the chat shows how long the command has run and its last 5 lines, cleaned and redacted like the result, without a pane. The quit question names a command that is running, and a cancelled one says it was stopped. What the model receives does not change.
 
 ### Fixed
 
 - **A linked tasks file is refused in a git repository too.** A `.lzr` or `.lzr/tasks.json` that is a link, which a cloned repository can carry, led the task board to another project's tasks. It is now refused on the panel and in the chat, with a line that names it (#929).
+
+## [1.68.0] - 2026-12-28
+
+### Added
+
+- **A running command shows what it is doing.** Under the `run_command` call the chat shows how long the command has run and its last 5 lines, cleaned and redacted like the result, without a pane. The quit question names a command that is running, and a cancelled one says it was stopped. What the model receives does not change.
+
+### Fixed
+
 - **A long output with a secret at a certain place made the command fail.** `run_command` with more than 32 KiB of output could panic when the name of a secret fell before the first 4 KiB and its value after them.
 - **`run_command` runs the programs of Homebrew on Linux.** `npm`, `pnpm`, `yarn`, `go`, `pytest` and `python3` installed with it were refused as "not in a place the sandbox can grant" (or, `python3`, as outside the system paths). The command now gets the formula or global package of the program and of its interpreter, and reads the libraries it names; the prefix is never granted whole and nothing in it is writable. The refusal that remains names the program and says what to do.
 - **More names are shown with what they hold.** The board's question about a wider folder, the Connectors prompts that start a server's command, the worker consent and line-limit paths, git fetch, pull and push notices and the folder a new shell went to now write out invisible and direction characters (`⟨U+202E⟩`) instead of dropping or hiding them. A search pattern, a folder, a diff path or a tool argument name that is cut says how many characters are hidden, and an engram path with a character that draws nothing is not offered. A wider folder cut to fit says how much of its path is hidden (and `y` waits for a wider terminal when there is no room to say it), a wide server command wraps by columns, and a git notice never prints a secret that an escape sequence or an invisible character split or glued to a word: it says how many characters an escape hid. A value over 4096 characters is only counted.
@@ -3743,7 +3751,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.67.0...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.68.0...HEAD
+[1.68.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.67.0...v1.68.0
 [1.67.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.66.0...v1.67.0
 [1.66.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.65.2...v1.66.0
 [1.65.2]: https://github.com/pichu2707/lazarobox-shell/compare/v1.65.1...v1.65.2
