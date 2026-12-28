@@ -10,6 +10,14 @@ baseline.
 
 ## [Unreleased]
 
+### Changed
+
+- **Limits of a contained command.** On Linux 5.14 or later it has at most 4096 processes and threads at once.
+- **An empty `.git` folder is removed.** In the project's root it is no repository: it goes after a command, and Go then gets `-buildvcs=false` (your `GOFLAGS` stay).
+- **More files count as build files.** Lockfiles, the settings of the Rust, Node, Python and Go tools and of the test runners, `.npmrc`, `.yarnrc`, `binding.gyp`, `GNUmakefile`, `*.config.*`, `.*rc` files and `tsconfig*.json` now carry the warning in the batch review, and a batch with one of them always opens it.
+
+## [1.68.0] - 2026-12-28
+
 ### Added
 
 - **The chat can create a repository (`git_init`, #1085).** With Git write on, the model can create a repository in the chat's folder without a terminal pane. lazarobox runs it itself with an empty template and `core.hooksPath` turned off, so no hook is installed or run, on your `init.defaultBranch` or `main`, after you approve it. It is refused when the folder is already in a repository (a bare one too), has a `.git` that is no repository, is too broad or outside your home, or your `init.defaultBranch` is not a valid branch name. `git_add` and `git_commit` work in the same turn, and the next message refreshes the chat's project line. Where a git tool finds no repository, it now names `git_init`.
@@ -3742,7 +3750,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.67.0...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.68.0...HEAD
+[1.68.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.67.0...v1.68.0
 [1.67.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.66.0...v1.67.0
 [1.66.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.65.2...v1.66.0
 [1.65.2]: https://github.com/pichu2707/lazarobox-shell/compare/v1.65.1...v1.65.2

@@ -12,6 +12,7 @@
 use super::auto_run::local_tier;
 use super::*;
 use crate::core::ai::chat::{
+    approval::MAX_AUTO_PER_TURN,
     approval::{
         Approval, ApprovalAsk, AutoCtx, DRIVE_GRANT_DENIED, EXEC_GRANT_DENIED, GITHUB_GRANT_DENIED,
         Origin, QUEUE_FULL, RESUME_DENIED, RESUME_LATER, Route, TOOL_GRANT_DENIED, answers_itself,
@@ -319,6 +320,9 @@ impl App {
                 decision: Decision::Standing,
             }];
         }
+        if let Some(effects) = self.answer_unasked(id, turn, call, &ask) {
+            return effects;
+        }
         let target = match &ask {
             ApprovalAsk::Run { .. } => {
                 let target = self
@@ -337,6 +341,7 @@ impl App {
             | ApprovalAsk::Search { .. }
             | ApprovalAsk::External { .. }
             | ApprovalAsk::Exec { .. }
+            | ApprovalAsk::Shell { .. }
             | ApprovalAsk::GitDiff { .. }
             | ApprovalAsk::Panes { .. }
             | ApprovalAsk::GithubRead { .. }
@@ -535,6 +540,42 @@ impl App {
             chat.note_run_fallback();
         }
         Some(reason_line(&fallback, command))
+    }
+
+    /// In `run` mode, a command line the host found needs no prompt is
+    /// answered here, within the turn's limit of commands typed or run alone,
+    /// which it shares with the pane. A block or a pause prompts.
+    fn answer_unasked(
+        &mut self,
+        id: PaneId,
+        turn: u64,
+        call: CallId,
+        ask: &ApprovalAsk,
+    ) -> Option<Vec<Effect>> {
+        let ApprovalAsk::Shell {
+            unasked: Some(_), ..
+        } = ask
+        else {
+            return None;
+        };
+        let chat = self.panes.get_mut(&id).and_then(PaneState::chat_mut)?;
+        if chat.approval_mode() != ApprovalMode::Run
+            || chat.approvals().pending().is_some()
+            || chat.run_block().is_some()
+            || chat.run_paused()
+            || chat.auto_typed() >= MAX_AUTO_PER_TURN
+        {
+            return None;
+        }
+        chat.note_auto_typed();
+        self.dirty = true;
+        Some(vec![Effect::ToolDecision {
+            pane: id,
+            worker: None,
+            turn,
+            call,
+            decision: Decision::Unprompted,
+        }])
     }
 
     /// What chat `id` does with a model's `ask` for `target`: the mode and the
@@ -839,6 +880,8 @@ impl App {
         request.connectors = connectors.filter(|_| request.tools != Tools::Off);
         debug_assert!(request.tools != Tools::Off || request.connectors.is_none());
         request.github_read = request.tools != Tools::Off && chat.github_read();
+        // What `run_shell` goes by: the user's lift counts.
+        request.shell_blocked = request.tools != Tools::Off && chat.run_block().is_some();
         // Read on every send, so a change of the mode applies to the next turn.
         request.local_only = (request.tools != Tools::Off)
             .then(|| rule.by().cloned())

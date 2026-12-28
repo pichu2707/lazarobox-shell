@@ -57,7 +57,8 @@ pub struct Job {
     pub helper: PathBuf,
     /// The rules for the run (`toolchain_spec`); [`profile`] adds the rest.
     pub spec: JailSpec,
-    pub tool: Program,
+    /// `None` for `run_shell`: the program is bash, not one tool.
+    pub tool: Option<Program>,
     /// The canonical program and its argv (the allow-list already judged them).
     pub program: PathBuf,
     pub argv: Vec<OsString>,
@@ -432,15 +433,41 @@ pub async fn run_jailed_live(
     let mut job = job;
     // Lazarobox's folder has to exist to be locked. Where it cannot be made,
     // the command cannot make it either.
-    let lzr = job.root.join(locked::LZR);
-    let reserved = job.spec.locked.contains(&lzr).then(|| Reserved::new(&lzr));
-    if let Some(Err(_)) = reserved {
-        job.spec.locked.retain(|path| *path != lzr);
+    // What is there already, a linked worktree's `.git` file included, stays
+    // locked: only a place that cannot be made is left out.
+    let mut reserved = Vec::new();
+    let mut no_repository = false;
+    for name in [locked::LZR, ".git"] {
+        let place = job.root.join(name);
+        if job.spec.locked.contains(&place) {
+            match Reserved::new(&place) {
+                // Held until the run ends.
+                Ok(made) => {
+                    no_repository |= name == ".git" && made.ours();
+                    reserved.push(made);
+                }
+                Err(_) => job.spec.locked.retain(|path| *path != place),
+            }
+        }
     }
     let tmp = job.scratch.path().to_path_buf();
     let mut cleanup = Cleanup(vec![job.scratch]);
     let mut env = scrub(read, &job.root, &tmp);
     env.extend(job.build_env);
+    // go would stop at an empty `.git` it cannot read a revision from. What
+    // the user set stays.
+    if no_repository {
+        let set = env.iter().rev().find(|(name, _)| name == "GOFLAGS");
+        let mut flags = set
+            .map(|(_, value)| value.clone())
+            .or_else(|| read("GOFLAGS"))
+            .unwrap_or_default();
+        if !flags.is_empty() {
+            flags.push(" ");
+        }
+        flags.push("-buildvcs=false");
+        env.push(("GOFLAGS".into(), flags));
+    }
     // Hook installers would fail on the read-only `.git`, and cargo-husky
     // fails the whole build: each is told not to try.
     if !job.spec.locked.is_empty() {
@@ -451,12 +478,18 @@ pub async fn run_jailed_live(
     // The user's git config is not granted, and git dies on one it cannot
     // read: a test that makes its own repository would fail.
     env.push(("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()));
-    if job.tool == Program::Bun {
+    // A shell command line may start any of the tools.
+    if job.tool.is_none_or(|tool| tool == Program::Bun) {
         env.extend(crate::core::ai::toolchain::env::bun(&tmp));
     }
     // `go run` and `go test` execute what they build, and the private TMPDIR
     // never executes: they get a folder under the `rwx` root.
-    if job.tool == Program::Go {
+    let go = match job.tool {
+        Some(tool) => tool == Program::Go,
+        None => (job.argv.last())
+            .is_some_and(|line| line.to_string_lossy().split_whitespace().any(|w| w == "go")),
+    };
+    if go {
         let gotmp = Scratch::unique(&job.root, ".lbx-gotmp")?;
         env.push((OsString::from("GOTMPDIR"), gotmp.path().into()));
         cleanup.0.push(gotmp);
@@ -465,7 +498,7 @@ pub async fn run_jailed_live(
         min_abi: None,
         // The proxies (`cargo`, `go`) run under their own name, whatever they
         // canonicalize to.
-        arg0: Some(OsString::from(job.tool.name())),
+        arg0: Some(OsString::from(job.tool.map_or("bash", Program::name))),
         spec: profile(job.spec),
         program: job.program,
         argv: job.argv,

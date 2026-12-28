@@ -3,7 +3,6 @@
 //! under the project root (`go run` executes what it builds there). Also
 //! [`Reserved`], the folder of a project that is made only to be locked.
 
-use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::fs::{self, DirBuilder, File};
 use std::io;
@@ -12,7 +11,6 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 static RUNS: AtomicU64 = AtomicU64::new(0);
@@ -303,45 +301,85 @@ fn entries(folder: &File) -> io::Result<Vec<CString>> {
     Ok(out)
 }
 
-/// How many runs of this process hold each folder that one of them made.
-static MADE: LazyLock<Mutex<HashMap<PathBuf, usize>>> = LazyLock::new(Mutex::default);
-
 /// A folder that must exist so it can be locked. One that was missing is made,
-/// and removed again, empty, when the last run that holds it drops this.
-/// Known limit: two lazarobox processes running commands in one project at
-/// once can remove it under each other.
+/// and removed again, empty, when the last run that holds it drops this, in
+/// this process or another: each holds a shared `flock` on the folder, which a
+/// killed process gives up. An empty `.git` nobody holds is what a killed
+/// lazarobox left, and is taken over: an empty folder is no repository. Where
+/// the folder cannot be held, it is still there to be locked for the command,
+/// and it is left in place afterwards.
 #[derive(Debug)]
-pub struct Reserved(Option<PathBuf>);
+pub struct Reserved(Option<(PathBuf, Option<File>)>);
+
+fn flock(folder: &File, how: libc::c_int) -> bool {
+    // SAFETY: the descriptor is open while `folder` is borrowed.
+    unsafe { libc::flock(folder.as_raw_fd(), how) == 0 }
+}
+
+/// Held around making, joining and removing, so that none of them sees another
+/// half done. It does not wait for ever for a lock someone else keeps.
+fn turn(path: &Path) -> Option<File> {
+    let parent = File::open(path.parent()?).ok()?;
+    for _ in 0..200 {
+        if flock(&parent, libc::LOCK_EX | libc::LOCK_NB) {
+            return Some(parent);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    None
+}
 
 impl Reserved {
     pub fn new(path: &Path) -> io::Result<Self> {
-        let mut made = MADE.lock().unwrap_or_else(PoisonError::into_inner);
-        match DirBuilder::new().create(path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                if !made.contains_key(path) {
-                    return Ok(Self(None));
-                }
-            }
+        Self::reserve(path, &flock)
+    }
+
+    fn reserve(path: &Path, lock: &dyn Fn(&File, libc::c_int) -> bool) -> io::Result<Self> {
+        let _turn = turn(path);
+        let made = match DirBuilder::new().create(path) {
+            Ok(()) => true,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => false,
             Err(e) => return Err(e),
+        };
+        if !fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()) {
+            return Ok(Self(None));
         }
-        *made.entry(path.to_path_buf()).or_default() += 1;
-        Ok(Self(Some(path.to_path_buf())))
+        let Ok(folder) = File::open(path) else {
+            return Ok(Self(made.then(|| (path.to_path_buf(), None))));
+        };
+        let free = lock(&folder, libc::LOCK_EX | libc::LOCK_NB);
+        let empty = fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none());
+        let git = path.file_name().is_some_and(|name| name == ".git");
+        // Another's reservation is joined; a folder of the user's is not.
+        if !(made || empty && (git || !free)) {
+            return Ok(Self(None));
+        }
+        let held = lock(&folder, libc::LOCK_SH).then_some(folder);
+        Ok(Self(Some((path.to_path_buf(), held))))
+    }
+
+    /// Whether this folder is one of lazarobox's, not the user's.
+    pub fn ours(&self) -> bool {
+        self.0.is_some()
     }
 }
 
 impl Drop for Reserved {
     fn drop(&mut self) {
-        let Some(path) = self.0.take() else {
+        // Without the lock another may be using it: it stays.
+        let Some((path, Some(folder))) = self.0.take() else {
             return;
         };
-        let mut made = MADE.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(count) = made.get_mut(&path) else {
+        let _turn = turn(&path);
+        flock(&folder, libc::LOCK_UN);
+        if !flock(&folder, libc::LOCK_EX | libc::LOCK_NB) {
             return;
-        };
-        *count -= 1;
-        if *count == 0 {
-            made.remove(&path);
+        }
+        let held = folder.metadata().map(|meta| (meta.dev(), meta.ino())).ok();
+        let there = fs::symlink_metadata(&path)
+            .map(|meta| (meta.dev(), meta.ino()))
+            .ok();
+        if held == there {
             // Only an empty folder: what something else put there stays.
             let _ = fs::remove_dir(&path);
         }
