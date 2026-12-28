@@ -923,13 +923,22 @@ impl App {
                 folder,
                 branch,
                 worker,
+                dotfiles,
+                ..
             } => Some(ApprovalPrompt {
                 whole_command: false,
                 target: worker_target(
                     worker.as_ref().map(|(_, label)| label.as_str()),
                     "create a git repository (no hooks)",
                 ),
-                command: format!("git init {folder} (branch {branch})"),
+                command: format!(
+                    "git init {folder} (branch {branch}{})",
+                    if *dotfiles {
+                        "; apart from the dotfiles repository in your home"
+                    } else {
+                        ""
+                    }
+                ),
                 keys: EXTERNAL_KEYS,
                 armed,
                 why: None,

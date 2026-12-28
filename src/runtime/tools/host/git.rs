@@ -8,6 +8,7 @@ use std::{
     borrow::Cow,
     ffi::OsString,
     fs,
+    os::unix::fs::MetadataExt,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::Arc,
@@ -262,40 +263,106 @@ pub(super) fn or_init(host: &ToolHost, scope: &TurnScope, why: &'static str) -> 
     }
 }
 
+/// What stands in a folder where a repository would be looked for.
+enum Occupant {
+    Nothing,
+    Repository,
+    LinkedWorktree,
+    Bare,
+    /// Something in the way that is no repository, said as it is.
+    Junk(&'static str),
+}
+
+/// What `dir` holds as a repository or in the place of one. An empty `.git`
+/// folder is nothing.
+fn occupant(dir: &Path) -> Occupant {
+    let is_bare =
+        || dir.join("HEAD").is_file() && dir.join("objects").is_dir() && dir.join("refs").is_dir();
+    let none = || match is_bare() {
+        true => Occupant::Bare,
+        false => Occupant::Nothing,
+    };
+    let dot_git = dir.join(".git");
+    let Ok(entry) = fs::symlink_metadata(&dot_git) else {
+        return none();
+    };
+    let Ok(meta) = fs::metadata(&dot_git) else {
+        return match entry.is_symlink() {
+            true => Occupant::Junk("is a link to nothing"),
+            false => Occupant::Junk("is a file or folder that cannot be read"),
+        };
+    };
+    if meta.is_dir() {
+        if fs::read_dir(&dot_git).is_ok_and(|mut e| e.next().is_none()) {
+            return none();
+        }
+        return match dot_git.join("HEAD").is_file() {
+            true => Occupant::Repository,
+            false => Occupant::Junk("is a folder that is not a git repository"),
+        };
+    }
+    let named = meta
+        .is_file()
+        .then(|| crate::runtime::workspace::gitdir_at(dir))
+        .flatten();
+    match named.is_some_and(|git| git.join("HEAD").is_file()) {
+        true if crate::runtime::workspace::verified_common(dir, 4096).is_some() => {
+            Occupant::LinkedWorktree
+        }
+        true => Occupant::Repository,
+        false => Occupant::Junk("is a file that names no repository"),
+    }
+}
+
+/// The home folder, resolved.
+fn real_home(env: &crate::runtime::tools::ToolEnv) -> Option<PathBuf> {
+    env.home.as_ref().and_then(|h| fs::canonicalize(h).ok())
+}
+
 /// Why no repository can be created in `root`, the chat's real folder, and
-/// what to do. An empty `.git` folder is not a repository.
+/// what to do.
 fn init_refusal(env: &crate::runtime::tools::ToolEnv, root: &Path) -> Result<(), String> {
     let here = super::files::chat_folder(env);
     let concrete = crate::runtime::folder::probe(env, root)
         .is_ok_and(|p| p.verdict == crate::core::ai::chat::folder::Verdict::Concrete);
     if !concrete {
         return Err(format!(
-            "{here} is too broad to hold a repository: ask the user to run /cd <project folder>, then call git_init"
+            "{here} cannot take a repository made from the chat: it is too broad or outside your home folder; ask the user to run /cd <project folder>, then call git_init"
         ));
     }
     // The home folder and what is above it are never a project: a dotfiles
     // repository there does not take this folder.
-    let home = env.home.as_ref().and_then(|h| fs::canonicalize(h).ok());
+    let home = real_home(env);
     let below_home = |dir: &&Path| home.as_deref() != Some(*dir);
     for dir in root.ancestors().take_while(below_home) {
-        let dot_git = dir.join(".git");
-        let Ok(meta) = fs::symlink_metadata(&dot_git) else {
-            continue;
-        };
-        if meta.is_dir() && fs::read_dir(&dot_git).is_ok_and(|mut e| e.next().is_none()) {
-            continue;
-        }
-        let linked =
-            meta.is_file() && crate::runtime::workspace::verified_common(dir, 4096).is_some();
-        let at = match linked {
-            true => format!("a linked worktree of a repository, at {}", dir.display()),
-            false => format!("already in a git repository at {}", dir.display()),
+        let at = dir.display();
+        let is = match occupant(dir) {
+            Occupant::Nothing => continue,
+            Occupant::Repository => format!("is already in a git repository at {at}"),
+            Occupant::LinkedWorktree => {
+                format!("is a linked worktree of a repository, at {at}")
+            }
+            Occupant::Bare => format!("is in a bare repository at {at}"),
+            Occupant::Junk(what) => {
+                return Err(format!(
+                    "{here} cannot take a repository: {at}/.git {what}; nothing was created: the user moves it away, then call git_init"
+                ));
+            }
         };
         return Err(format!(
-            "{here} is {at}; nothing was created: use git_add and git_commit there"
+            "{here} {is}; nothing was created: use git_add and git_commit there"
         ));
     }
     Ok(())
+}
+
+/// The folder at `root` as it is now: its path, device and inode.
+fn folder_at(root: &Path) -> Result<(PathBuf, u64, u64), String> {
+    let meta = fs::symlink_metadata(root).map_err(|_| INIT_NOT_ASKED)?;
+    if !meta.is_dir() {
+        return Err(INIT_NOT_ASKED.to_owned());
+    }
+    Ok((root.to_path_buf(), meta.dev(), meta.ino()))
 }
 
 /// The run context of a `git_init`, once its folder can take a repository.
@@ -319,15 +386,34 @@ async fn init_context(host: &ToolHost, scope: &TurnScope) -> Result<Ctx, String>
     .map_err(|_| COULD_NOT)?
 }
 
+/// The branch a `git_init` would start on, refused when git would not take it.
+async fn init_branch(host: &ToolHost, ctx: &Ctx) -> Result<String, String> {
+    let read = &*host.exec.read;
+    let branch = runtime::default_branch(ctx, read)
+        .await
+        .map_err(fault_text)?;
+    if runtime::valid_branch(ctx, read, &branch)
+        .await
+        .map_err(fault_text)?
+    {
+        return Ok(branch);
+    }
+    Err(format!(
+        "your git setting init.defaultBranch is \"{}\", which is not a valid branch name; nothing was created: the user fixes it with git config --global init.defaultBranch main, then call git_init",
+        flat(&branch, INIT_SHOWN).0
+    ))
+}
+
 /// The ask of a `git_init`: the folder and the branch it would start on.
 async fn plan_init(host: &ToolHost, scope: &TurnScope) -> Result<ApprovalAsk, String> {
     let ctx = init_context(host, scope).await?;
-    let branch = runtime::default_branch(&ctx, &*host.exec.read)
-        .await
-        .map_err(fault_text)?;
+    let branch = init_branch(host, &ctx).await?;
+    let home = real_home(&host.scope_env(scope));
     Ok(ApprovalAsk::GitInit {
         folder: flat(&ctx.root.to_string_lossy(), INIT_SHOWN).0,
         branch: flat(&branch, INIT_SHOWN).0,
+        dotfiles: home.is_some_and(|home| matches!(occupant(&home), Occupant::Repository)),
+        at: folder_at(&ctx.root)?,
         worker: worker_of(scope),
     })
 }
@@ -339,20 +425,25 @@ async fn init(
     scope: &TurnScope,
     reviewed: Option<ApprovalAsk>,
 ) -> Result<(Outcome, ToolStatus, String), String> {
-    let Some(ApprovalAsk::GitInit { branch, .. }) = reviewed else {
+    let Some(ApprovalAsk::GitInit { branch, at, .. }) = reviewed else {
         return Err(INIT_NOT_ASKED.to_owned());
     };
     let ctx = init_context(host, scope).await?;
-    let read = &*host.exec.read;
-    let now = runtime::default_branch(&ctx, read)
-        .await
-        .map_err(fault_text)?;
-    if flat(&now, INIT_SHOWN).0 != branch {
+    let now = init_branch(host, &ctx).await?;
+    // Last before the run: the same folder, not one now at its path.
+    if flat(&now, INIT_SHOWN).0 != branch || folder_at(&ctx.root)? != at {
         return Err(INIT_NOT_ASKED.to_owned());
     }
-    let done = runtime::init(&ctx, read, &now).await.map_err(fault_text)?;
-    if done.ended.exit != Some(0) || done.ended.timed_out {
-        return Err(failed_with(&done.capture.text(), FAILED));
+    let was_there = ctx.root.join(".git").is_dir();
+    let done = runtime::init(&ctx, &*host.exec.read, &now).await;
+    let failed = match &done {
+        Ok(done) if done.ended.exit == Some(0) && !done.ended.timed_out => None,
+        Ok(done) => Some(failed_with(&done.capture.text(), FAILED)),
+        Err(_) => Some(COULD_NOT.to_owned()),
+    };
+    if let Some(why) = failed {
+        crate::runtime::workspace::drop_half_made_git(&ctx.root, was_there);
+        return Err(why);
     }
     let root = ctx.root.clone();
     let ignored = tokio::task::spawn_blocking(move || {
@@ -361,7 +452,7 @@ async fn init(
     .await
     .map_err(|_| COULD_NOT)?;
     let mut text = format!(
-        "created a git repository on branch {now}, with no hooks; git_add and git_commit work now"
+        "created a git repository on branch {branch}, with no hooks; git_add and git_commit work now"
     );
     if let Some(line) = ignored.flatten() {
         text.push('\n');

@@ -194,6 +194,32 @@ fn inspect(dir: &Path) -> Option<Repo> {
     })
 }
 
+/// The git folder the `.git` file of `dir` names, if it names one.
+pub(super) fn gitdir_at(dir: &Path) -> Option<PathBuf> {
+    let bytes = read_regular(&dir.join(".git"), GIT_FILE_CAP).ok()?;
+    gitdir_of(&String::from_utf8_lossy(&bytes)).map(|path| dir.join(path))
+}
+
+/// Takes away the `.git` a failed `git init` left in `root`: the whole folder
+/// it made, or only what is inside one that was there empty.
+pub(super) fn drop_half_made_git(root: &Path, was_there: bool) {
+    let dot_git = root.join(".git");
+    if !fs::symlink_metadata(&dot_git).is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    if !was_there {
+        let _ = fs::remove_dir_all(&dot_git);
+        return;
+    }
+    for entry in fs::read_dir(&dot_git).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let _ = match entry.file_type().is_ok_and(|t| t.is_dir()) {
+            true => fs::remove_dir_all(path),
+            false => fs::remove_file(path),
+        };
+    }
+}
+
 /// The path of the first `gitdir:` line.
 fn gitdir_of(text: &str) -> Option<String> {
     text.lines()

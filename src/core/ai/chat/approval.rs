@@ -245,6 +245,12 @@ pub enum ApprovalAsk {
     GitInit {
         folder: String,
         branch: String,
+        /// The folder is under a dotfiles repository at home, which the new
+        /// one is apart from.
+        dotfiles: bool,
+        /// The folder that was asked about (path, device, inode): only that
+        /// one is initialised.
+        at: (std::path::PathBuf, u64, u64),
         worker: Option<(WorkerKey, String)>,
     },
     /// Rewrite the author of HEAD. The host builds it after its checks:

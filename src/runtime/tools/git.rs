@@ -533,10 +533,32 @@ pub async fn default_branch(ctx: &Ctx, read: Read<'_>) -> Result<String, Fault> 
     })
 }
 
-/// `git init` in the root, with no template, so no hook is installed.
+/// Whether git takes `name` as a new branch name, as it is written.
+pub async fn valid_branch(ctx: &Ctx, read: Read<'_>, name: &str) -> Result<bool, Fault> {
+    if name.starts_with('-') || name == "HEAD" {
+        return Ok(false);
+    }
+    let done = on_host(ctx, read, &["check-ref-format", "--branch", name]).await?;
+    // `@{-1}` and the like are expanded, so the answer is not the name.
+    Ok(done.ended.exit == Some(0) && done.capture.bytes().trim_ascii_end() == name.as_bytes())
+}
+
+/// `git init` in the root, outside the jail. No template installs a hook, and
+/// no hooks folder of the user's config runs one: `init` updates refs, so a
+/// relative `core.hooksPath` would run a file of this very folder.
 pub async fn init(ctx: &Ctx, read: Read<'_>, branch: &str) -> Result<Done, Fault> {
     let branch = format!("--initial-branch={branch}");
-    on_host(ctx, read, &["init", "-q", "--template=", &branch]).await
+    let args = [
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "core.fsmonitor=false",
+        "init",
+        "-q",
+        "--template=",
+        &branch,
+    ];
+    on_host(ctx, read, &args).await
 }
 
 /// What `origin_url` found in the repository's own config.
