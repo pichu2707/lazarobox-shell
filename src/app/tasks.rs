@@ -844,6 +844,14 @@ impl App {
             .iter()
             .map(|row| {
                 let mut tile = tiles::tile_of(row, now);
+                // By the daemon's listing too: a cloud model under another
+                // name is not reported as local.
+                let (engine, model) = (&row.snap.engine, row.snap.model.as_deref());
+                if engine == "ollama"
+                    && crate::core::ai::guard::is_cloud(engine, model, self.engines.as_ref())
+                {
+                    tile.usage.provider = Some(crate::core::ai::chat::provider::Provider::Other);
+                }
                 tile.tools = self.agent_tools(tile.key, &row.snap.engine);
                 tile.using = self.agent_using(tile.key);
                 if tile.chip == Chip::Idle {

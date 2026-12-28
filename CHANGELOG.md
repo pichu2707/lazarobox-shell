@@ -22,6 +22,7 @@ baseline.
 
 ### Fixed
 
+- **An Ollama cloud model under another name is treated as one.** The idle memory summary gives it the budget of a cloud model, and the board no longer shows it as local.
 - **Closing the terminal no longer ends with an input/output error.** When something redrew between the close and the moment it was noticed, lazarobox finished its quit work but printed `Error: ... Input/output error` and exited with 1; it now exits with 0.
 - **The fix of a failed fetch or pull is readable whole.** The row of a network failure of `git_fetch` or `git_pull` was cut at 120 characters, mid-fix.
 - **A command stopped just as it starts is stopped cleanly.** A SIGTERM, SIGINT or SIGHUP that reached the Linux sandbox helper before it was ready to pass it on ended the helper instead of the program; it now waits until the helper can.

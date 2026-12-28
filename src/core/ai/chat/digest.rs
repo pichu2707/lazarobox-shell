@@ -100,6 +100,9 @@ pub struct Digest {
     /// Characters of sendable history at the last digest.
     seen: usize,
     run: Option<String>,
+    /// The daemon lists the model of the next or running digest as remote:
+    /// its name alone does not say so (`guard::is_cloud`).
+    remote: bool,
     /// The cadence the run in flight commits when it keeps a summary: a
     /// cancelled or failed run spends none.
     next: (usize, usize),
@@ -178,7 +181,10 @@ impl ChatState {
         {
             return None;
         }
-        let mode = mode_of(engine, model.as_deref())?;
+        let mode = match mode_of(engine, model.as_deref())? {
+            _ if self.digest.remote => Mode::Cloud,
+            mode => mode,
+        };
         let all: Vec<&super::Msg> = self.messages().collect();
         let (_, history) = super::sendable_history(&all);
         let total: usize = history.iter().map(|m| m.content.chars().count()).sum();
@@ -286,7 +292,9 @@ impl ChatState {
     /// cadence stands and it is tried again at the next idle turn.
     pub fn stop_local_digest_on(&mut self, engine: &str) -> bool {
         let local = self.side_run.as_ref().is_some_and(|run| {
-            run.engine() == engine && mode_of(engine, run.model()) == Some(Mode::Local)
+            !self.digest.remote
+                && run.engine() == engine
+                && mode_of(engine, run.model()) == Some(Mode::Local)
         });
         local && self.stop_digest()
     }
@@ -294,6 +302,12 @@ impl ChatState {
     /// The window in tokens of the engine the next digest goes to.
     pub fn set_digest_window(&mut self, window: Option<usize>) {
         self.digest.window = window;
+    }
+
+    /// Whether the model the next digest goes to leaves the machine by the
+    /// daemon's listing, whatever it is called.
+    pub fn set_digest_remote(&mut self, remote: bool) {
+        self.digest.remote = remote;
     }
 
     /// Whether another chat holds the local server the digest would use.
