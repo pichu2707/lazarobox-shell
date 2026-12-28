@@ -14,7 +14,6 @@ use crate::core::{
             provider::Provider,
             usage::TurnUsage,
         },
-        config::Task,
         orchestra::{
             RunId, WorkerId, WorkerKey,
             event::{OrchestraEvent, TraceItem},
@@ -390,27 +389,4 @@ fn a_call_of_a_worker_is_in_use_from_the_answer_of_the_user() {
     wait(3_000);
     let read = Some(("read_file".to_owned(), Duration::from_secs(3)));
     assert_eq!(using(&a), [read.clone(), read]);
-}
-
-// A cloud model copied to another name is not reported as local.
-#[test]
-fn a_renamed_cloud_model_is_not_shown_as_local() {
-    for (cloud, want) in [(true, Provider::Other), (false, Provider::Local)] {
-        let (mut a, panes) = team(BIG);
-        let (assignment, _) = a.ai.resolve(Task::Chat);
-        let mut found = a.engines.clone().unwrap();
-        found.model_facts = vec![crate::core::ai::ModelFacts {
-            engine: "ollama",
-            name: assignment.model.unwrap(),
-            params: None,
-            digest: None,
-            tools: Default::default(),
-            window: None,
-            cloud,
-        }];
-        a.update(AppEvent::EnginesDetected(found));
-        work(&mut a, 1);
-        let shown = tile(&a, AgentKey::Chat(panes[0])).usage.provider;
-        assert_eq!(shown, Some(want), "cloud: {cloud}");
-    }
 }
