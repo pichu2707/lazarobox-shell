@@ -6,6 +6,8 @@
 
 use std::{io, sync::Arc, time::Duration};
 
+use serde_json::Value;
+
 use super::{
     LOGGED_OUT, Planned, START_FAILED, TIMED_OUT, auth_failure, gh, gh_fed, plan, stderr_notice,
     why_failed,
@@ -16,10 +18,13 @@ use crate::{
             engine::{CallId, StreamEvent},
             review::{GithubWriteReview, WriteFacts},
         },
-        tools::github_write::{GhWrite, Left, Visibility, left, read_repo, repo_argv},
+        tools::github_write::{
+            GhWrite, Left, Target, Visibility, left, read_repo, read_target, repo_argv, target_argv,
+        },
     },
     runtime::tools::{
-        host::{Outcome, ToolHost, ToolStatus, TurnScope, ended},
+        git::origin_count,
+        host::{Outcome, ToolHost, ToolStatus, TurnScope, ended, git::locate_git},
         runner::Split,
     },
 };
@@ -44,10 +49,14 @@ pub(in crate::runtime::tools::host) async fn prepare(
         ));
     }
     let planned = plan(host, scope).await?;
+    one_origin(host, scope).await?;
     let visibility = visibility(host, &planned).await?;
+    let GhWrite::Comment { number, .. } = write;
+    let target = Some(target(host, &planned, *number).await?);
     let facts = WriteFacts {
         slug: planned.slug.clone(),
         visibility,
+        target,
         github_read: scope.github_read.load(std::sync::atomic::Ordering::Relaxed),
         restored: restored.to_vec(),
     };
@@ -55,31 +64,79 @@ pub(in crate::runtime::tools::host) async fn prepare(
     Ok(Ready { planned, review })
 }
 
+/// What the comment `number` lands on. Without it there is no question: the
+/// user would not know whom the text answers.
+async fn target(host: &ToolHost, planned: &Planned, number: u32) -> Result<Target, String> {
+    let slug = &planned.slug;
+    match read(host, planned, target_argv(slug, number)).await {
+        Ok(json) => read_target(&json, slug, number).ok_or_else(|| {
+            format!("not sent: #{number} is not an issue or pull request of {slug} now")
+        }),
+        Err(NoRead::Login(why)) => Err(format!("not sent: {why}")),
+        Err(NoRead::Missing) => Err(format!(
+            "not sent: {slug} has no issue or pull request #{number}, or your account cannot see it"
+        )),
+        Err(NoRead::Failed) => Err(format!(
+            "not sent: could not read what #{number} is; try again"
+        )),
+    }
+}
+
+/// Whether `origin` has one url. With more, `git push` and the GitHub tools
+/// do not agree on which repository it is.
+async fn one_origin(host: &ToolHost, scope: &TurnScope) -> Result<(), String> {
+    let git = locate_git(&host.gh.path());
+    let count = match &git {
+        Some(git) => origin_count(git, &scope.origin, host.home.as_deref()).await,
+        None => return Ok(()),
+    };
+    match count {
+        Ok(0 | 1) => Ok(()),
+        Ok(n) => Err(format!(
+            "not sent: origin has {n} urls, so its repository is not certain; leave one"
+        )),
+        Err(_) => Err("not sent: could not read the urls of origin".to_owned()),
+    }
+}
+
+/// Why a read before the question gave nothing.
+enum NoRead {
+    /// GitHub does not have it, or the account cannot see it.
+    Missing,
+    Login(String),
+    Failed,
+}
+
+/// One read of `gh` that answers with JSON.
+async fn read(host: &ToolHost, planned: &Planned, argv: Vec<String>) -> Result<Value, NoRead> {
+    let split = gh(host, planned, argv, host.gh.probe_bound, false).await;
+    let split = split.map_err(|_| NoRead::Login(START_FAILED.to_owned()))?;
+    if split.ended.timed_out || split.over {
+        return Err(NoRead::Failed);
+    }
+    if split.ended.exit != Some(0) {
+        let stderr = String::from_utf8_lossy(&split.stderr);
+        return Err(match (no_login(&split, &stderr), why_failed(&stderr)) {
+            (Some(why), _) => NoRead::Login(why),
+            (None, Some("not found or no access")) => NoRead::Missing,
+            _ => NoRead::Failed,
+        });
+    }
+    serde_json::from_slice(&split.stdout).map_err(|_| NoRead::Failed)
+}
+
 /// Who can read the repository. An answer that rules the write out refuses
 /// it; any other failure only leaves the question without the fact.
 async fn visibility(host: &ToolHost, planned: &Planned) -> Result<Visibility, String> {
     let slug = &planned.slug;
-    let argv = repo_argv(slug);
-    let Ok(split) = gh(host, planned, argv, host.gh.probe_bound, false).await else {
-        return Err(START_FAILED.to_owned());
-    };
-    if split.ended.timed_out || split.over {
-        return Ok(Visibility::Unknown);
+    match read(host, planned, repo_argv(slug)).await {
+        Ok(json) => read_repo(&json, slug),
+        Err(NoRead::Login(why)) => Err(format!("not sent: {why}")),
+        Err(NoRead::Missing) => Err(format!(
+            "not sent: {slug} was not found on GitHub, or your account cannot see it"
+        )),
+        Err(NoRead::Failed) => Ok(Visibility::Unknown),
     }
-    if split.ended.exit != Some(0) {
-        let stderr = String::from_utf8_lossy(&split.stderr);
-        if let Some(why) = no_login(&split, &stderr) {
-            return Err(why);
-        }
-        return match why_failed(&stderr) {
-            Some("not found or no access") => Err(format!(
-                "{slug} was not found on GitHub, or your account cannot see it"
-            )),
-            _ => Ok(Visibility::Unknown),
-        };
-    }
-    let json = serde_json::from_slice(&split.stdout).unwrap_or_default();
-    read_repo(&json, slug)
 }
 
 /// Why `gh` has no login that can do it, when that is the failure.

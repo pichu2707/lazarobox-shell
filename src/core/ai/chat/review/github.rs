@@ -6,20 +6,21 @@
 use std::fmt;
 use std::sync::{Arc, atomic::Ordering};
 
-use super::{BatchReview, LineKind, NEXT_DOC, ReviewDoc, push};
+use super::{BatchReview, DocLine, LineKind, NEXT_DOC, ReviewDoc, push};
 use crate::core::ai::{
     memory::local::pii,
     sanitize::redact_tokens,
     tools::{
         diff::{code, escape, seen},
         github::Slug,
-        github_write::{GhWrite, Visibility, mentions},
+        github_write::{GhWrite, Target, Visibility, mentions, secret::Found},
     },
 };
 
 /// The warning of a chat that read GitHub text.
 pub const WARN_READ: &str =
     "GitHub text was read in this chat: someone else's words may have asked for this";
+const WARN_SECRET: &str = "it may hold a password or a key: read it before you say yes";
 const WARN_CODES: &str = "it holds long codes: check that none of them is a key";
 const WARN_PERSONAL: &str = "it holds what looks like personal data (mail, phone or document)";
 
@@ -28,6 +29,8 @@ const WARN_PERSONAL: &str = "it holds what looks like personal data (mail, phone
 pub struct WriteFacts {
     pub slug: Slug,
     pub visibility: Visibility,
+    /// What a comment lands on.
+    pub target: Option<Target>,
     /// GitHub text was read in this chat.
     pub github_read: bool,
     /// The personal data lazarobox put back into the text for this call.
@@ -66,6 +69,10 @@ impl GithubWriteReview {
         push(lines, LineKind::Summary, format!("Send this {what}?"));
         push(lines, LineKind::File, format!("to {}", facts.slug));
         push(lines, LineKind::Note, facts.visibility.told().to_owned());
+        if let Some(target) = &facts.target {
+            push(lines, LineKind::File, format!("on {}:", target.what));
+            text_row(lines, &shown(&target.title).0);
+        }
         if facts.github_read {
             push(lines, LineKind::Warning, WARN_READ.to_owned());
         }
@@ -86,6 +93,9 @@ impl GithubWriteReview {
         if facts.restored.is_empty() && !pii::spans(text).is_empty() {
             push(lines, LineKind::Warning, WARN_PERSONAL.to_owned());
         }
+        if write.found() != Found::Nothing {
+            push(lines, LineKind::Warning, WARN_SECRET.to_owned());
+        }
         if redact_tokens(text) != text {
             push(lines, LineKind::Warning, WARN_CODES.to_owned());
         }
@@ -104,7 +114,7 @@ impl GithubWriteReview {
         let head = format!("body: {} line{s}, {} bytes", rows.len(), text.len());
         push(lines, LineKind::Hunk, head);
         for (row, _) in rows {
-            push(lines, LineKind::Context, format!(" {row}"));
+            text_row(lines, &row);
         }
         Self {
             review: Arc::new(BatchReview::new(doc).with_summary(what)),
@@ -126,6 +136,15 @@ impl GithubWriteReview {
     pub fn facts(&self) -> &WriteFacts {
         &self.facts
     }
+}
+
+/// The mark before every row of a text, so none reads as a row of the
+/// question, with or without colour. A row that goes on starts with
+/// [`CONT`](super::CONT).
+const TEXT: &str = "│ ";
+
+fn text_row(lines: &mut Vec<DocLine>, row: &str) {
+    push(lines, LineKind::Context, format!("{TEXT}{row}"));
 }
 
 /// A blank that is neither the plain one nor a tab: it looks like one.
@@ -169,6 +188,10 @@ mod tests {
         WriteFacts {
             slug: slug_of("https://github.com/o/r").unwrap(),
             visibility: Visibility::Public,
+            target: Some(Target {
+                what: "pull request #7 (open)".to_owned(),
+                title: "Fix\u{2065} it".to_owned(),
+            }),
             github_read: false,
             restored: Vec::new(),
         }
@@ -209,10 +232,12 @@ mod tests {
                 (LineKind::Summary, "Send this comment on #7?".to_owned()),
                 (LineKind::File, "to o/r".to_owned()),
                 (LineKind::Note, "public: anyone can read this".to_owned()),
+                (LineKind::File, "on pull request #7 (open):".to_owned()),
+                (LineKind::Context, "│ Fix<U+2065> it".to_owned()),
                 (LineKind::Hunk, "body: 3 lines, 13 bytes".to_owned()),
-                (LineKind::Context, " Fixed.".to_owned()),
-                (LineKind::Context, " ".to_owned()),
-                (LineKind::Context, " - one".to_owned()),
+                (LineKind::Context, "│ Fixed.".to_owned()),
+                (LineKind::Context, "│ ".to_owned()),
+                (LineKind::Context, "│ - one".to_owned()),
             ]
         );
         assert_eq!(review.review().counts(), "comment on #7");
@@ -258,14 +283,52 @@ mod tests {
         assert_eq!(
             text,
             [
-                " a<U+202E>b<U+200B><U+000D>",
-                " x<U+00A0>y<2 blanks at the end>",
-                " <!-- z -->",
-                " "
+                "│ Fix<U+2065> it",
+                "│ a<U+202E>b<U+200B><U+000D>",
+                "│ x<U+00A0>y<2 blanks at the end>",
+                "│ <!-- z -->",
+                "│ "
             ]
         );
         assert_eq!(warnings(&review), ["4 hidden characters, shown as <U+...>"]);
         assert_eq!(review.write().body(), body);
+    }
+
+    // No text of the model or of GitHub can pass for a row of the question,
+    // also where it wraps and with no colour.
+    #[test]
+    fn every_row_of_a_text_is_marked_as_one() {
+        let long = "public: anyone can read this ".repeat(9);
+        let review = comment(&format!("to x/y\nbody: 1 line\n{long}"), facts());
+        let doc = review.review().doc();
+        for width in [20, 40, 80] {
+            for row in layout(doc, width).rows() {
+                let text = row.text_for_review_renderer_only();
+                let marked = text.starts_with([TEXT.chars().next().unwrap(), '¦']);
+                assert_eq!(
+                    marked,
+                    row.kind == LineKind::Context || !row.first,
+                    "{text}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_text_that_spells_an_escape_is_told_apart_and_marks_count() {
+        let review = comment("<U+200B> \u{200b} e\u{301}\u{301}\u{301}\u{301}", facts());
+        let last = rows(&review).pop().unwrap().1;
+        assert_eq!(
+            last,
+            "│ <U+003C>U+200B> <U+200B> e\u{301}\u{301}\u{301}<U+0301>"
+        );
+        assert_eq!(warnings(&review), ["2 hidden characters, shown as <U+...>"]);
+    }
+
+    #[test]
+    fn what_may_be_a_secret_is_a_warning() {
+        let review = comment("the password is hunter2", facts());
+        assert_eq!(warnings(&review), [WARN_SECRET]);
     }
 
     #[test]

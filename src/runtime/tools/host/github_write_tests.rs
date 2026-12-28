@@ -30,8 +30,16 @@ fn posts() -> String {
     takes(&format!("echo '{LINK}'"))
 }
 
+const TARGET: &str = "echo '{\"url\":\"https://github.com/o/r/issues/7\",\"title\":\"Crash\",\"state\":\"open\",\"pull\":false,\"merged\":false}'";
+
+/// `main`, with the read of issue 7 answered by `target`.
+fn with_target(target: &str, main: &str) -> String {
+    format!("case \"$*\" in\n*repos/o/r/issues/7*) {target};;\n*) {main};;\nesac")
+}
+
 fn rig(main: &str, probe: &str) -> Rig {
-    rig_with(Some(ORIGIN), main, probe, Duration::from_secs(30))
+    let main = with_target(TARGET, main);
+    rig_with(Some(ORIGIN), &main, probe, Duration::from_secs(30))
 }
 
 fn turn(
@@ -81,6 +89,7 @@ fn body(rig: &Rig) -> Option<String> {
 }
 
 const PROBE: &str = "repo view github.com/o/r --json nameWithOwner,visibility";
+const READ: &str = "api --hostname github.com --method GET repos/o/r/issues/7 --jq {url: .html_url, title, state, pull: (.pull_request != null), merged: (.pull_request.merged_at != null)}";
 const SEND: &str = "issue comment 7 --repo github.com/o/r --body-file -";
 
 #[tokio::test]
@@ -91,12 +100,17 @@ async fn a_yes_sends_the_shown_bytes_to_origin_and_gives_the_link() {
     assert!(!out.is_error, "{out:?}");
     assert_eq!(out.text, format!("comment on #7 sent: {LINK}"));
     assert_eq!(body(&rig).as_deref(), Some(text));
-    assert_eq!(rig.calls(), [PROBE, SEND]);
+    assert_eq!(rig.calls(), [PROBE, READ, SEND]);
     let shown = review(&asks);
     assert_eq!(shown.write().body(), text);
     assert_eq!(shown.facts().slug.to_string(), "o/r");
     assert!(shown.facts().visibility.told().starts_with("public"));
     assert!(!shown.facts().github_read);
+    let target = shown.facts().target.clone().unwrap();
+    assert_eq!(
+        (&*target.what, &*target.title),
+        ("issue #7 (open)", "Crash")
+    );
     assert!(notices(&events).is_empty());
     // The row runs only once the user said yes: a cancel then tells it.
     assert!(
@@ -119,7 +133,7 @@ async fn no_answer_but_the_users_yes_sends() {
         let rig = rig(&posts(), PUBLIC);
         let (out, events, _) = run(&rig, comment("hi"), answer).await;
         assert!(out.is_error && out.text.starts_with("denied"), "{out:?}");
-        assert_eq!(rig.calls(), [PROBE], "{answer:?}");
+        assert_eq!(rig.calls(), [PROBE, READ], "{answer:?}");
         assert!(
             !events
                 .iter()
@@ -195,7 +209,7 @@ async fn local_only_refuses_a_write_at_the_start_and_after_the_yes() {
     let (dispatch, _rx) = turn(&rig, Arc::new(ComesOn(rig.host.clone())), |_| {});
     let out = dispatch.call(comment("hi")).await;
     assert!(out.is_error && out.text.contains(off), "{out:?}");
-    assert_eq!(rig.calls(), [PROBE]);
+    assert_eq!(rig.calls(), [PROBE, READ]);
 }
 
 // The question is built on facts: what rules the write out refuses it, and
@@ -253,7 +267,7 @@ async fn a_refused_write_says_that_nothing_was_sent() {
         // What `gh` said is for the user, never for the model.
         assert!(notices(&events)[0].starts_with("gh failed (exit "));
         assert!(!out.text.contains("GraphQL"), "{}", out.text);
-        assert_eq!(rig.calls(), [PROBE, SEND], "never tried again");
+        assert_eq!(rig.calls(), [PROBE, READ, SEND], "never tried again");
     }
 }
 
@@ -269,7 +283,12 @@ async fn an_unknown_end_says_it_may_have_been_sent_and_where_to_look() {
         ("echo https://evil.test/x", Duration::from_secs(30)),
         ("true", Duration::from_secs(30)),
     ] {
-        let rig = rig_with(Some(ORIGIN), &takes(then), PUBLIC, bound);
+        let rig = rig_with(
+            Some(ORIGIN),
+            &with_target(TARGET, &takes(then)),
+            PUBLIC,
+            bound,
+        );
         let (out, events, _) = run(&rig, comment("hi"), Decision::Sent).await;
         assert!(out.is_error, "{out:?}");
         for part in ["may have been sent", "https://github.com/o/r/issues/7"] {
@@ -305,5 +324,44 @@ async fn it_goes_to_the_repository_the_question_showed() {
     let (dispatch, _rx) = turn(&rig, moves.clone(), |_| {});
     assert!(!dispatch.call(comment("hi")).await.is_error);
     assert_eq!(*moves.1.lock().unwrap(), 1);
-    assert_eq!(rig.calls(), [PROBE, SEND]);
+    assert_eq!(rig.calls(), [PROBE, READ, SEND]);
+}
+
+#[tokio::test]
+async fn a_number_that_cannot_be_read_opens_no_question() {
+    for (target, says) in [
+        (
+            "echo 'gh: Not Found (HTTP 404)' >&2; exit 1",
+            "o/r has no issue or pull request #7",
+        ),
+        ("echo 'HTTP 502' >&2; exit 1", "could not read what #7 is"),
+        ("echo nonsense", "could not read what #7 is"),
+        ("exit 4", "gh is not logged in"),
+        (
+            "echo '{\"url\":\"https://github.com/x/y/issues/7\",\"title\":\"t\",\"state\":\"open\",\"pull\":false}'",
+            "is not an issue or pull request of o/r now",
+        ),
+    ] {
+        let main = with_target(target, &posts());
+        let rig = rig_with(Some(ORIGIN), &main, PUBLIC, Duration::from_secs(30));
+        let (out, _, asks) = run(&rig, comment("hi"), Decision::Sent).await;
+        assert!(
+            out.is_error && out.text.starts_with("not sent: "),
+            "{out:?}"
+        );
+        assert!(out.text.contains(says), "{out:?}");
+        assert!(asks.asked().is_empty() && body(&rig).is_none());
+    }
+}
+
+#[tokio::test]
+async fn an_origin_with_two_urls_is_refused() {
+    let rig = rig(&posts(), PUBLIC);
+    let config = rig.proj.join(".git/config");
+    let text = fs::read_to_string(&config).unwrap();
+    let two = format!("\turl = https://github.com/x/y.git\n\turl = {ORIGIN}");
+    fs::write(&config, text.replace(&format!("\turl = {ORIGIN}"), &two)).unwrap();
+    let (out, _, asks) = run(&rig, comment("hi"), Decision::Sent).await;
+    assert!(out.text.contains("origin has 2 urls"), "{out:?}");
+    assert!(asks.asked().is_empty() && rig.calls().is_empty());
 }

@@ -1681,11 +1681,31 @@ mod tests {
 
     #[test]
     fn needs_full_view_kinds() {
-        use crate::core::ai::chat::review::CommitReview;
+        use crate::core::ai::chat::review::{CommitReview, WriteFacts};
+        use crate::core::ai::tools::{
+            github::slug_of,
+            github_write::{GhWrite, Visibility},
+        };
         let dir = PathBuf::from("/x");
+        let write = Arc::new(GithubWriteReview::new(
+            GhWrite::Comment {
+                number: 7,
+                body: "b".to_owned(),
+            },
+            WriteFacts {
+                slug: slug_of("https://github.com/o/r").unwrap(),
+                visibility: Visibility::Public,
+                target: None,
+                github_read: false,
+                restored: Vec::new(),
+            },
+        ));
+        let sent = ApprovalAsk::GithubWrite(write.clone());
+        assert_eq!(sent.arm_delay(), review::ARM_DELAY);
         let needs = [
             ApprovalAsk::Batch(crate::core::ai::chat::review_view::testing::numbered(1)),
             ApprovalAsk::Commit(Arc::new(CommitReview::new("m", None, &[], b""))),
+            ApprovalAsk::GithubWrite(write.clone()),
             ApprovalAsk::Screen {
                 pane: 1,
                 scrollback: None,

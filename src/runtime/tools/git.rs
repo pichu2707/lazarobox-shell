@@ -526,39 +526,18 @@ pub enum Origin {
 /// the flag is what tells them apart (exit 128 outside a repository). The
 /// message is localized, so only the exit code is read.
 pub async fn origin_url(git: &Path, dir: &Path, home: Option<&OsStr>) -> Result<Origin, Fault> {
-    let mut env: Vec<(OsString, OsString)> = vec![
-        ("LC_ALL".into(), "C".into()),
-        ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
-        // A local read has no use for the global or system files: none is read.
-        ("GIT_CONFIG_SYSTEM".into(), "/dev/null".into()),
-        ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
-        ("GIT_TERMINAL_PROMPT".into(), "0".into()),
+    // The repo's own file, no include followed (`--local` alone does not
+    // say so for every git).
+    let words = [
+        "config",
+        "--local",
+        "--no-includes",
+        "-z",
+        "--get",
+        "remote.origin.url",
     ];
-    env.extend(home.map(|home| ("HOME".into(), home.to_owned())));
-    let done = spawn_core(Run {
-        program: git.to_owned(),
-        // The repo's own file, no include followed (`--local` alone does not
-        // say so for every git).
-        argv: [
-            "config",
-            "--local",
-            "--no-includes",
-            "-z",
-            "--get",
-            "remote.origin.url",
-        ]
-        .map(OsString::from)
-        .to_vec(),
-        cwd: dir.to_owned(),
-        env,
-        timeout: Duration::from_secs(10),
-    })
-    .await?;
-    let ended = &done.ended;
-    if ended.timed_out || done.capture.truncated() {
-        return Err(Fault::Preflight);
-    }
-    match ended.exit {
+    let done = plain_read(git, dir, home, &words).await?;
+    match done.ended.exit {
         Some(0) => {
             let bytes = done.capture.bytes();
             let text = String::from_utf8_lossy(&bytes);
@@ -570,6 +549,56 @@ pub async fn origin_url(git: &Path, dir: &Path, home: Option<&OsStr>) -> Result<
         Some(128) => Ok(Origin::NotARepo),
         _ => Err(Fault::Preflight),
     }
+}
+
+/// How many urls `origin` has in the repository's own config.
+pub async fn origin_count(git: &Path, dir: &Path, home: Option<&OsStr>) -> Result<usize, Fault> {
+    let words = [
+        "config",
+        "--local",
+        "--no-includes",
+        "-z",
+        "--get-all",
+        "remote.origin.url",
+    ];
+    let done = plain_read(git, dir, home, &words).await?;
+    match done.ended.exit {
+        Some(0) => Ok(done.capture.bytes().iter().filter(|b| **b == 0).count()),
+        Some(1) => Ok(0),
+        _ => Err(Fault::Preflight),
+    }
+}
+
+/// Runs a git command that only reads, with no user or system config, in the
+/// folder `dir`. A read that was cut or took too long is a fault.
+async fn plain_read(
+    git: &Path,
+    dir: &Path,
+    home: Option<&OsStr>,
+    words: &[&str],
+) -> Result<Done, Fault> {
+    let mut env: Vec<(OsString, OsString)> = vec![
+        ("LC_ALL".into(), "C".into()),
+        ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+        // A local read has no use for the global or system files: none is read.
+        ("GIT_CONFIG_SYSTEM".into(), "/dev/null".into()),
+        ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
+        ("GIT_TERMINAL_PROMPT".into(), "0".into()),
+    ];
+    env.extend(home.map(|home| ("HOME".into(), home.to_owned())));
+    let done = spawn_core(Run {
+        program: git.to_owned(),
+        argv: words.iter().map(OsString::from).collect(),
+        cwd: dir.to_owned(),
+        env,
+        timeout: Duration::from_secs(10),
+    })
+    .await?;
+    let ended = &done.ended;
+    if ended.timed_out || done.capture.truncated() {
+        return Err(Fault::Preflight);
+    }
+    Ok(done)
 }
 
 /// The GitHub repository of the folder `dir`, from its `origin`: the one

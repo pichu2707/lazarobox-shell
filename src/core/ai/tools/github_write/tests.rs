@@ -245,3 +245,129 @@ fn only_a_proof_that_nothing_was_sent_counts_as_refused() {
         assert_eq!(left(unknown), Left::Unknown, "{unknown}");
     }
 }
+
+/// A filler for a token of `n` characters.
+fn fill(n: usize) -> String {
+    format!("{}ZZZZ", "A".repeat(n - 4))
+}
+
+#[test]
+fn more_kinds_of_secret_are_refused() {
+    let f = fill(24);
+    for text in [
+        format!("GOCSPX-{f}"),
+        format!("ya29.{f}"),
+        format!("SG.{f}.{f}"),
+        format!("shpat_{f}"),
+        format!("dop_v1_{f}"),
+        format!("pypi-{f}"),
+        format!("xapp-1-{f}"),
+        format!("AGE-SECRET-KEY-1{f}"),
+        format!("https://hooks.slack.com/services/T0/B0/{f}"),
+        format!("https://discord.com/api/webhooks/11/{f}"),
+        format!("https://api.telegram.org/bot111111111:{}", fill(35)),
+        format!("AccountName=x;AccountKey={f}=="),
+        format!("https://{f}@example.com/x"),
+        "**Password:** AAAA1111".to_owned(),
+        "**Password**: `AAAA1111`".to_owned(),
+        "the password is AAAAzzzz1111".to_owned(),
+        "password AAAAzzzz1111".to_owned(),
+        "| password | AAAA1111 |".to_owned(),
+        "| user | password |\n|---|---|\n| ana | AAAA1111 |".to_owned(),
+        "machine h.example\n  login ana\n  password aaaazzzz".to_owned(),
+        "KEY=AAAA1111AAAAzzzz".to_owned(),
+        "AUTH=AAAA1111AAAAzzzz".to_owned(),
+        "signingKey: \"AAAA1111AAAAzzzz\"".to_owned(),
+        // Split or written in another way.
+        "&#103;hp_AAAAAAAAAAAAZZZZ".to_owned(),
+        "&#x0067;hp&#0095;AAAAAAAAAAAAZZZZ".to_owned(),
+        "ghp\\_AAAAAAAAAAAAZZZZ".to_owned(),
+        "ghp_AAAA\u{2065}AAAAAAAAZZZZ".to_owned(),
+        "ghp_AAAA\u{301}AAAAAAAAZZZZ".to_owned(),
+        "ghp_AAAA\u{1161}AAAAAAAAZZZZ".to_owned(),
+        "ghp_AAAA\u{180b}AAAAAAAAZZZZ".to_owned(),
+        "密ghp_AAAAAAAAAAAAZZZZ".to_owned(),
+    ] {
+        assert!(comment(&text).secret().is_some(), "{text}");
+    }
+}
+
+#[test]
+fn ordinary_text_about_secrets_is_not_refused() {
+    for text in [
+        "The password is required, and the token expires after 30 minutes.",
+        "Password: must be at least 12 characters",
+        "The password field is hidden; the login form password box is not.",
+        "The secret is stored with PBKDF2WithHmacSHA256 and the token is base64-encoded.",
+        "password is SHA256-hashed",
+        "Use Bearer authentication. The Bearer token goes in the header.",
+        "token: ${{ secrets.GITHUB_TOKEN }}",
+        "tokens: 1200 in, 300 out",
+        "password: string",
+        "set KEY=value and AUTH=basic",
+        "primaryKey: user_id, cacheKey: users-v2-list, sortKey: created_at",
+        "| password | string | required |\n| token | text | no |",
+        "| model | tokens |\n|---|---|\n| a | 1200 |",
+        "git clone ssh://git@github.com/o/r and https://ana@example.com",
+        "see https://hooks.slack.com/services and pypi-attestations, SG.x",
+        "the token v1.2.3 parser in src/token.rs::parse(2)",
+        "La contraseña es obligatoria.",
+    ] {
+        assert_eq!(comment(text).secret(), None, "{text}");
+    }
+    for plain in [
+        "The password is required.",
+        "set KEY=value",
+        "primaryKey: user_id",
+        "https://ana@example.com",
+        "tokens: 1200",
+    ] {
+        assert_eq!(comment(plain).found(), Found::Nothing, "{plain}");
+    }
+    for doubt in [
+        "the password is hunter2",
+        "the password is \"swordfish\"",
+        "KEY=AAAA1111",
+        "password: correct horse battery",
+    ] {
+        assert_eq!(comment(doubt).found(), Found::Maybe, "{doubt}");
+    }
+}
+
+#[test]
+fn a_reference_with_zeros_before_its_number_is_still_a_mention() {
+    let text = "&#064;ana &#x0040;bob &#0000000064;carl &#x000040;dan &amp;#64;eve &#64 fay";
+    assert_eq!(mentions(text), ["@ana", "@bob", "@carl", "@dan"]);
+}
+
+#[test]
+fn the_target_is_read_only_when_it_is_that_number_of_this_repository() {
+    let read = |url: &str, pull: bool, state: &str, merged: bool| {
+        let json = json!({
+            "url": url, "title": "T", "state": state, "pull": pull, "merged": merged,
+        });
+        read_target(&json, &slug(), 7).map(|t| t.what)
+    };
+    let issue = "https://github.com/O/r/issues/7";
+    let pull = "https://github.com/o/r/pull/7";
+    assert_eq!(
+        read(issue, false, "open", false).as_deref(),
+        Some("issue #7 (open)")
+    );
+    assert_eq!(
+        read(pull, true, "closed", false).as_deref(),
+        Some("pull request #7 (closed)")
+    );
+    assert_eq!(
+        read(pull, true, "closed", true).as_deref(),
+        Some("pull request #7 (merged)")
+    );
+    for (url, is_pull) in [
+        ("https://github.com/x/y/issues/7", false),
+        ("https://github.com/o/r/issues/8", false),
+        (issue, true),
+    ] {
+        assert_eq!(read(url, is_pull, "open", false), None, "{url}");
+    }
+    assert_eq!(read_target(&json!({}), &slug(), 7), None);
+}

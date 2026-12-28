@@ -13,6 +13,7 @@ baseline.
 ### Added
 
 - **The chat can comment on an issue or a pull request (#543).** `gh_issue_comment` writes to the repository of the chat folder, and only while the GitHub tools and Write are both on. Every comment asks for your `y`, in every mode: the question shows the whole text with hidden characters written out, the repository and whether it is public, who is notified, and whether GitHub text was read in the chat. A text with a secret is refused before the question. A failure says whether nothing was sent or it may have been, and nothing is sent twice on its own. Workers and the coordinator never have it.
+- **`github = true` with `write = true` now also offers writing to GitHub.** If you already have both on, the chat can propose a comment from this version on. Nothing is sent without your `y` to that text.
 - **A running command shows what it is doing.** Under the `run_command` call the chat shows how long the command has run and its last 5 lines, cleaned and redacted like the result, without a pane. The quit question names a command that is running, and a cancelled one says it was stopped. What the model receives does not change.
 
 ### Fixed
