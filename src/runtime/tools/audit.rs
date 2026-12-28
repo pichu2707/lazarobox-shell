@@ -79,6 +79,12 @@ const SCRATCH_WRITE: &[&str] = &["DirBuilder", "remove_dir"];
 /// descriptors of its folders: without recursion, never following a link.
 const SCRATCH_LIBC_ALLOWED: &[&str] = &[
     "getpid",
+    // Who holds a reserved folder.
+    "flock",
+    "LOCK_SH",
+    "LOCK_EX",
+    "LOCK_NB",
+    "LOCK_UN",
     "openat",
     "unlinkat",
     "renameat",

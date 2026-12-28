@@ -241,7 +241,7 @@ impl Fixture {
                 rwx: vec![self.root.clone()],
                 ..Default::default()
             },
-            tool,
+            tool: Some(tool),
             program: PathBuf::from("/bin/sh"),
             argv: vec![OsString::from("-c"), OsString::from(script)],
             root: self.root.clone(),
