@@ -198,6 +198,10 @@ pub enum Call {
     GitCommit {
         message: String,
     },
+    /// Creates a repository in the chat's folder, run by lazarobox itself
+    /// with no template (so no hooks). No argument: the folder is the chat's
+    /// and the branch is the user's `init.defaultBranch`, else `main`.
+    GitInit,
     /// Writes `user.name` and `user.email` to the repository's own config
     /// (`git config --local`). Both are the model's text; the host validates
     /// them before it asks.
@@ -327,6 +331,7 @@ impl std::fmt::Debug for Call {
                 .field("path", path)
                 .finish(),
             Call::GitAdd { paths } => f.debug_struct("GitAdd").field("paths", paths).finish(),
+            Call::GitInit => f.write_str("GitInit"),
             Call::GitCommit { message } => f
                 .debug_struct("GitCommit")
                 .field("message_len", &message.len())
@@ -472,6 +477,7 @@ impl Call {
             | Call::ListPanes
             | Call::ReadPane { .. }
             | Call::GitStatus
+            | Call::GitInit
             | Call::GitCommitReauthor
             | Call::GitFetch
             | Call::GitPull
@@ -509,6 +515,7 @@ impl Call {
             Call::GitDiff { .. } => "git_diff",
             Call::GitLog { .. } => "git_log",
             Call::GitAdd { .. } => "git_add",
+            Call::GitInit => "git_init",
             Call::GitCommit { .. } => "git_commit",
             Call::GitIdentitySet { .. } => "git_identity_set",
             Call::GitCommitReauthor => "git_commit_reauthor",
@@ -556,7 +563,10 @@ impl Call {
     /// Whether the call is an add or a commit (#986): the git writes a
     /// worker may have, under the Git and Git write rows, asking every time.
     pub fn is_git_stage(&self) -> bool {
-        matches!(self, Call::GitAdd { .. } | Call::GitCommit { .. })
+        matches!(
+            self,
+            Call::GitAdd { .. } | Call::GitCommit { .. } | Call::GitInit
+        )
     }
 
     /// Whether the call belongs to the GitWrite family itself (the identity
@@ -615,6 +625,7 @@ impl Call {
             }
             Call::ReadPane { pane, .. } => Cow::Owned(pane.to_string()),
             Call::GitAdd { paths } => Cow::Owned(paths.join(" ")),
+            Call::GitInit => Cow::Borrowed("."),
             Call::GitCommit { message } => Cow::Borrowed(message),
             Call::GitIdentitySet { name, email } => Cow::Owned(format!("{name} <{email}>")),
             Call::GitCommitReauthor => Cow::Borrowed("HEAD"),
@@ -768,9 +779,13 @@ const fn id(name: &'static str, required: bool) -> ArgDef {
     }
 }
 
+/// The summary of a `git_init` that made the repository: the chat then looks
+/// at its folder again before the next message.
+pub const GIT_INIT_DONE: &str = "git init";
+
 /// The built-ins in offer order. `Access::Read` is only a classification,
 /// not an approval rule: see [`Access`].
-const BUILT_INS: [ToolDef; 40] = [
+const BUILT_INS: [ToolDef; 41] = [
     ToolDef {
         name: "find_dir",
         description: "Find directories under the user's home whose name contains the query. Names that look like secrets are left out and the result says so.",
@@ -988,6 +1003,13 @@ const BUILT_INS: [ToolDef; 40] = [
             },
             OPTIONAL_PATH,
         ],
+    },
+    ToolDef {
+        name: "git_init",
+        description: "Create a git repository in the chat's folder, when it has none, so git_add and git_commit work there; no terminal pane is needed. It takes no argument: no hooks are installed and the branch is the user's init.defaultBranch, else main. The user approves it. Refused when the folder is already in a repository (a linked worktree too) or is too broad (home, /).",
+        access: Access::Write,
+        family: Family::GitStage,
+        args: &[],
     },
     ToolDef {
         name: "git_add",
@@ -1526,6 +1548,7 @@ fn parse_built_in(name: &str, args: &Value, set: FamilySet) -> Result<Call, Tool
             },
         }),
         "git_commit" => Ok(Call::GitCommit { message: text }),
+        "git_init" => Ok(Call::GitInit),
         "git_commit_reauthor" => Ok(Call::GitCommitReauthor),
         "git_fetch" => Ok(Call::GitFetch),
         "git_pull" => Ok(Call::GitPull),
@@ -3244,6 +3267,7 @@ mod tests {
             "git_status",
             "git_diff",
             "git_log",
+            "git_init",
             "git_add",
             "git_commit",
             "git_branch_delete",
