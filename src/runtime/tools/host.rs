@@ -779,19 +779,15 @@ fn list_panes(text: String) -> (Outcome, ToolStatus, String) {
     ended(ToolStatus::Ok, label::wrap(&nonce, &text), &text)
 }
 
-/// The result of `board_read`, wrapped as data. A task does not record where
-/// its text came from, so a board with tasks blocks the conversation as a
-/// GitHub read does, before the model sees it.
-async fn board_result(scope: &TurnScope, board: &BoardText) -> (Outcome, ToolStatus, String) {
+/// The result of `board_read`, wrapped as data. It starts no auto-run block: a
+/// task's title and note are typed by the user on the board, so the risk is
+/// that of `read_file` on a file of the project. `board_create` must record on
+/// a task that its text was written by a chat that had read GitHub text, and
+/// `board_read` then starts the block for those tasks (chat-board-tools).
+fn board_result(board: &BoardText) -> (Outcome, ToolStatus, String) {
     let Some(nonce) = super::new_nonce() else {
         return ended(ToolStatus::Error, NO_BOARD.to_owned(), NO_BOARD);
     };
-    if board.tasks > 0 {
-        if scope.events.send(StreamEvent::GithubStarted).await.is_err() {
-            return ended(ToolStatus::Error, CANCELLED.to_owned(), CANCELLED);
-        }
-        scope.github_read.store(true, Ordering::Relaxed);
-    }
     let summary = format!("{} tasks", board.tasks);
     ended(ToolStatus::Ok, label::wrap(&nonce, &board.text), &summary)
 }
@@ -1395,7 +1391,7 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                 }
                 Answer::Board(board) => {
                     let (outcome, status, summary) = match call {
-                        Call::BoardRead => board_result(&scope, &board).await,
+                        Call::BoardRead => board_result(&board),
                         _ => ended(
                             ToolStatus::Denied,
                             format!("denied: {NOT_APPROVED}"),

@@ -1447,8 +1447,8 @@ With `board = true` in `[ai.tools]` (**Board** row of the **Tools** tab, off by 
 
 - **What it reads.** The tasks of the board you would see by opening it from the chat's folder, in a git repository or not: number, state, title, note (cut at 200 characters), branch and PR, what each depends on, whether it is blocked or in a dependency cycle, and the agents open for it with their state. Nothing an agent said, and no task or agent of another project. At most 40 tasks and about 8 KB; the rest is counted as `N more tasks not shown`.
 - **It is data, not instructions.** Titles and notes come from `.lzr/tasks.json`, which a cloned repository can bring. Control and hidden characters are removed, secrets are masked and the model gets the text marked as untrusted.
-- **It locks auto-run like a GitHub read.** A task does not record where its text came from, so once the model gets a board with tasks the conversation is held exactly as after reading GitHub text (see GitHub and **Resuming auto-run**), and the chat says why.
-- **Cloud engines ask first.** The question names the folder and how many tasks would be sent; `y` sends what was read, `n` sends nothing. A local engine is not asked. An Ollama `*-cloud` model asks once the conversation is held.
+- **It does not lock auto-run.** The text of a task is typed by you on the board, so reading it is like reading a file of the project: the `run` mode stays as it was. A conversation that is already locked stays locked.
+- **Cloud engines ask first.** The question names the folder and how many tasks would be sent; `y` sends what was read, `n` sends nothing. A local engine is not asked. An Ollama `*-cloud` model asks once the conversation has read GitHub text.
 - An empty or unreadable board, or a folder that takes no tasks, is answered with what to do next.
 
 ### Tools with Ollama

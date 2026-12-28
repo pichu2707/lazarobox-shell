@@ -1447,8 +1447,8 @@ Con `board = true` en `[ai.tools]` (fila **Board** de la pestaña **Tools**, apa
 
 - **Qué lee.** Las tareas del panel que verías al abrirlo desde la carpeta del chat, en un repositorio git o no: número, estado, título, nota (cortada a 200 caracteres), rama y PR, de qué depende cada una, si está bloqueada o en un ciclo de dependencias, y los agentes abiertos para ella con su estado. Nada de lo que dijo un agente, y ninguna tarea ni agente de otro proyecto. Como mucho 40 tareas y unos 8 KB; el resto se cuenta como `N more tasks not shown`.
 - **Son datos, no instrucciones.** Los títulos y las notas salen de `.lzr/tasks.json`, que puede venir en un repositorio clonado. Se quitan los caracteres de control y ocultos, se enmascaran los secretos y el modelo recibe el texto marcado como no fiable.
-- **Bloquea el auto-run como una lectura de GitHub.** Una tarea no registra de dónde salió su texto, así que cuando el modelo recibe un panel con tareas la conversación queda retenida igual que tras leer texto de GitHub (ver GitHub y **Reanudar el auto-run**), y el chat dice por qué.
-- **Los motores en la nube preguntan antes.** La pregunta nombra la carpeta y cuántas tareas se enviarían; `y` envía lo leído, `n` no envía nada. A un motor local no se le pregunta. Un modelo `*-cloud` de Ollama pregunta cuando la conversación está retenida.
+- **No bloquea el auto-run.** El texto de una tarea lo escribes tú en el panel, así que leerlo es como leer un archivo del proyecto: el modo `run` sigue como estaba. Una conversación que ya está bloqueada sigue bloqueada.
+- **Los motores en la nube preguntan antes.** La pregunta nombra la carpeta y cuántas tareas se enviarían; `y` envía lo leído, `n` no envía nada. A un motor local no se le pregunta. Un modelo `*-cloud` de Ollama pregunta cuando la conversación ya ha leído texto de GitHub.
 - Un panel vacío o ilegible, o una carpeta que no admite tareas, se responde con qué hacer a continuación.
 
 ### Herramientas con Ollama

@@ -93,6 +93,10 @@ fn a_local_engine_gets_the_board_with_no_prompt_and_the_panel_closed() {
     );
     assert!(a.board().is_none());
     assert_eq!(chat(&a, id2()).approvals().pending(), None);
+    // No block, and no line that announces one.
+    assert_eq!(chat(&a, id2()).run_block(), None);
+    let lines = super::chat_history::systems(chat(&a, id2()));
+    assert!(!lines.iter().any(|l| l.contains("GitHub")), "{lines:?}");
 }
 
 #[test]

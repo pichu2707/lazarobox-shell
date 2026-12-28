@@ -17,8 +17,6 @@ const NOT_HERE: &str = "No task board can be opened in this folder. Ask the user
      the chat in a project folder, then press Ctrl+Space B there.";
 const BROKEN: &str = "The task board of this folder cannot be read. Ask the user to open \
      it (Ctrl+Space B) to see why; .lzr/tasks.json was not changed.";
-const HELD_LINE: &str = "board_read: a task may hold GitHub text, so this chat is held as \
-     after a GitHub read";
 
 /// A `board_read` call waiting for the `.lzr` thread.
 pub(crate) struct ChatRead {
@@ -114,8 +112,7 @@ impl App {
         self.open_prompt(pane, (turn, call), None, ask, None)
     }
 
-    /// Gives `board` to the call. One with tasks holds the chat as a GitHub
-    /// read does (the host marks it), so the user is told why.
+    /// Gives `board` to the call.
     pub(crate) fn release_board(
         &mut self,
         pane: PaneId,
@@ -123,12 +120,6 @@ impl App {
         call: CallId,
         board: BoardText,
     ) -> Vec<Effect> {
-        if let Some(chat) = self.panes.get_mut(&pane).and_then(PaneState::chat_mut)
-            && board.tasks > 0
-            && !chat.github_read()
-        {
-            chat.push_system_line(HELD_LINE.to_owned());
-        }
         self.dirty = true;
         vec![Effect::ToolBoard {
             pane,
