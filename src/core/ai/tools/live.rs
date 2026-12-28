@@ -2,13 +2,16 @@
 //! Pure: the runner feeds bytes in and takes lines out.
 //!
 //! Only whole lines are given: an unfinished one may hold half a secret, so
-//! it waits. Each line passes the same cleaning and redaction as the result
-//! of the run, and a private key or `<private>` region that spans lines is
-//! remembered between them. Memory is bounded whatever the command prints.
+//! it waits. Each line passes the same cleaning as the result of the run and
+//! is judged twice, with the same scanner: as the result reads it, and without
+//! the invisible fillers, which are never shown. What either reading hides is
+//! hidden, so a row shows nothing the result hides. A private key or
+//! `<private>` region that spans lines is remembered between them. Memory is
+//! bounded whatever the command prints.
 
 use std::collections::VecDeque;
 
-use crate::core::ai::memory::redact::{MASK, redact};
+use crate::core::ai::memory::redact::{MASK, spans};
 use crate::core::ai::sanitize::{StreamSanitizer, Utf8Stream, is_filler};
 
 /// What stands for a line too long to be judged.
@@ -37,6 +40,32 @@ enum Region {
     Private,
 }
 
+/// Each kind is followed on its own: neither can hide the opening of the
+/// other.
+const KINDS: [Region; 2] = [Region::Key, Region::Private];
+
+/// The regions each reading of the lines has open, in the order of [`KINDS`].
+#[derive(Clone, Copy, Default)]
+struct Regions {
+    /// As the result reads them, fillers kept.
+    result: [bool; 2],
+    /// As they are shown, fillers dropped.
+    shown: [bool; 2],
+}
+
+impl Regions {
+    fn any(&self) -> bool {
+        self.result.contains(&true) || self.shown.contains(&true)
+    }
+}
+
+/// What one reading hides of a line: all before `from`, which went on inside
+/// a region, and the secrets after it.
+struct Hidden {
+    from: usize,
+    secrets: Vec<(usize, usize)>,
+}
+
 /// The last lines of a running command.
 #[derive(Default)]
 pub struct LiveTail {
@@ -48,8 +77,8 @@ pub struct LiveTail {
     partial: String,
     /// The unfinished line passed [`LINE_CAP`] and its start is gone.
     long: bool,
-    /// The region still open after the last line read.
-    region: Option<Region>,
+    /// The regions still open after the last line read.
+    regions: Regions,
     lines: VecDeque<String>,
 }
 
@@ -65,8 +94,7 @@ impl LiveTail {
             self.feed(&text);
         } else {
             self.escaped |= text.contains('\u{1b}');
-            let mut clean = self.sanitizer.push(&text);
-            clean.retain(|c| !is_filler(c));
+            let clean = self.sanitizer.push(&text);
             self.feed(&clean);
         }
     }
@@ -90,27 +118,22 @@ impl LiveTail {
         };
         self.partial.push_str(first);
         let line = std::mem::take(&mut self.partial);
-        if std::mem::take(&mut self.long) {
-            self.track(&line);
-            if self.region.is_none() {
-                self.keep(LONG_LINE.to_owned());
-            }
-        } else {
-            self.add(&line);
-        }
+        let cut = std::mem::take(&mut self.long);
+        self.add(&line, cut);
         if let Some(others) = others {
             // Lines that will be pushed out at once need no judging, unless
             // one of them could open a region.
-            let quiet = self.region.is_none()
-                && !others.contains(PEM_BEGIN)
-                && !(others.contains('<') && find_ci(others, PRIVATE).is_some());
+            let bare = without_fillers(others);
+            let quiet = !self.regions.any()
+                && !bare.contains(PEM_BEGIN)
+                && !(bare.contains('<') && find_ci(&bare, PRIVATE).is_some());
             if quiet {
                 let shown = others.rsplit('\n').filter(|l| !l.trim().is_empty());
                 let mut last: Vec<&str> = shown.take(LINES).collect();
                 last.reverse();
-                last.into_iter().for_each(|line| self.add(line));
+                last.into_iter().for_each(|line| self.add(line, false));
             } else {
-                others.split('\n').for_each(|line| self.add(line));
+                others.split('\n').for_each(|line| self.add(line, false));
             }
         }
         self.partial.push_str(rest);
@@ -123,57 +146,67 @@ impl LiveTail {
             return;
         }
         let line = std::mem::take(&mut self.partial);
-        self.track(&line);
-        let mut from = line.len() - CARRY;
-        while !line.is_char_boundary(from) {
-            from += 1;
-        }
-        self.partial = line[from..].to_owned();
+        self.judge(&line);
+        // Fillers do not count: a marker is looked for without them too.
+        let seen = line.char_indices().rev().filter(|&(_, c)| !is_filler(c));
+        let from = { seen }.nth(CARRY - 1).map_or(0, |(at, _)| at);
+        self.partial = line[from.max(line.len().saturating_sub(LINE_CAP / 2))..].to_owned();
         self.long = true;
     }
 
-    /// One whole line.
-    fn add(&mut self, line: &str) {
-        if let Some(region) = self.region {
-            let Some(end) = close(region, line) else {
-                return;
-            };
-            // What follows the end of the region is a line of its own.
-            self.region = None;
-            return self.add(&line[end..]);
+    /// One whole line, `cut` when its start was dropped.
+    fn add(&mut self, line: &str, cut: bool) {
+        let (result, shown) = self.judge(line);
+        if cut || line.len() > LINE_CAP {
+            if !self.regions.any() {
+                self.keep(LONG_LINE.to_owned());
+            }
+            return;
         }
-        let shown = match self.track(line) {
-            // Nothing after the opening of a region that stays open.
-            Some(at) => format!("{}{MASK}", redact(&line[..at]).text),
-            None => redact(line).text,
-        };
-        self.keep(shown);
+        let from = result.from.max(shown.from);
+        let mut secrets = [result.secrets, shown.secrets].concat();
+        secrets.sort_unstable();
+        let mut text = String::new();
+        let (mut copied, mut masked) = (from, None);
+        for (start, end) in secrets {
+            if end <= copied {
+                continue;
+            }
+            // Overlapping secrets are one mask.
+            if masked.is_none_or(|last| start > last) {
+                text.push_str(&without_fillers(&line[copied..start.max(copied)]));
+                text.push_str(MASK);
+            }
+            (copied, masked) = (end, Some(end));
+        }
+        text.push_str(&without_fillers(&line[copied..]));
+        self.keep(text);
     }
 
-    /// Follows the regions of `line`; where the one it leaves open starts.
-    fn track(&mut self, line: &str) -> Option<usize> {
-        let mut at = 0;
-        loop {
-            if let Some(region) = self.region {
-                at += close(region, &line[at..])?;
-                self.region = None;
-            }
-            let key = line[at..].find(PEM_BEGIN).map(|i| (at + i, Region::Key));
-            let private = find_ci(&line[at..], PRIVATE).map(|i| (at + i, Region::Private));
-            let (start, region) = [key, private].into_iter().flatten().min_by_key(|o| o.0)?;
-            let inside = start
-                + match region {
-                    Region::Key => PEM_BEGIN.len(),
-                    Region::Private => PRIVATE.len(),
-                };
-            match close(region, &line[inside..]) {
-                Some(end) => at = inside + end,
-                None => {
-                    self.region = Some(region);
-                    return Some(start);
-                }
-            }
+    /// Both readings of `line`, in its own offsets.
+    fn judge(&mut self, line: &str) -> (Hidden, Hidden) {
+        let result = read_all(&mut self.regions.result, line);
+        // Where each byte of the line without fillers comes from.
+        let mut bare = String::new();
+        let mut at = Vec::new();
+        for (i, c) in line.char_indices().filter(|&(_, c)| !is_filler(c)) {
+            at.extend(i..i + c.len_utf8());
+            bare.push(c);
         }
+        let shown = read_all(&mut self.regions.shown, &bare);
+        // The end of a range: after the character of its last byte.
+        let end = |to: usize| match to {
+            0 => 0,
+            to if to == bare.len() => line.len(),
+            to => at[to - 1] + 1,
+        };
+        let shown = Hidden {
+            from: end(shown.from),
+            secrets: (shown.secrets.into_iter())
+                .map(|(from, to)| (at[from], end(to)))
+                .collect(),
+        };
+        (result, shown)
     }
 
     fn keep(&mut self, mut line: String) {
@@ -193,6 +226,76 @@ impl LiveTail {
     #[cfg(test)]
     fn held(&self) -> usize {
         self.partial.len() + self.lines.iter().map(String::len).sum::<usize>()
+    }
+}
+
+fn without_fillers(text: &str) -> String {
+    text.chars().filter(|&c| !is_filler(c)).collect()
+}
+
+/// What this reading hides of `line`: what the scanner finds in it and in
+/// each kind of region.
+fn read_all(open: &mut [bool; 2], line: &str) -> Hidden {
+    let mut all = Hidden {
+        from: 0,
+        secrets: Vec::new(),
+    };
+    for (kind, open) in KINDS.into_iter().zip(open) {
+        let one = read(open, kind, line);
+        all.from = all.from.max(one.from);
+        all.secrets.extend(one.secrets);
+    }
+    all
+}
+
+/// [`read_all`] for one kind of region.
+fn read(open: &mut bool, kind: Region, line: &str) -> Hidden {
+    let mut from = 0;
+    if *open {
+        let Some(end) = close(kind, line) else {
+            return Hidden {
+                from: line.len(),
+                secrets: Vec::new(),
+            };
+        };
+        *open = false;
+        // The result may have ended a key at dashes of an earlier line, and
+        // read this one from elsewhere: the line that closes one shows nothing.
+        from = match kind {
+            Region::Key => line.len(),
+            Region::Private => end,
+        };
+    }
+    // The scanner reads all that follows: cut at the opening of a region, a
+    // secret that runs into it could be too short to be found.
+    let mut secrets: Vec<_> = (spans(&line[from..]).into_iter())
+        .map(|(a, b)| (from + a, from + b))
+        .collect();
+    // Nothing shows after the opening of a region that stays open. It is
+    // looked for in the whole line: it may share its dashes with a closing.
+    if let Some(at) = unclosed(kind, line) {
+        *open = true;
+        if at.max(from) < line.len() {
+            secrets.push((at.max(from), line.len()));
+        }
+    }
+    Hidden { from, secrets }
+}
+
+/// Where the first opening of a region that `line` does not close starts.
+/// Every opening counts, whatever stands around it.
+fn unclosed(kind: Region, line: &str) -> Option<usize> {
+    let mut at = 0;
+    loop {
+        let rest = &line[at..];
+        let (start, len) = match kind {
+            Region::Key => (rest.find(PEM_BEGIN)?, PEM_BEGIN.len()),
+            Region::Private => (find_ci(rest, PRIVATE)?, PRIVATE.len()),
+        };
+        if close(kind, &rest[start + len..]).is_none() {
+            return Some(at + start);
+        }
+        at += start + len;
     }
 }
 
@@ -217,6 +320,7 @@ fn find_ci(text: &str, pattern: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::ai::tools::run::Capture;
 
     fn fed(chunks: &[&[u8]]) -> Vec<String> {
         let mut tail = LiveTail::default();
@@ -332,5 +436,100 @@ mod tests {
         }
         assert_eq!(tail.lines(), ["y"; LINES]);
         assert!(tail.held() < 1024, "{}", tail.held());
+    }
+
+    // Invisible fillers are word boundaries for the result: the rows must not
+    // lose them before the secret is looked for.
+    #[test]
+    fn a_secret_behind_an_invisible_filler_never_shows() {
+        let bearer = "abc\u{3164}Bearer AAAAZZZZAAAAZZZZ\n";
+        assert_eq!(fed(&[bearer.as_bytes()]), ["abcBearer [REDACTED]"]);
+        let token = "x\u{2800}ghp_AAAAZZZZAAAAZZZZAAAAZZZZ\n";
+        assert_eq!(fed(&[token.as_bytes()]), ["x[REDACTED]"]);
+        let inside = "ghp_AAAA\u{3164}ZZZZAAAAZZZZ\n";
+        assert_eq!(fed(&[inside.as_bytes()]), ["[REDACTED]"]);
+        // A closing marker the result does not see closes nothing here.
+        let key = "-----BEGIN PRIVATE KEY-----\n-----END\u{3164} PRIVATE KEY-----\nAAAAZZZZ\n";
+        assert_eq!(fed(&[key.as_bytes()]), ["[REDACTED]"]);
+    }
+
+    // Whatever the result of the run hides, the live rows hide too.
+    #[test]
+    fn live_rows_show_nothing_the_result_hides() {
+        const PARTS: [&str; 20] = [
+            "abc",
+            " ",
+            "x",
+            "é",
+            "\"",
+            "=",
+            "\n",
+            "\u{3164}",
+            "\u{2800}",
+            "\u{fe0f}",
+            "Bearer ",
+            "ghp_",
+            "AAAAZZZZ",
+            "password",
+            "-----BEGIN PRIVATE KEY-----",
+            "-----END PRIVATE KEY-----",
+            "-----END",
+            "<private>",
+            "</private>",
+            "://u:",
+        ];
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % below as u64) as usize
+        };
+        let strip = |text: &str| text.chars().filter(|&c| !is_filler(c)).collect::<String>();
+        for round in 0..5000 {
+            let mut text: String = (0..next(30)).map(|_| PARTS[next(PARTS.len())]).collect();
+            text.push('\n');
+            let mut capture = Capture::new();
+            capture.push(text.as_bytes());
+            let result = strip(&capture.text());
+            let mut tail = LiveTail::default();
+            let mut rest = text.as_bytes();
+            while !rest.is_empty() {
+                let (chunk, more) = rest.split_at(1 + next(rest.len()));
+                tail.push(chunk);
+                rest = more;
+                for row in tail.lines() {
+                    for shown in row.split(MASK) {
+                        assert!(
+                            result.contains(shown),
+                            "round {round}: {shown:?} of {text:?}; result {result:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // The line that closes a key may open another one, in the same dashes too.
+    #[test]
+    fn a_key_opened_on_the_closing_line_of_another_stays_hidden() {
+        for line in [
+            "-----END X-----BEGIN Y",
+            "-----END X----- -----BEGIN PRIVATE KEY-----",
+        ] {
+            let text = format!("-----BEGIN X-----\n{line}\nAAAAZZZZ\n");
+            assert_eq!(fed(&[text.as_bytes()]), ["[REDACTED]"], "{line}");
+        }
+    }
+
+    #[test]
+    fn a_long_line_reads_the_same_however_it_arrives() {
+        let mut data = vec![b'y'; LINE_CAP + 1];
+        data.extend(b"\nnext\n");
+        for size in [data.len(), 997] {
+            let mut tail = LiveTail::default();
+            data.chunks(size).for_each(|chunk| tail.push(chunk));
+            assert_eq!(tail.lines(), [LONG_LINE, "next"], "{size}");
+        }
     }
 }
