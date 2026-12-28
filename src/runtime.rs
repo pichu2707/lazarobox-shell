@@ -914,6 +914,7 @@ pub async fn run(start_args: crate::core::start::StartArgs) -> io::Result<()> {
         Ok(()) => event_loop(&mut terminal, &mut panes, inbox, shutdown, app).await,
         Err(error) => Err(error),
     };
+    let result = hangup::forgive(result);
 
     // The user gets the prompt back first; the children are stopped after.
     // `rx` went away with the loop, so readers stuck on a full channel stopped.
