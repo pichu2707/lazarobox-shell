@@ -28,15 +28,13 @@ use super::worker::{CLARIFY_MAX, Closing, ErrorClass, WorkerResult, WorkerSpec, 
 use super::{RunId, Toolset, WorkerId};
 use crate::core::ai::Detection;
 use crate::core::ai::chat::engine::{
-    Availability, RoleChoice, Usage, availability_under, locality, role_choice,
+    Availability, RoleChoice, Usage, availability_under, role_choice,
 };
 use crate::core::ai::chat::guidance::guidance;
-use crate::core::ai::cloud::is_ollama_cloud_model;
 use crate::core::ai::config::{AiConfig, LocalRule, Task};
+use crate::core::ai::guard::is_cloud;
 use crate::core::ai::jail::JailSupport;
 use crate::core::ai::sanitize::clean;
-use crate::core::ai::tools::Locality;
-use crate::core::ai::tools::github::forwards_off_machine;
 use crate::core::ai::tools::label;
 use crate::core::ai::tools::registry::{Family, FamilySet};
 
@@ -44,15 +42,14 @@ use crate::core::ai::tools::registry::{Family, FamilySet};
 /// a local server that keeps the model on the machine. An Ollama `*-cloud`
 /// model is not, nor is a CLI engine, an unknown engine or an empty one.
 pub fn cheap(engine: &str, model: Option<&str>) -> bool {
-    locality(engine) == Some(Locality::Local) && !forwards_off_machine(engine, model)
+    cheap_listed(None, engine, model)
 }
 
 /// [`cheap`] with the daemon's listing, which also knows a cloud model copied
 /// to another name. Without a listing the name is all there is: no Ollama turn
 /// starts before one, so a plain local model is never held up by that.
 pub fn cheap_listed(detection: Option<&Detection>, engine: &str, model: Option<&str>) -> bool {
-    let remote = engine == "ollama" && model.is_some_and(|m| is_ollama_cloud_model(detection, m));
-    cheap(engine, model) && !remote
+    !is_cloud(engine, model, detection)
 }
 
 /// What bounds a run: the workers that run at once, the workers it may spawn
