@@ -802,8 +802,12 @@ async fn a_repack_killed_by_the_file_size_limit_is_a_too_big_store_not_a_full_di
         "expected StoreTooBig, got {r:?}\nsteps:\n{}",
         STEPS.with_borrow(|steps| steps.join("\n"))
     );
-    // A store still over its cap after a good repack reads the same: the
-    // repack must be the step that failed.
+    assert_the_repack_failed();
+}
+
+/// A store still over its cap after a good repack reads the same as one whose
+/// repack hit the limit: the repack must be the step that failed.
+fn assert_the_repack_failed() {
     let last = STEPS.with_borrow(|steps| steps.last().cloned()).unwrap();
     assert!(
         last.contains("\"repack\"") && !last.contains("exit: Some(0)"),
@@ -858,6 +862,8 @@ async fn repack_ending_of(
 async fn a_repack_that_gets_efbig_under_the_limit_is_a_too_big_store() {
     let r = repack_ending("trap '' XFSZ", Some(1024)).await;
     assert!(matches!(r, Err(NetFault::StoreTooBig(..))), "{r:?}");
+    // `setup.fsize` reached the repack.
+    assert_the_repack_failed();
 }
 
 #[tokio::test]
