@@ -27,7 +27,7 @@ fn choose(m: &mut MenuState, label: &str) {
 fn the_roles_section_follows_simple_and_leads_hugging_face() {
     let mut m = menu(Some("claude"), Some("sonnet"), Some(machine()));
     m.goto("simple");
-    let rows = m.rows(&Config::default());
+    let rows = m.tab_rows(&Config::default());
     let at = rows
         .iter()
         .position(|row| {
@@ -54,6 +54,15 @@ fn the_roles_section_follows_simple_and_leads_hugging_face() {
             "simple",
             "title ODD + RDD roles",
             ROLES,
+            "coordinator",
+            "implement-code",
+            "implement-simple",
+            "risk-lens",
+            "resilience-lens",
+            "readability-lens",
+            "reliability-lens",
+            "refuter",
+            "corrector",
             "judge-a",
             "judge-b",
             "Hugging Face",
@@ -67,7 +76,7 @@ fn the_roles_section_follows_simple_and_leads_hugging_face() {
 fn navigation_passes_over_the_title() {
     let mut m = menu(Some("claude"), Some("sonnet"), Some(machine()));
     m.goto("simple");
-    for want in [ROLES, "judge-a", "judge-b", "Hugging Face"] {
+    for want in SECTION.into_iter().chain(["Hugging Face"]) {
         press(&mut m, 'j');
         assert_eq!(selected_label(&m), want);
     }
@@ -167,4 +176,63 @@ fn the_models_tab_with_its_section_fits_the_popup_body() {
     let mut m = m;
     m.goto("judge-a");
     assert!(m.rows(&Config::default()).len() <= VIEW_BODY);
+}
+
+/// The rows of the section, in order.
+const SECTION: [&str; 12] = [
+    ROLES,
+    "coordinator",
+    "implement-code",
+    "implement-simple",
+    "risk-lens",
+    "resilience-lens",
+    "readability-lens",
+    "reliability-lens",
+    "refuter",
+    "corrector",
+    "judge-a",
+    "judge-b",
+];
+
+// #765: every role has a row that opens the picker, as the judges do.
+#[test]
+fn every_role_has_a_row_that_opens_its_picker() {
+    let mut m = menu(Some("claude"), Some("sonnet"), Some(machine()));
+    m.goto("simple");
+    for want in SECTION {
+        press(&mut m, 'j');
+        assert_eq!(selected_label(&m), want);
+        assert!(m.rows(&Config::default()).len() <= VIEW_BODY, "{want}");
+    }
+    for role in &SECTION[1..] {
+        let mut m = menu(Some("claude"), Some("sonnet"), Some(machine()));
+        open(&mut m, role);
+        assert_eq!(title(&m), format!("Engine for {role}"));
+        let rows = m.rows(&Config::default());
+        assert_eq!(rows[1], pick("(default)", Mark::Plain, true, true));
+    }
+}
+
+// The tab is taller than the popup: it scrolls with the selection and says
+// that there is more.
+#[test]
+fn the_models_tab_scrolls_and_says_how_much_is_hidden() {
+    let text = |m: &MenuState| -> Vec<String> {
+        (m.rows(&Config::default()).into_iter())
+            .filter_map(|row| match row {
+                Row::Text(text) => Some(text.into_owned()),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut m = menu(Some("claude"), Some("sonnet"), Some(machine()));
+    m.goto("Set all tasks");
+    assert_eq!(text(&m).len(), 1);
+    assert!(text(&m)[0].ends_with("more below"), "{:?}", text(&m));
+    m.goto("risk-lens");
+    assert_eq!(text(&m).len(), 2);
+    assert!(text(&m)[0].ends_with("more above"), "{:?}", text(&m));
+    m.goto("Local only");
+    assert_eq!(text(&m).len(), 1);
+    assert!(text(&m)[0].ends_with("more above"), "{:?}", text(&m));
 }

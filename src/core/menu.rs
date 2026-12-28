@@ -267,7 +267,7 @@ pub enum ItemKind {
     Toggle(Choice),
     /// An AI assignment row; `None` is `Set all tasks`.
     Assign(Option<Task>),
-    /// `Set all ODD + RDD roles`: the judges of [`Task::ROLES`], never the
+    /// `Set all ODD + RDD roles`: every role of [`Task::ROLES`], never the
     /// five tasks of `Set all tasks`.
     AssignRoles,
     /// The running version, and the newer one when the update check found it.
@@ -636,6 +636,42 @@ pub static MODELS_SECTIONS: [Section; 2] = [
                 kind: ItemKind::AssignRoles,
             },
             Item {
+                label: "coordinator",
+                kind: ItemKind::Assign(Some(Task::Coordinator)),
+            },
+            Item {
+                label: "implement-code",
+                kind: ItemKind::Assign(Some(Task::ImplementCode)),
+            },
+            Item {
+                label: "implement-simple",
+                kind: ItemKind::Assign(Some(Task::ImplementSimple)),
+            },
+            Item {
+                label: "risk-lens",
+                kind: ItemKind::Assign(Some(Task::RiskLens)),
+            },
+            Item {
+                label: "resilience-lens",
+                kind: ItemKind::Assign(Some(Task::ResilienceLens)),
+            },
+            Item {
+                label: "readability-lens",
+                kind: ItemKind::Assign(Some(Task::ReadabilityLens)),
+            },
+            Item {
+                label: "reliability-lens",
+                kind: ItemKind::Assign(Some(Task::ReliabilityLens)),
+            },
+            Item {
+                label: "refuter",
+                kind: ItemKind::Assign(Some(Task::Refuter)),
+            },
+            Item {
+                label: "corrector",
+                kind: ItemKind::Assign(Some(Task::Corrector)),
+            },
+            Item {
                 label: "judge-a",
                 kind: ItemKind::Assign(Some(Task::JudgeA)),
             },
@@ -1001,6 +1037,36 @@ pub const VIEW_BODY: usize = view_body();
 /// The whole body of the tabbed popup: the bar and the tallest view.
 pub const MENU_BODY: usize = TAB_BAR + VIEW_BODY;
 
+/// The most rows a tab draws at once: the popup still fits 80 x 24.
+const TAB_ROWS: usize = 14;
+
+/// The window of a tab longer than [`TAB_ROWS`]: centred on the selected row,
+/// the hidden rows counted on the edge they lie past.
+fn scrolled(mut rows: Vec<Row>) -> Vec<Row> {
+    let len = rows.len();
+    if len <= TAB_ROWS {
+        return rows;
+    }
+    let at = rows
+        .iter()
+        .position(|row| matches!(row, Row::Item { selected: true, .. }));
+    let start = at
+        .unwrap_or(0)
+        .saturating_sub(TAB_ROWS / 2)
+        .min(len - TAB_ROWS);
+    let below = len - start - TAB_ROWS;
+    let mut shown: Vec<Row> = rows.drain(start..start + TAB_ROWS).collect();
+    let more = |hidden: usize, way: &str| Row::Text(Cow::Owned(format!("  {hidden} more {way}")));
+    // The edge row itself is hidden by the line that counts.
+    if start > 0 {
+        shown[0] = more(start + 1, "above");
+    }
+    if below > 0 {
+        shown[TAB_ROWS - 1] = more(below + 1, "below");
+    }
+    shown
+}
+
 /// The tallest view, from the descriptor tables.
 const fn view_body() -> usize {
     // The picker (a title and its window), the warning, the custom field (a
@@ -1027,6 +1093,10 @@ const fn view_body() -> usize {
         }
         if TABS[tab].caution {
             items += CAUTION_ROWS;
+        }
+        // A longer tab scrolls instead of growing the popup.
+        if items > TAB_ROWS {
+            items = TAB_ROWS;
         }
         if items > rows {
             rows = items;
@@ -2518,7 +2588,15 @@ impl MenuState {
     }
 
     pub fn rows(&self, config: &Config) -> Vec<Row> {
-        let view = match self.sub_view() {
+        match self.view_rows() {
+            Some(rows) => rows,
+            None => scrolled(self.tab_rows(config)),
+        }
+    }
+
+    /// The rows of the view open over the tabs, when one is.
+    fn view_rows(&self) -> Option<Vec<Row>> {
+        match self.sub_view() {
             Some(SubView::Warning) => Some(Self::warning_rows()),
             Some(SubView::Picker) => self.picker_rows(),
             Some(SubView::AccountField) => self.account_rows(),
@@ -2526,10 +2604,11 @@ impl MenuState {
             Some(SubView::Usage) => self.usage_rows(),
             Some(SubView::Connectors) => Some(self.connectors.rows(self.connectors_room())),
             None => None,
-        };
-        if let Some(rows) = view {
-            return rows;
         }
+    }
+
+    /// Every row of the active tab, before [`scrolled`] cuts it to the popup.
+    pub(crate) fn tab_rows(&self, config: &Config) -> Vec<Row> {
         let mut rows = Vec::new();
         let mut index = 0;
         // With tabs the bar names the section; a title only stays when the
@@ -3590,7 +3669,8 @@ impl MenuState {
         }
         let mut rows = Vec::new();
         for _ in 0..menu.tabs().count() {
-            rows.extend(menu.rows(config));
+            let view = menu.view_rows();
+            rows.extend(view.unwrap_or_else(|| menu.tab_rows(config)));
             menu.step_tab(true);
         }
         rows

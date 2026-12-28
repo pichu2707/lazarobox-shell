@@ -19,7 +19,7 @@ const SETTINGS: [&str; 10] = [
     "Feedback",
 ];
 
-const MODELS: [&str; 13] = [
+const MODELS: [&str; 22] = [
     "Set all tasks",
     "general",
     "code",
@@ -29,6 +29,15 @@ const MODELS: [&str; 13] = [
     "orchestrate",
     "simple",
     "Set all ODD + RDD roles",
+    "coordinator",
+    "implement-code",
+    "implement-simple",
+    "risk-lens",
+    "resilience-lens",
+    "readability-lens",
+    "reliability-lens",
+    "refuter",
+    "corrector",
     "judge-a",
     "judge-b",
     "Hugging Face",
@@ -122,7 +131,7 @@ fn the_rows_sit_on_their_tab_in_the_tab_map_order() {
     let mut m = menu(None, None, Some(machine()));
     let mut seen = Vec::new();
     for _ in 0..m.tabs().count() {
-        let rows = m.rows(&Config::default());
+        let rows = m.tab_rows(&Config::default());
         seen.push(rows.len());
         tab(&mut m);
     }
@@ -668,10 +677,9 @@ fn view_body_is_the_tallest_view_and_no_view_exceeds_it() {
         "{heights:?}"
     );
     assert_eq!(VIEW_BODY, 14, "the Models tab binds");
-    assert_eq!(
-        VIEW_BODY,
-        MODELS_SECTIONS.iter().map(|s| s.items.len()).sum::<usize>() + 1,
-        "Models with its second section title"
+    assert!(
+        MODELS_SECTIONS.iter().map(|s| s.items.len()).sum::<usize>() + 1 > VIEW_BODY,
+        "Models with its roles scrolls"
     );
     assert_eq!(
         SECTIONS[0].items.len() + 1 + NOTE_ROWS,
@@ -732,7 +740,7 @@ fn titles_are_gone_when_the_menu_is_tabbed() {
         assert_eq!(titles.len(), want, "{rows:?}");
         assert!(
             rows.iter()
-                .all(|r| matches!(r, Row::Item { .. } | Row::Title(_))),
+                .all(|r| matches!(r, Row::Item { .. } | Row::Title(_) | Row::Text(_))),
             "{rows:?}"
         );
         tab(&mut m);

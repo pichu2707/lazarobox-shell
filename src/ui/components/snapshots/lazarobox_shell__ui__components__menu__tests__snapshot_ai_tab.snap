@@ -14,10 +14,10 @@ expression: "text(&draw(62, POPUP_H, &ai_tab()))"
 │ simple                                           (default) │
 │ ODD + RDD roles                                            │
 │ Set all ODD + RDD roles                          (not set) │
-│ judge-a                                          (default) │
-│ judge-b                                          (default) │
-│ Hugging Face                                 not connected │
-│ Local only                                             off │
+│ coordinator                    (default) · not recommended │
+│ implement-code                                   (default) │
+│ implement-simple                                 (default) │
+│   10 more below                                            │
 │                                                            │
 │ j/k move · Enter pick · r refresh · s save · Esc cancel    │
 └────────────────────────────────────────────────────────────┘
