@@ -609,6 +609,32 @@ pub async fn origin_url(git: &Path, dir: &Path, home: Option<&OsStr>) -> Result<
     }
 }
 
+/// The current branch of the folder `dir` and the commit it is at; `None` for
+/// a detached HEAD or a branch with no commit. Both commands only read refs:
+/// they open no object and run nothing of the repository.
+pub async fn branch_and_commit(
+    git: &Path,
+    dir: &Path,
+    home: Option<&OsStr>,
+) -> Result<Option<(String, String)>, Fault> {
+    let mut read = Vec::new();
+    for words in [
+        ["symbolic-ref", "--quiet", "HEAD"],
+        ["rev-parse", "--verify", "HEAD"],
+    ] {
+        let done = plain_read(git, dir, home, &words).await?;
+        if done.ended.exit != Some(0) {
+            return Ok(None);
+        }
+        let bytes = done.capture.bytes();
+        read.push(String::from_utf8_lossy(&bytes).trim_end().to_owned());
+    }
+    let sha = read.pop().unwrap_or_default();
+    let branch = read.pop().unwrap_or_default();
+    let branch = branch.strip_prefix("refs/heads/").map(str::to_owned);
+    Ok(branch.map(|branch| (branch, sha)))
+}
+
 /// How many urls `origin` has in the repository's own config.
 pub async fn origin_count(git: &Path, dir: &Path, home: Option<&OsStr>) -> Result<usize, Fault> {
     let words = [

@@ -9,7 +9,7 @@ use crate::core::ai::tools::hint;
 
 /// The start of every text the host or the loop returns for a call that did
 /// not run (pinned by a test against the real constants).
-const REFUSALS: [&str; 23] = [
+const REFUSALS: [&str; 24] = [
     hint::REFUSED,
     "denied: ",
     "the tool failed",
@@ -32,6 +32,7 @@ const REFUSALS: [&str; 23] = [
     "note not saved:",
     "number must be",
     "body must",
+    "title and body must",
     "not sent:",
 ];
 

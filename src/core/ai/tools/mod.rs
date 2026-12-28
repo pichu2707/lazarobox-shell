@@ -708,8 +708,12 @@ pub enum ToolError {
     DraftBodyLong,
     /// A GitHub write: `number` is not a whole number from 1 up.
     PostNumber,
-    /// A GitHub write: a body with nothing but blanks.
+    /// A GitHub write: a title or a body with nothing but blanks.
     PostEmpty,
+    /// `gh_pr_create`: a title over [`github_write::TITLE_MAX`].
+    PostTitleLong,
+    /// `gh_pr_create`: a title with a line break or a control character.
+    PostTitleLines,
     /// A GitHub write: a body over [`github_write::BODY_MAX`].
     PostLong,
     /// `memory_note`: no `kind`.
@@ -804,7 +808,7 @@ pub const GIT_INIT_DONE: &str = "git init";
 
 /// The built-ins in offer order. `Access::Read` is only a classification,
 /// not an approval rule: see [`Access`].
-const BUILT_INS: [ToolDef; 42] = [
+const BUILT_INS: [ToolDef; 43] = [
     ToolDef {
         name: "find_dir",
         description: "Find directories under the user's home whose name contains the query. Names that look like secrets are left out and the result says so.",
@@ -1169,6 +1173,13 @@ const BUILT_INS: [ToolDef; 42] = [
         access: Access::Write,
         family: Family::GithubWrite,
         args: github_write::COMMENT_ARGS,
+    },
+    ToolDef {
+        name: "gh_pr_create",
+        description: github_write::PR_DESCRIPTION,
+        access: Access::Write,
+        family: Family::GithubWrite,
+        args: github_write::PR_ARGS,
     },
     ToolDef {
         name: "gh_issue_draft",
