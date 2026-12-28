@@ -88,7 +88,9 @@ hand on any branch. It skips a commit that already has a green run; tick
 **force** to run it anyway. `macos-quick.yml` is only for debugging (filtered
 tests, SSH) and does not count.
 
-The cost: a break that only shows on macOS is found the next morning. **For a
+Every pull request is type-checked for macOS on Linux (`macOS types`), so code
+that does not build there is caught before merging. The cost: a test that only
+fails on macOS is found the next morning. **For a
 change to macOS code, start the workflow on its branch before merging**
 (`gh workflow run macos.yml --ref <branch>`).
 
