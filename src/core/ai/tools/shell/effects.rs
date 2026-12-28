@@ -33,9 +33,17 @@ const PUBLISHERS: [&str; 5] = ["push", "publish", "upload", "deploy", "send-pack
 const GIT_NETWORK: [&str; 5] = ["fetch", "pull", "clone", "ls-remote", "submodule"];
 /// Programs that fetch, and interpreters and runners, which may. No list of
 /// these closes it; a program named by a path counts too.
-const NETWORK: [&str; 24] = [
-    "curl", "wget", "gh", "ssh", "scp", "rsync", "nc", "python", "python3", "node", "ruby", "perl",
-    "php", "deno", "bun", "bash", "sh", "zsh", "make", "just", "xargs", "eval", "source", ".",
+const NETWORK: [&str; 27] = [
+    "curl", "wget", "aria2c", "gh", "ssh", "scp", "rsync", "nc", "python", "node", "nodejs",
+    "ruby", "perl", "php", "deno", "bun", "bash", "sh", "zsh", "make", "just", "xargs", "eval",
+    "source", "docker", "podman", ".",
+];
+/// A manager's verb that asks its registry and installs nothing.
+const REGISTRY_READS: [(&str, &str); 4] = [
+    ("npm", "view"),
+    ("pnpm", "view"),
+    ("yarn", "info"),
+    ("cargo", "info"),
 ];
 
 /// The effects of the simple commands of a line. A quoted word is split
@@ -59,7 +67,10 @@ pub(super) fn of(commands: &[Vec<String>]) -> Effects {
             words.iter().any(|w| PUBLISHERS.contains(w)) || has("gh") || has("twine");
         let lower: Vec<String> = words.iter().map(|w| w.to_ascii_lowercase()).collect();
         let named = |name: &str| lower.iter().any(|w| base_name(w) == name);
-        let git_network = named("git") && GIT_NETWORK.iter().any(|verb| named(verb));
+        let git_network = named("git")
+            && (GIT_NETWORK.iter().any(|verb| named(verb))
+                || named("remote") && named("update")
+                || named("archive") && lower.iter().any(|w| w.starts_with("--remote")));
         effects.reads_github |= named("gh")
             || git_network
             || lower
@@ -68,9 +79,21 @@ pub(super) fn of(commands: &[Vec<String>]) -> Effects {
         effects.network |= git_network
             || NETWORK.iter().any(|name| named(name))
             || FETCHERS.iter().any(|name| named(name))
+            || lower
+                .iter()
+                .any(|w| versioned_python(base_name(w)) || w.contains("/dev/tcp"))
+            || REGISTRY_READS
+                .iter()
+                .any(|(manager, verb)| named(manager) && named(verb))
             || command.first().is_some_and(|program| program.contains('/'));
     }
     effects
+}
+
+/// `python3`, `python3.11` and their like.
+fn versioned_python(name: &str) -> bool {
+    name.strip_prefix("python")
+        .is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit() || c == '.'))
 }
 
 fn adds_package(words: &[&str]) -> bool {

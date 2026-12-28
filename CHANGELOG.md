@@ -12,8 +12,7 @@ baseline.
 
 ### Changed
 
-- **A command cannot create a repository.** In a chat folder with no `.git`, `run_command` now reserves the name while it runs, so nothing it runs can leave a `.git` with a hook for your own git to run later. Run `git init` yourself, in a terminal.
-- **More files count as build files.** Lockfiles, the settings of the Rust, Node, Python and Go tools and of the test runners, `.npmrc`, `.yarnrc` and `binding.gyp` now carry the warning in the batch review, and a batch with one of them always opens it.
+- **More files count as build files.** Lockfiles, the settings of the Rust, Node, Python and Go tools and of the test runners, `.npmrc`, `.yarnrc`, `binding.gyp`, `GNUmakefile`, `*.config.*`, `.*rc` files and `tsconfig*.json` now carry the warning in the batch review, and a batch with one of them always opens it.
 
 ### Added
 

@@ -262,7 +262,7 @@ pub fn classify(
     let unasked = work
         .filter(|_| inside)
         .map(|work| Unasked::new(command, work));
-    let effects = match &class {
+    let mut effects = match &class {
         Class::ReadOnly { .. } => Effects::default(),
         // The verbs of the table delete and publish nothing by themselves;
         // what a package script does is in its text, not in this line.
@@ -274,6 +274,8 @@ pub fn classify(
         Class::Free if unasked.is_some() => Effects::default(),
         Class::Free => effects::of(&line.commands),
     };
+    // A redirection, which is no word of a command, opens a connection too.
+    effects.network |= command.contains("/dev/tcp/") || command.contains("/dev/udp/");
     let latin = |c: char| c.is_ascii() || ('\u{c0}'..='\u{24f}').contains(&c);
     Ok(Classified {
         class,

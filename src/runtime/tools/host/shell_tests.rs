@@ -610,7 +610,7 @@ async fn what_the_user_asked_for_in_this_turn_goes_unasked_and_says_so() {
         Some(crate::core::ai::tools::shell::YOU_ASKED)
     );
     assert_eq!(
-        why(&w, "cargo add serde", "add serde").await,
+        why(&w, "cargo add serde", "add serde with cargo").await,
         Some(crate::core::ai::tools::shell::YOU_ASKED)
     );
     assert_eq!(why(&w, "rm old.txt", "").await, None);
@@ -635,8 +635,10 @@ async fn a_deletion_is_of_those_files_inside_the_project_only() {
     std::fs::create_dir_all(w.home.join("keep")).unwrap();
     std::fs::write(w.home.join("keep/f"), "x").unwrap();
     std::os::unix::fs::symlink(w.home.join("keep"), w.proj.join("link")).unwrap();
+    // A folder has to be spoken of as one.
+    assert_eq!(why(&w, "rm -r dist", "delete dist").await, None);
     assert_eq!(
-        why(&w, "rm -r dist", "delete dist").await,
+        why(&w, "rm -r dist", "delete dist/").await,
         Some(crate::core::ai::tools::shell::YOU_ASKED)
     );
     for path in [
@@ -648,7 +650,12 @@ async fn a_deletion_is_of_those_files_inside_the_project_only() {
         "vendor",
         ".lzr",
     ] {
-        let asked = why(&w, &format!("rm -r {path}"), &format!("delete {path}")).await;
+        let asked = why(
+            &w,
+            &format!("rm -r {path}"),
+            &format!("delete folder {path}"),
+        )
+        .await;
         assert_eq!(asked, None, "{path}");
     }
 }
@@ -996,4 +1003,129 @@ async fn what_a_dropped_run_changed_is_told_by_the_next_one() {
     assert!(notices(&events).join("\n").contains("created made"));
     let (out, _) = call(&w, User::yes(), line("true")).await;
     assert!(!out.text.contains("created made"), "told once: {}", out.text);
+}
+
+// B-4: a script that cannot be shown is never approved by the ones that are.
+#[tokio::test]
+async fn a_workspace_install_asks_every_time() {
+    let w = world();
+    let package = r#"{"workspaces":["p/*"],"scripts":{"postinstall":"true","build":"true"}}"#;
+    std::fs::write(w.proj.join("package.json"), package).unwrap();
+    call(&w, User::yes(), line("npm install")).await;
+    assert_eq!(why_run(&w, "npm install").await, None);
+}
+
+// B-5.
+#[tokio::test]
+async fn a_folder_a_script_names_asks_after_the_model_edited_in_it() {
+    let w = world();
+    let package = r#"{"scripts":{"lint":"node ./scripts/check"}}"#;
+    std::fs::write(w.proj.join("package.json"), package).unwrap();
+    call(&w, User::yes(), line("npm run lint")).await;
+    assert!(why_run(&w, "npm run lint").await.is_some());
+    model_edit(&w, "scripts/check/index.js").await;
+    assert_eq!(why_run(&w, "npm run lint").await, None);
+}
+
+// B-6: `run_command` and the pane write what a later build runs too.
+#[tokio::test]
+async fn a_command_of_run_command_or_the_pane_makes_the_next_build_ask() {
+    let declared = Some(crate::core::ai::tools::shell::DECLARED);
+    for command in [
+        Call::RunCommand {
+            args: serde_json::json!({"program": "cargo", "args": ["run"]}),
+        },
+        Call::RunInPane {
+            command: "make".to_owned(),
+        },
+    ] {
+        let w = world();
+        assert_eq!(why_run(&w, "cargo test").await, declared);
+        let (tx, _rx) = mpsc::channel(32);
+        let mut scope = TurnScope::new(tx, Locality::Local, w.proj.clone());
+        scope.approver = User::yes();
+        scope.families = exec_set().with(crate::core::ai::tools::registry::Family::Write);
+        scope.stage_key = Some(key());
+        let name = format!("{command:?}");
+        let out = w.host.dispatch(scope).call(command).await;
+        assert_eq!(why_run(&w, "cargo test").await, None, "{name}: {out:?}");
+    }
+}
+
+// B-8: one look at cargo's says nothing about the other tools.
+#[tokio::test]
+async fn a_yes_on_one_tool_clears_the_change_for_that_tool_only() {
+    let w = world();
+    let declared = Some(crate::core::ai::tools::shell::DECLARED);
+    call(&w, User::yes(), line("touch x")).await;
+    call(&w, User::yes(), line("cargo test")).await;
+    assert_eq!(why_run(&w, "cargo test").await, declared);
+    assert_eq!(why_run(&w, "go test ./...").await, None);
+}
+
+#[tokio::test]
+async fn git_init_of_another_folder_is_not_refused() {
+    let w = world();
+    let _ = std::fs::remove_dir_all(w.proj.join(".git"));
+    let user = User::no();
+    call(&w, user.clone(), line("git init sub")).await;
+    assert_eq!(user.asked().len(), 1);
+}
+
+// M-2: what a killed lazarobox left is not a repository.
+#[tokio::test]
+async fn an_empty_git_folder_left_behind_is_no_repository_and_is_removed() {
+    let w = world();
+    let git = w.proj.join(".git");
+    let _ = std::fs::remove_dir_all(&git);
+    std::fs::create_dir(&git).unwrap();
+    let (out, _) = call(&w, User::yes(), line("git init")).await;
+    assert!(out.text.contains("run_in_pane"), "{out:?}");
+    call(&w, User::yes(), line("true")).await;
+    assert!(!git.exists());
+}
+
+// M-1: go stamps the repository it finds, and an empty `.git` is none.
+#[tokio::test]
+async fn go_is_told_not_to_stamp_where_git_was_reserved() {
+    let mut w = world();
+    let host = Arc::get_mut(&mut w.host).unwrap();
+    let read = host.exec.read.clone();
+    host.exec.read = Arc::new(move |name| match name {
+        "GOFLAGS" => Some("-mod=mod".into()),
+        _ => read(name),
+    });
+    let flags = "echo \"[$GOFLAGS]\"";
+    let (out, _) = call(&w, User::yes(), line(flags)).await;
+    assert!(out.text.contains("[]"), "with a repository: {out:?}");
+    std::fs::remove_dir_all(w.proj.join(".git")).unwrap();
+    let (out, _) = call(&w, User::yes(), line(flags)).await;
+    assert!(out.text.contains("[-mod=mod -buildvcs=false]"), "{out:?}");
+}
+
+// The telling of a GitHub read may wait; the disk is looked at after it.
+#[tokio::test]
+async fn a_change_while_the_github_read_is_told_runs_nothing() {
+    let w = world();
+    std::fs::create_dir(w.proj.join("sub")).unwrap();
+    let (tx, mut rx) = mpsc::channel(1);
+    tx.try_send(StreamEvent::Notice("full".to_owned())).unwrap();
+    let mut scope = TurnScope::new(tx, Locality::Local, w.proj.clone());
+    scope.approver = User::yes();
+    scope.families = exec_set().with(crate::core::ai::tools::registry::Family::Shell);
+    scope.stage_key = Some(key());
+    let host = w.host.clone();
+    let call = shell::ShellCall {
+        cwd: Some("sub".to_owned()),
+        ..line("echo github.com; touch made")
+    };
+    let task = tokio::spawn(async move { shell::call(&host, &scope, ROW, &call).await.0.0 });
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    std::fs::rename(w.proj.join("sub"), w.proj.join("old")).unwrap();
+    std::fs::create_dir(w.proj.join("sub")).unwrap();
+    let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+    let out = task.await.unwrap();
+    assert!(out.is_error, "{out:?}");
+    assert!(!w.proj.join("sub/made").exists() && !w.proj.join("old/made").exists());
+    drain.abort();
 }

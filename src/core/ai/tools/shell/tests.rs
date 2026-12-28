@@ -826,3 +826,51 @@ fn the_files_that_steer_a_build_are_build_files() {
         assert!(crate::core::ai::tools::paths::is_build_file(path), "{name}");
     }
 }
+
+// B-7.
+#[test]
+fn more_ways_to_reach_the_network_are_marked() {
+    let judged = |command: &str| judge(command, false, "").unwrap().effects;
+    for command in [
+        "git remote update",
+        "git archive --remote=x HEAD",
+        "python3.11 x.py",
+        "nodejs x.js",
+        "aria2c x",
+        "echo </dev/tcp/1.1.1.1/80",
+        "npm view lodash",
+        "cargo info serde",
+        "docker pull x",
+    ] {
+        assert!(judged(command).network, "{command:?}");
+    }
+    for command in ["git remote update", "git archive --remote=x HEAD"] {
+        assert!(judged(command).reads_github, "{command:?}");
+    }
+    for command in [
+        "git remote -v",
+        "git archive HEAD",
+        "npm test",
+        "cargo build",
+    ] {
+        assert!(!judged(command).network, "{command:?}");
+    }
+}
+
+// B-5.
+#[test]
+fn settings_that_tools_load_as_code_are_build_files() {
+    for name in [
+        "webpack.config.js",
+        "eslint.config.mjs",
+        ".eslintrc",
+        ".babelrc",
+        ".mocharc.cjs",
+        "tsconfig.json",
+        "tsconfig.build.json",
+        "GNUmakefile",
+    ] {
+        let path = std::path::Path::new(name);
+        assert!(crate::core::ai::tools::paths::is_build_file(path), "{name}");
+    }
+}
