@@ -2,7 +2,8 @@
 # Is there a green run of each named workflow for this exact commit and branch?
 #
 # Usage: release-gate.sh <sha> <branch> <ci|macos>...
-#   ci     ci.yml push runs: Linux, MSRV and remote git
+#   ci     ci.yml push runs: Linux, MSRV, remote git and the Linux namespace
+#          tests (the only job where the command containment really runs)
 #   macos  macos.yml scheduled or hand-started runs: arm64 and Intel
 #
 # A run is green when every required job is present and every job succeeded.
@@ -34,7 +35,7 @@ check() {
     ci)
       workflow=ci.yml
       events='["push"]'
-      required='["Linux (Ubuntu 24.04)","Linux (Ubuntu 26.04)","MSRV (1.88)","Remote git on git 2.32"]'
+      required='["Linux (Ubuntu 24.04)","Linux (Ubuntu 26.04)","MSRV (1.88)","Remote git on git 2.32","Linux namespaces (Ubuntu 24.04)"]'
       ;;
     macos)
       workflow=macos.yml

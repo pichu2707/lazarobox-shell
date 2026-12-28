@@ -31,6 +31,7 @@ fn layout(tool: Program, program: &str) -> Layout {
         program: p(program),
         tmp: p(TMP),
         vars: Vars::default(),
+        started: Vec::new(),
     }
 }
 
@@ -470,4 +471,309 @@ fn a_system_go_is_covered_by_the_system_rx() {
     assert_eq!(spec.rx, system_plus(&[]));
     let spec = build(&layout(Program::Go, "/usr/local/go/bin/go"), &[]).unwrap();
     assert_eq!(spec.rx, system_plus(&[]));
+}
+
+// --- Homebrew on Linux ---
+
+const BREW: &str = "/home/linuxbrew/.linuxbrew";
+
+/// A fake Homebrew prefix: what exists, and the links `opt` and `etc` hold.
+fn brew(extra: &[&str]) -> impl Fn(&Path) -> Option<PathBuf> {
+    let at = |rest: &str| format!("{BREW}/{rest}");
+    let links = [
+        ("opt/openssl@4", "Cellar/openssl@4/4.1.1"),
+        ("opt/libuv", "Cellar/libuv/1.53.0"),
+        ("etc/openssl@4/cert.pem", "etc/ca-certificates/cert.pem"),
+    ]
+    .map(|(from, to)| (p(&at(from)), p(&at(to))));
+    let mut existing: HashSet<PathBuf> = [
+        "bin/brew",
+        "lib",
+        "Cellar/node/26.15.0/lib",
+        "Cellar/openssl@4/4.1.1/lib",
+        "Cellar/libuv/1.53.0/lib",
+        "Cellar/python@3.15/3.15.3/lib",
+        "lib/python3.15/site-packages",
+        "etc/openssl@4/openssl.cnf",
+        "etc/ca-certificates/cert.pem",
+    ]
+    .iter()
+    .map(|rest| p(&at(rest)))
+    .collect();
+    existing.extend(extra.iter().map(|s| p(s)));
+    move |path| {
+        let real = links
+            .iter()
+            .find_map(|(from, to)| path.strip_prefix(from).ok().map(|rest| (to, rest)))
+            .map(|(to, rest)| match rest.as_os_str().is_empty() {
+                true => to.clone(),
+                false => to.join(rest),
+            })
+            .unwrap_or_else(|| path.to_path_buf());
+        existing.contains(&real).then_some(real)
+    }
+}
+
+fn in_brew(rest: &str) -> PathBuf {
+    p(&format!("{BREW}/{rest}"))
+}
+
+/// The brew `node`, with the search path its binary has.
+fn brew_node() -> Started {
+    Started {
+        file: in_brew("Cellar/node/26.15.0/bin/node"),
+        lib_dirs: [
+            "Cellar/node/26.15.0/lib",
+            "opt/gcc/lib/gcc/current",
+            "opt/openssl@4/lib",
+            "opt/libuv/lib",
+            "lib",
+        ]
+        .map(in_brew)
+        .to_vec(),
+        loader: Some(p("/usr/lib64/ld-linux-x86-64.so.2")),
+    }
+}
+
+fn brewed(tool: Program, program: &str, started: Vec<Started>) -> Result<JailSpec, Refusal> {
+    let mut layout = layout(tool, &format!("{BREW}/{program}"));
+    layout.started = started;
+    toolchain_spec(&layout, &brew(&[]))
+}
+
+/// What `spec` grants below the prefix, by kind.
+fn granted(paths: &[PathBuf]) -> Vec<String> {
+    paths
+        .iter()
+        .filter_map(|path| path.strip_prefix(BREW).ok())
+        .map(|rest| rest.display().to_string())
+        .collect()
+}
+
+#[test]
+fn a_brew_npm_gets_its_package_its_node_and_what_node_loads() {
+    let spec = brewed(
+        Program::Npm,
+        "lib/node_modules/npm/bin/npm-cli.js",
+        vec![brew_node()],
+    )
+    .unwrap();
+    assert_eq!(
+        granted(&spec.rx),
+        ["lib/node_modules/npm", "Cellar/node/26.15.0"]
+    );
+    // Libraries only: never the prefix's `lib`, which holds the global packages.
+    assert_eq!(
+        granted(&spec.ro),
+        [
+            "Cellar/node/26.15.0/lib",
+            "Cellar/openssl@4/4.1.1/lib",
+            "Cellar/libuv/1.53.0/lib",
+        ]
+    );
+    assert_eq!(
+        granted(&spec.ro_files),
+        ["etc/openssl@4/openssl.cnf", "etc/ca-certificates/cert.pem"]
+    );
+    assert_eq!(granted(&spec.rw), Vec::<String>::new());
+    assert_eq!(granted(&spec.rw_files), Vec::<String>::new());
+    for whole in [
+        "",
+        "var",
+        "etc",
+        "lib",
+        "bin",
+        "opt",
+        "Cellar",
+        "lib/node_modules",
+    ] {
+        let path = if whole.is_empty() {
+            p(BREW)
+        } else {
+            in_brew(whole)
+        };
+        assert!(every_path(&spec).iter().all(|g| **g != path), "{whole}");
+    }
+}
+
+#[test]
+fn every_brew_tool_is_covered_by_the_same_rule() {
+    for (tool, program, keg) in [
+        (
+            Program::Pnpm,
+            "lib/node_modules/pnpm/bin/pnpm.cjs",
+            "lib/node_modules/pnpm",
+        ),
+        (
+            Program::Yarn,
+            "lib/node_modules/@yarnpkg/cli-dist/bin/yarn.js",
+            "lib/node_modules/@yarnpkg/cli-dist",
+        ),
+        (
+            Program::Pnpm,
+            "Cellar/pnpm/10.1.0/libexec/bin/pnpm.cjs",
+            "Cellar/pnpm/10.1.0",
+        ),
+        (
+            Program::Yarn,
+            "Cellar/yarn/1.22.22/libexec/bin/yarn",
+            "Cellar/yarn/1.22.22",
+        ),
+        (
+            Program::Npm,
+            "Cellar/node/26.15.0/libexec/bin/npm-cli.js",
+            "Cellar/node/26.15.0",
+        ),
+        (
+            Program::Go,
+            "Cellar/go/1.26.0/libexec/bin/go",
+            "Cellar/go/1.26.0",
+        ),
+        (
+            Program::Pytest,
+            "Cellar/pytest/9.0.1/libexec/bin/pytest",
+            "Cellar/pytest/9.0.1",
+        ),
+        (
+            Program::Python3,
+            "Cellar/python@3.15/3.15.3/bin/python3.15",
+            "Cellar/python@3.15/3.15.3",
+        ),
+    ] {
+        let spec = brewed(tool, program, Vec::new()).unwrap_or_else(|e| panic!("{program}: {e:?}"));
+        assert!(
+            granted(&spec.rx).contains(&keg.to_owned()),
+            "{program}: {:?}",
+            spec.rx
+        );
+    }
+}
+
+#[test]
+fn a_brew_python_reads_the_prefix_s_site_packages() {
+    let python = Started {
+        file: in_brew("Cellar/python@3.15/3.15.3/bin/python3.15"),
+        lib_dirs: vec![in_brew("Cellar/python@3.15/3.15.3/lib")],
+        loader: None,
+    };
+    let spec = brewed(
+        Program::Pytest,
+        "Cellar/pytest/9.0.1/libexec/bin/pytest",
+        vec![python],
+    )
+    .unwrap();
+    assert_eq!(
+        granted(&spec.rx),
+        ["Cellar/pytest/9.0.1", "Cellar/python@3.15/3.15.3"]
+    );
+    assert_eq!(
+        granted(&spec.ro),
+        [
+            "lib/python3.15/site-packages",
+            "Cellar/python@3.15/3.15.3/lib"
+        ]
+    );
+}
+
+#[test]
+fn brew_s_own_loader_gets_its_keg() {
+    let mut node = brew_node();
+    node.loader = Some(in_brew("Cellar/glibc/2.42/lib/ld-linux-x86-64.so.2"));
+    let spec = brewed(
+        Program::Npm,
+        "lib/node_modules/npm/bin/npm-cli.js",
+        vec![node],
+    )
+    .unwrap();
+    assert!(granted(&spec.rx).contains(&"Cellar/glibc/2.42".to_owned()));
+}
+
+#[test]
+fn only_a_formula_or_a_global_package_of_a_real_prefix_is_granted() {
+    let refused = |program: &str| {
+        let layout = layout(Program::Npm, program);
+        toolchain_spec(&layout, &brew(&[])).map(|spec| spec.rx)
+    };
+    // No `bin/brew`: a folder that only looks like a prefix.
+    for program in [
+        "/opt/x/Cellar/node/1/bin/npm",
+        "/opt/x/lib/node_modules/npm/bin/npm-cli.js",
+    ] {
+        assert_eq!(refused(program), Err(Refusal::Program(p(program))));
+    }
+    // In the prefix, but no formula version or package folder above it.
+    for rest in [
+        "bin/npm",
+        "Cellar/npm",
+        "Cellar/node/npm",
+        "lib/node_modules/npm.js",
+        "lib/node_modules/@a/npm.js",
+    ] {
+        let program = in_brew(rest).display().to_string();
+        assert_eq!(
+            refused(&program),
+            Err(Refusal::Program(p(&program))),
+            "{rest}"
+        );
+    }
+    // cargo is not one of the tools this rule covers.
+    let cargo = in_brew("Cellar/rust/1.9/bin/cargo");
+    let layout = layout(Program::Cargo, cargo.to_str().unwrap());
+    assert_eq!(
+        toolchain_spec(&layout, &brew(&[])),
+        Err(Refusal::Program(cargo))
+    );
+}
+
+#[test]
+fn what_a_run_starts_inside_the_project_gets_nothing() {
+    let prefix = format!("{ROOT}/brew");
+    let mut layout = layout(Program::Npm, "/usr/bin/npm");
+    layout.started = vec![Started {
+        file: p(&format!("{prefix}/Cellar/node/1/bin/node")),
+        ..Started::default()
+    }];
+    let exists = format!("{prefix}/bin/brew");
+    let spec = toolchain_spec(&layout, &fs(&[&exists])).unwrap();
+    assert_eq!(spec.rx, system_plus(&[]));
+}
+
+#[test]
+fn a_loader_counts_only_when_it_is_the_glibc_of_the_executable_s_prefix() {
+    for loader in [
+        in_brew("Cellar/secrets/1/lib/ld.so"),
+        in_brew("lib/node_modules/other/ld.so"),
+        p("/home/u/other/Cellar/glibc/2.42/lib/ld.so"),
+    ] {
+        let mut node = brew_node();
+        node.loader = Some(loader.clone());
+        let mut layout = layout(Program::Npm, "/usr/bin/npm");
+        layout.started = vec![node];
+        let spec = toolchain_spec(&layout, &brew(&["/home/u/other/bin/brew"])).unwrap();
+        assert_eq!(granted(&spec.rx), ["Cellar/node/26.15.0"], "{loader:?}");
+        assert!(spec.rx.iter().all(|g| !g.starts_with("/home/u/other")));
+    }
+}
+
+#[test]
+fn a_first_line_leads_only_to_the_interpreters_of_the_covered_tools() {
+    for other in [
+        "Cellar/bash/5/bin/bash",
+        "Cellar/ruby/3/bin/ruby",
+        "lib/node_modules/other/bin/node-gyp",
+    ] {
+        let started = Started {
+            file: in_brew(other),
+            lib_dirs: vec![in_brew("Cellar/libuv/1.53.0/lib")],
+            loader: None,
+        };
+        let spec = brewed(
+            Program::Npm,
+            "lib/node_modules/npm/bin/npm-cli.js",
+            vec![started],
+        )
+        .unwrap();
+        assert_eq!(granted(&spec.rx), ["lib/node_modules/npm"], "{other}");
+        assert_eq!(granted(&spec.ro), Vec::<String>::new(), "{other}");
+    }
 }

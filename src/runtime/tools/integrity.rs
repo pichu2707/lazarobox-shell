@@ -59,12 +59,18 @@ struct Limits {
     items: usize,
     /// Bytes hashed.
     bytes: u64,
+    /// Folders searched for nested git dirs.
+    folders: usize,
 }
 
 const LIMITS: Limits = Limits {
     items: 4096,
     bytes: 256 * 1024 * 1024,
+    folders: 50_000,
 };
+
+/// Folders that hold dependencies and build output, not repositories.
+const NOT_SEARCHED: [&str; 4] = [".git", "node_modules", "target", ".venv"];
 
 /// The files git looks for in a hooks folder.
 const HOOK_NAMES: &[&str] = &[
@@ -113,6 +119,10 @@ pub struct Snapshot {
     items: BTreeMap<PathBuf, Item>,
     /// Places that could not be checked with certainty, and why.
     unchecked: BTreeMap<PathBuf, String>,
+    /// Whether nested git dirs were searched for.
+    nested: bool,
+    /// The search was given up: there are too many folders.
+    partial: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -146,7 +156,25 @@ pub struct Change {
 /// Reads the watched places under `root`. A place that cannot be read counts
 /// as absent; one that cannot be understood is recorded as unchecked.
 pub fn snapshot(root: &Path) -> Snapshot {
-    snapshot_with(root, LIMITS)
+    snapshot_with(root, LIMITS, false)
+}
+
+/// [`snapshot`] plus every git dir below the root's own, for a run of the
+/// project's code.
+pub fn snapshot_nested(root: &Path) -> Snapshot {
+    snapshot_with(root, LIMITS, true)
+}
+
+impl Snapshot {
+    /// Whether nested git dirs were searched for.
+    pub fn nested(&self) -> bool {
+        self.nested
+    }
+
+    /// Whether that search was given up.
+    pub fn partial(&self) -> bool {
+        self.partial
+    }
 }
 
 /// [`snapshot`] of `root`, plus the git dirs in `extra` (absolute, outside the
@@ -176,7 +204,16 @@ pub fn snapshot_with_git_dirs(root: &Path, extra: &[PathBuf]) -> Snapshot {
     all
 }
 
-fn snapshot_with(root: &Path, limits: Limits) -> Snapshot {
+/// The look to compare `before` with: taken the way `before` was.
+pub fn again(before: &Snapshot, root: &Path, extra: &[PathBuf]) -> Snapshot {
+    if before.nested {
+        snapshot_nested(root)
+    } else {
+        snapshot_with_git_dirs(root, extra)
+    }
+}
+
+fn snapshot_with(root: &Path, limits: Limits, nested: bool) -> Snapshot {
     let mut watch = Watch {
         root: root.to_path_buf(),
         real: fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()),
@@ -203,6 +240,9 @@ fn snapshot_with(root: &Path, limits: Limits) -> Snapshot {
             }
         }
         Err(_) => {}
+    }
+    if nested {
+        watch.nested();
     }
     watch.snap
 }
@@ -331,6 +371,48 @@ impl Watch {
         }
     }
 
+    /// Every `.git` below the root's own: a command can write them, and git
+    /// run there later reads them. Dependency and build folders are left out,
+    /// and no link is followed.
+    fn nested(&mut self) {
+        self.snap.nested = true;
+        let mut pending = vec![PathBuf::new()];
+        let mut found = Vec::new();
+        let mut seen = 0usize;
+        while let Some(dir) = pending.pop() {
+            seen += 1;
+            if seen > self.limits.folders {
+                // All or nothing: a part would read as changes on the next look.
+                self.snap.partial = true;
+                return;
+            }
+            let Ok(entries) = fs::read_dir(self.root.join(&dir)) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                if name == ".git" {
+                    if !dir.as_os_str().is_empty() {
+                        found.push((dir.join(&name), kind.is_dir()));
+                    }
+                } else if kind.is_dir() && !NOT_SEARCHED.iter().any(|skip| name == *skip) {
+                    pending.push(dir.join(&name));
+                }
+            }
+        }
+        found.sort();
+        for (git, folder) in found {
+            if folder {
+                self.git_dir(&git, 0, false);
+            } else {
+                self.take_cap(&git, CONFIG_CAP);
+            }
+        }
+    }
+
     /// The target of the link `rel` when it is a folder inside the root.
     fn link_dir(&self, rel: &Path) -> Option<PathBuf> {
         let real = fs::canonicalize(self.root.join(rel)).ok()?;
@@ -425,7 +507,13 @@ impl Watch {
                 Where::Unknown => Base::Unknown,
             },
             None if module => Base::Unknown,
-            None => Base::At(self.real.clone()),
+            // A repository below the root: relative to its own folder.
+            None => match git.parent() {
+                Some(own) if git.ends_with(".git") && !own.as_os_str().is_empty() => {
+                    Base::At(self.real.join(own))
+                }
+                _ => Base::At(self.real.clone()),
+            },
         }
     }
 

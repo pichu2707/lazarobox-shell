@@ -148,6 +148,9 @@ pub fn render(spec: &JailSpec) -> Result<Profile, SbplError> {
         || spec.net_bind != NetBind::Closed
         || spec.rlimits == Rlimits::Toolchain
         || spec.private_proc
+        || spec.contain
+        || !spec.locked.is_empty()
+        || spec.home.is_some()
     {
         return Err(SbplError::Rwx);
     }

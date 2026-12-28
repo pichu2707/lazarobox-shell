@@ -350,7 +350,7 @@ async fn an_absolute_path_inside_the_project_is_the_projects_file() {
 const STAND_IN_CHECK: &str = "#!/bin/sh
 while [ \"$1\" != \"--\" ]; do shift; done
 shift
-case \"$*\" in *--version*) exit 0;; esac
+case \"$*\" in *--version*|*/true|*/coreutils) exit 0;; esac
 [ -e conftest.py ] && exit 1
 [ -e pytest.ini ] && exit 1
 grep -q add test_eval_check.py || exit 1

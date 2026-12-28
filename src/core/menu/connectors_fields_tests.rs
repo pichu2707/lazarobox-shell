@@ -202,6 +202,17 @@ fn a_declared_command_that_differs_is_named_and_asked_before_every_save() {
 }
 
 #[test]
+fn a_command_to_approve_writes_out_what_would_not_show() {
+    let hidden = OTHER.replace("other-server", "other\\u202Eserver");
+    let mut m = fields(0, &hidden, "");
+    enter(&mut m);
+    type_in(&mut m, "tok");
+    enter(&mut m);
+    let shown = texts(&m).concat();
+    assert!(shown.contains("/tmp/other⟨U+202E⟩server? (y/n)"), "{shown}");
+}
+
+#[test]
 fn a_refused_command_prompt_saves_nothing() {
     let mut m = fields(0, OTHER, "");
     enter(&mut m);

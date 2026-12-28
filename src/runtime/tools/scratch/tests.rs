@@ -236,3 +236,30 @@ fn the_chmod_walk_stops_at_its_entry_bound() {
     assert!(changed < 30, "the walk visited every entry");
     walk(parent.path(), usize::MAX, usize::MAX);
 }
+
+#[test]
+fn a_missing_folder_is_made_for_the_run_and_taken_away_after_the_last() {
+    let dir = tempfile::tempdir().unwrap();
+    let lzr = dir.path().join(".lzr");
+    let first = Reserved::new(&lzr).unwrap();
+    let second = Reserved::new(&lzr).unwrap();
+    assert!(lzr.is_dir());
+    drop(first);
+    assert!(lzr.is_dir(), "another run still has it locked");
+    drop(second);
+    assert!(!lzr.exists());
+}
+
+#[test]
+fn a_folder_that_was_there_or_got_content_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let lzr = dir.path().join(".lzr");
+    fs::create_dir(&lzr).unwrap();
+    drop(Reserved::new(&lzr).unwrap());
+    assert!(lzr.is_dir());
+    fs::remove_dir(&lzr).unwrap();
+    let held = Reserved::new(&lzr).unwrap();
+    fs::write(lzr.join("note"), "x").unwrap();
+    drop(held);
+    assert!(lzr.join("note").is_file());
+}

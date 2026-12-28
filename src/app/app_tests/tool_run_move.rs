@@ -470,6 +470,19 @@ fn a_new_shell_that_went_to_another_folder_runs_nothing() {
     );
 }
 
+#[test]
+fn the_folder_a_new_shell_went_to_is_said_with_what_would_not_show() {
+    let (mut a, _, new) = waiting_shell("ls");
+    prompt_of(&mut a, new);
+    let found = "/else\u{202e}where";
+    let (call, ..) = compared(&probe_at(&mut a, new, 1_000, found), new);
+    answer(&mut a, new, call, found, false);
+    assert_eq!(
+        a.notice.as_deref(),
+        Some("Nothing was run: the new shell is in /else⟨U+202E⟩where, not in the folder shown")
+    );
+}
+
 // The chat's folder may be written through a link; the shell reports the real
 // one. Only the runtime reads the disk to tell.
 #[test]

@@ -10,6 +10,18 @@ baseline.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`run_command` runs the programs of Homebrew on Linux.** `npm`, `pnpm`, `yarn`, `go`, `pytest` and `python3` installed with it were refused as "not in a place the sandbox can grant" (or, `python3`, as outside the system paths). The command now gets the formula or global package of the program and of its interpreter, and reads the libraries it names; the prefix is never granted whole and nothing in it is writable. The refusal that remains names the program and says what to do.
+- **More names are shown with what they hold.** The board's question about a wider folder, the Connectors prompts that start a server's command, the worker consent and line-limit paths, git fetch, pull and push notices and the folder a new shell went to now write out invisible and direction characters (`⟨U+202E⟩`) instead of dropping or hiding them. A search pattern, a folder, a diff path or a tool argument name that is cut says how many characters are hidden, and an engram path with a character that draws nothing is not offered. A wider folder cut to fit says how much of its path is hidden (and `y` waits for a wider terminal when there is no room to say it), a wide server command wraps by columns, and a git notice never prints a secret that an escape sequence or an invisible character split or glued to a word: it says how many characters an escape hid. A value over 4096 characters is only counted.
+
+### Security
+
+- **A sandbox that cannot be set up runs nothing.** `run_command` falls back to the older protections only where the system itself refuses the namespaces; any other failure now stops the command and says why.
+- **A command no longer reaches the system's service sockets (Linux).** Docker, podman, D-Bus, X11, SSH agent and SSH control sockets are hidden from `run_command`, which gets empty `/run`, `/tmp` and home folders with only what it was granted; PostgreSQL and MySQL sockets stay. Tests that need Docker now fail, and say why. Descriptors left open by whoever started lazarobox are closed. It is a list of places, not a proof: see the README. Before Linux 6.12 abstract sockets stay reachable, and the confirmation says so.
+- **An existing `.git` is read-only for a command (Linux).** `run_command` cannot write hooks, git configuration or commits, nor `.lzr/` (it cannot create it either). In a folder with no `.git` a command can still create one, and that is reported. Changes to git folders below the project's own are now reported. husky, simple-git-hooks and `cargo-husky` are told not to install hooks, and lazarobox says once how to install them; a build script that has to write `.git` fails: run it in a pane. The first note saved while a command runs still leaves `.lzr/` out of git. Git inside a command no longer reads the user's global configuration, which it could not open: tests that create their own repository work again where there is a `~/.gitconfig`.
+- **Nothing a command starts outlives it (Linux).** `run_command` now runs each command in its own user, mount and process namespaces: a program that leaves its process group and clears its parent-death signal is killed with the rest on the time limit, a cancel or a quit. The same is fixed for the private `/proc` of the opencode chat. Where the system does not allow user namespaces the command runs as before, and the confirmation and the result say so.
+
 ## [1.67.0] - 2026-12-27
 
 ### Added

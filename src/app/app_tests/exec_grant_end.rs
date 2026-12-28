@@ -276,6 +276,7 @@ fn a_plain_chat_next_turn_offers_exec_and_every_command_still_asks() {
             timeout_secs: 120,
             cloud: false,
             earlier: None,
+            unprotected: None,
             worker: None,
         };
         announce_now(&mut a, turn, 1, ask);

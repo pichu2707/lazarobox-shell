@@ -15,6 +15,7 @@ use crate::core::{
     },
     layout::PaneId,
 };
+use crate::runtime::tools::runner::Uncontained;
 
 /// Answers every ask the same way and remembers what it was asked.
 pub(super) struct Asks {
@@ -70,7 +71,10 @@ pub(super) fn world_with(exec: impl FnOnce(Exec) -> Exec) -> World {
     let home = dir.path().canonicalize().unwrap().join("home");
     let proj = home.join("proj");
     std::fs::create_dir_all(&proj).unwrap();
-    let exec = exec(Exec::system());
+    // The real probe starts the helper, which here is the test binary.
+    let mut system = Exec::system();
+    system.containment = Arc::new(|_, _, _, _| None);
+    let exec = exec(system);
     let host = Arc::new(ToolHost {
         home: Some(home.clone().into()),
         xdg_config_home: None,
@@ -745,6 +749,7 @@ async fn a_valid_command_asks_and_a_no_starts_nothing() {
             cloud: false,
             earlier: None,
             worker: None,
+            unprotected: None,
         }]
     );
     let (_, ask, status, _) = super::tests::pair(&super::tests::events(&mut rx));
@@ -834,7 +839,7 @@ async fn a_worker_command_asks_with_its_key_and_label() {
 // The helper is a shell script that runs what follows `--`, so these tests
 // need no Landlock; the real helper is covered by `runner` and `tests/jail.rs`.
 
-use std::{ffi::OsString, time::Duration};
+use std::{ffi::OsString, sync::atomic::Ordering, time::Duration};
 
 use super::gate::RunGate;
 use crate::core::ai::tools::allow::Program;
@@ -1207,6 +1212,95 @@ async fn a_program_in_no_known_toolchain_place_is_refused() {
         out.is_error && out.text.contains("not in a place"),
         "{out:?}"
     );
+}
+
+// The owner's npm is Homebrew's: the run gets its package, the formula of the
+// `node` its first line asks for, and nothing else of the prefix.
+#[tokio::test]
+async fn a_brew_npm_runs_with_its_package_and_its_node() {
+    let mut w = runnable(ECHO_OPTIONS, RunGate::default());
+    let brew = w.base().canonicalize().unwrap().join("brew");
+    script(&brew.join("bin/brew"), "#!/bin/sh\n");
+    script(&brew.join("Cellar/node/1/bin/node"), "#!/bin/sh\n");
+    script(
+        &brew.join("lib/node_modules/npm/bin/npm-cli.js"),
+        "#!/usr/bin/env node\n",
+    );
+    for (link, to) in [
+        ("bin/node", "Cellar/node/1/bin/node"),
+        ("bin/npm", "lib/node_modules/npm/bin/npm-cli.js"),
+    ] {
+        std::os::unix::fs::symlink(brew.join(to), brew.join(link)).unwrap();
+    }
+    package(&w, r#"{"test": "a"}"#);
+    on_path(
+        &mut w,
+        format!("{}:/usr/bin:/bin", brew.join("bin").display()),
+    );
+    let (out, _) = w.run(command("npm", &["test"], None)).await;
+    assert!(!out.is_error, "{}", out.text);
+    for part in ["lib/node_modules/npm", "Cellar/node/1"] {
+        let rule = format!("option --rx\noption {}\n", brew.join(part).display());
+        assert!(out.text.contains(&rule), "{part}: {}", out.text);
+    }
+    let whole = format!("option {}\n", brew.display());
+    assert!(!out.text.contains(&whole), "{}", out.text);
+}
+
+// The refusal says where the program is and what the user can do, naming
+// Homebrew only for the tools it covers.
+#[tokio::test]
+async fn a_program_in_no_known_place_is_told_what_to_do() {
+    for (tool, args, places) in [
+        ("cargo", &["test"][..], "the system packages or rustup"),
+        (
+            "bun",
+            &["test"][..],
+            "the system packages or bun's installer",
+        ),
+        (
+            "npm",
+            &["test"][..],
+            "the system packages, Homebrew or a node version manager",
+        ),
+        ("go", &["test"][..], "the system packages or Homebrew"),
+    ] {
+        let mut w = runnable(HELPER, gate());
+        package(&w, r#"{"test": "a"}"#);
+        script(&w.base().join("elsewhere").join(tool), CARGO);
+        let dir = w.base().join("elsewhere");
+        on_path(&mut w, dir.display().to_string());
+        let (out, _) = w.run(command(tool, args, None)).await;
+        let real = std::fs::canonicalize(dir.join(tool)).unwrap();
+        assert_eq!(
+            out.text,
+            format!(
+                "the program at {real:?} is not in a place the sandbox can grant: put one from {places} first on the PATH, or run the command in a pane"
+            ),
+            "{tool}"
+        );
+    }
+}
+
+// A first line naming a FIFO is not opened: reading it would wait for a writer.
+#[test]
+fn a_first_line_naming_a_fifo_is_not_read() {
+    let w = world();
+    let base = w.base().canonicalize().unwrap();
+    let fifo = base.join("fifo");
+    let name = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: a NUL-terminated path.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o755) }, 0);
+    let npm = base.join("npm");
+    script(&npm, &format!("#!{}\n", fifo.display()));
+    let root = w.proj.canonicalize().unwrap();
+    let (done, waited) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let files = exec::started(Program::Npm, &root, &npm, None);
+        done.send(files.into_iter().map(|s| s.file).collect::<Vec<_>>())
+    });
+    let files = waited.recv_timeout(std::time::Duration::from_secs(10));
+    assert_eq!(files, Ok(vec![base.join("npm")]));
 }
 
 // #794: a python3 outside the system rx paths that is not a self-contained
@@ -2050,6 +2144,18 @@ fn the_line_about_an_earlier_run_is_capped_however_long_the_paths_are() {
     );
     assert!(one.contains("changed .git/config"), "{one}");
     assert!(!one.contains('\u{2026}'), "{one}");
+}
+
+// The names in the line are the program's and the line is on a `y` prompt.
+#[test]
+fn the_earlier_line_writes_out_what_cannot_be_seen_in_a_path() {
+    use crate::runtime::tools::integrity::Kind;
+    let odd = change(Kind::Added, "a\n\u{202e}b/.git/config");
+    let line = exec::earlier_note(&[odd]).unwrap();
+    assert!(
+        line.contains("a\u{27e8}newline\u{27e9}\u{27e8}U+202E\u{27e9}b/.git/config"),
+        "{line}"
+    );
 }
 
 // --- review fixes: a run that fails once it has started ---
@@ -2950,4 +3056,327 @@ async fn an_argument_that_looks_blank_is_refused() {
     d.call(command("npm", &["test", "--", "café 日本語 Ω"], None))
         .await;
     assert_eq!(asks.asked().len(), 1);
+}
+
+/// Prints the helper options it was given, one line each, then runs the
+/// program after `--`.
+const ECHO_OPTIONS: &str = "#!/bin/sh\n\
+    while [ \"$1\" != \"--\" ]; do printf 'option %s\\n' \"$1\"; shift; done\n\
+    shift\n\
+    exec \"$@\"\n";
+
+const NO_USERNS: &str = "no user namespace (Operation not permitted)";
+
+#[tokio::test]
+async fn where_the_sandbox_cannot_be_set_up_nothing_runs_and_both_are_told() {
+    let mut w = runnable(ECHO_OPTIONS, RunGate::default());
+    Arc::get_mut(&mut w.host).unwrap().exec.containment =
+        Arc::new(|_, _, _, _| Some(Uncontained::Failed("a cover did not go on".to_owned())));
+    let asks = Asks::new(Decision::Sent);
+    let (d, _rx) = w.turn(&w.proj, asks.clone(), exec_set());
+    let out = d.call(command("cargo", &["test"], None)).await;
+    assert!(out.is_error, "{}", out.text);
+    let said = "the sandbox could not be set up here: a cover did not go on; nothing ran";
+    assert!(out.text.contains(said), "{}", out.text);
+    assert!(
+        out.text.contains("Run the command in a pane"),
+        "{}",
+        out.text
+    );
+    assert!(!out.text.contains("option "), "{}", out.text);
+    assert!(asks.asked().is_empty());
+}
+
+#[tokio::test]
+async fn a_command_runs_contained_where_the_system_allows_it() {
+    let w = runnable(ECHO_OPTIONS, RunGate::default());
+    let (out, _) = w.run(command("cargo", &["test"], None)).await;
+    assert!(
+        out.text.contains("option --contain\noption command\n"),
+        "{}",
+        out.text
+    );
+    assert!(!out.text.contains("process protection"), "{}", out.text);
+}
+
+#[tokio::test]
+async fn where_it_does_not_the_command_runs_as_before_and_both_are_told() {
+    let mut w = runnable(ECHO_OPTIONS, RunGate::default());
+    Arc::get_mut(&mut w.host).unwrap().exec.containment =
+        Arc::new(|_, _, _, _| Some(Uncontained::Refused(NO_USERNS.to_owned())));
+    let asks = Asks::new(Decision::Sent);
+    let (d, _rx) = w.turn(&w.proj, asks.clone(), exec_set());
+    let out = d.call(command("cargo", &["test"], None)).await;
+    let [ApprovalAsk::Exec { unprotected, .. }] = &asks.asked()[..] else {
+        panic!("{:?}", asks.asked());
+    };
+    let line = unprotected.as_deref().expect("the prompt says it");
+    assert!(line.contains(NO_USERNS), "{line}");
+    assert!(line.contains("may outlive"), "{line}");
+    assert!(line.contains("(Docker, D-Bus) stay reachable"), "{line}");
+    assert!(line.contains(".git stays writable"), "{line}");
+    assert!(!out.is_error, "{}", out.text);
+    assert!(!out.text.contains("--contain"), "{}", out.text);
+    assert!(out.text.contains(line), "{}", out.text);
+}
+
+// A system that really refuses user namespaces, as a stock Ubuntu 24.04 does:
+// the real probe and helper must say it refused (never that our setup failed,
+// which would stop every command there), and the command runs with the
+// protections it has without containment, and says so. Only the CI step that
+// has such a system asks for it; it needs the built `lazarobox-shell`.
+#[tokio::test]
+async fn a_system_that_refuses_user_namespaces_still_runs_the_command() {
+    if std::env::var_os("LAZAROBOX_EXPECT_USERNS_REFUSED").is_none_or(|v| v != "1") {
+        eprintln!("skipped: LAZAROBOX_EXPECT_USERNS_REFUSED=1 is not set");
+        return;
+    }
+    let tests = std::env::current_exe().unwrap();
+    let helper = tests.parent().unwrap().with_file_name("lazarobox-shell");
+    assert!(helper.is_file(), "build it first: {helper:?}");
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let heard = said.clone();
+    let mut w = runnable(HELPER, RunGate::default());
+    // Granted to `cargo`, and the real helper needs what it grants to exist.
+    std::fs::create_dir_all(w.home.join(".rustup")).unwrap();
+    let exec = &mut Arc::get_mut(&mut w.host).unwrap().exec;
+    exec.helper = Some(helper);
+    exec.containment = Arc::new(move |helper, spec, env, cwd| {
+        let told = crate::runtime::tools::runner::containment(helper, spec, env, cwd);
+        heard.lock().unwrap().push(told.clone());
+        told
+    });
+    let asks = Asks::new(Decision::Sent);
+    let (d, _rx) = w.turn(&w.proj, asks.clone(), exec_set());
+    let out = d.call(command("cargo", &["test"], None)).await;
+
+    let told = said.lock().unwrap().clone();
+    assert!(!told.is_empty(), "the probe did not run");
+    for why in &told {
+        assert!(matches!(why, Some(Uncontained::Refused(_))), "{why:?}");
+    }
+    let note = "this system does not allow the extra protections";
+    let [ApprovalAsk::Exec { unprotected, .. }] = &asks.asked()[..] else {
+        panic!("{:?}", asks.asked());
+    };
+    let line = unprotected.as_deref().expect("the prompt says it");
+    assert!(line.starts_with(note), "{line}");
+    assert!(!out.is_error, "{}", out.text);
+    assert!(out.text.contains("args: test"), "{}", out.text);
+    assert!(out.text.contains(note), "{}", out.text);
+}
+
+// The reason may name a folder of the project.
+#[tokio::test]
+async fn the_reason_of_no_containment_writes_out_what_cannot_be_seen() {
+    let mut w = runnable(ECHO_OPTIONS, RunGate::default());
+    Arc::get_mut(&mut w.host).unwrap().exec.containment =
+        Arc::new(|_, _, _, _| Some(Uncontained::Refused("/w/a\u{202e}b: denied".to_owned())));
+    let asks = Asks::new(Decision::Denied("the user declined"));
+    let (d, _rx) = w.turn(&w.proj, asks.clone(), exec_set());
+    d.call(command("cargo", &["test"], None)).await;
+    let [ApprovalAsk::Exec { unprotected, .. }] = &asks.asked()[..] else {
+        panic!("{:?}", asks.asked());
+    };
+    let line = unprotected.as_deref().expect("the prompt says it");
+    assert!(
+        line.contains("/w/a\u{27e8}U+202E\u{27e9}b: denied"),
+        "{line}"
+    );
+}
+
+#[tokio::test]
+async fn protections_that_change_after_the_question_run_nothing() {
+    let mut w = runnable(ECHO_OPTIONS, RunGate::default());
+    let calls = Arc::new(AtomicU64::new(0));
+    Arc::get_mut(&mut w.host).unwrap().exec.containment = Arc::new(move |_, _, _, _| {
+        (calls.fetch_add(1, Ordering::SeqCst) > 0)
+            .then(|| Uncontained::Refused(NO_USERNS.to_owned()))
+    });
+    let (out, _) = w.run(command("cargo", &["test"], None)).await;
+    assert!(out.is_error, "{}", out.text);
+    assert!(
+        out.text.contains("changed after the question"),
+        "{}",
+        out.text
+    );
+    assert!(!out.text.contains("option "), "{}", out.text);
+}
+
+#[tokio::test]
+async fn a_command_runs_with_git_and_lazarobox_s_folder_read_only() {
+    let w = runnable(ECHO_OPTIONS, RunGate::default());
+    let (out, _) = w.run(command("cargo", &["test"], None)).await;
+    for folder in [".git", ".lzr"] {
+        let lock = format!("option --lock\noption {}\n", w.proj.join(folder).display());
+        assert!(out.text.contains(&lock), "{}", out.text);
+    }
+    // The folder made only to be locked is gone again.
+    assert!(!w.proj.join(".lzr").exists());
+}
+
+#[tokio::test]
+async fn a_git_that_is_a_link_is_said_and_the_command_still_runs_contained() {
+    let w = runnable(ECHO_OPTIONS, RunGate::default());
+    std::fs::rename(w.proj.join(".git"), w.proj.join("real")).unwrap();
+    std::os::unix::fs::symlink("real", w.proj.join(".git")).unwrap();
+    let (out, _) = w.run(command("cargo", &["test"], None)).await;
+    let said = ".git here is not a plain folder";
+    assert!(out.text.contains(said), "{}", out.text);
+    assert!(out.text.contains("option --contain"), "{}", out.text);
+}
+
+#[tokio::test]
+async fn a_write_that_the_read_only_places_stopped_is_explained() {
+    let failing = "#!/bin/sh\n\
+        echo 'error: could not lock config file .git/config: Read-only file system'\n";
+    let w = runnable(failing, RunGate::default());
+    let (out, _) = w.run(command("cargo", &["test"], None)).await;
+    let said = "are read-only inside the sandbox";
+    assert!(out.text.contains(said), "{}", out.text);
+}
+
+#[test]
+fn the_project_s_hook_installers_are_named_until_hooks_exist() {
+    use crate::runtime::tools::locked::hooks_note;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join(".git/hooks")).unwrap();
+    std::fs::write(root.join(".git/config"), "[core]\n").unwrap();
+    std::fs::write(root.join(".git/hooks/pre-commit.sample"), "x").unwrap();
+    assert_eq!(hooks_note(root, Program::Cargo), None);
+    std::fs::write(root.join("Cargo.lock"), "name = \"cargo-husky\"\n").unwrap();
+    let said = hooks_note(root, Program::Cargo).unwrap();
+    assert!(said.contains("cargo clean -p cargo-husky"), "{said}");
+    for (dependency, command) in [
+        ("husky", "npx husky"),
+        ("simple-git-hooks", "npx simple-git-hooks"),
+        ("lefthook", "npx lefthook install"),
+    ] {
+        let package = format!("{{\"devDependencies\":{{\"{dependency}\":\"1\"}}}}");
+        std::fs::write(root.join("package.json"), package).unwrap();
+        let said = hooks_note(root, Program::Npm).unwrap();
+        assert!(said.contains(command), "{said}");
+    }
+    std::fs::write(root.join(".git/hooks/pre-commit"), "x").unwrap();
+    assert_eq!(hooks_note(root, Program::Npm), None);
+    std::fs::remove_file(root.join(".git/hooks/pre-commit")).unwrap();
+    std::fs::write(root.join(".git/config"), "[core]\n\thooksPath = .husky/_\n").unwrap();
+    assert_eq!(hooks_note(root, Program::Npm), None);
+}
+
+#[tokio::test]
+async fn a_translated_read_only_error_is_explained_and_shown_to_the_user() {
+    use super::exec::LOCKED_NOTE;
+    let Some(said) = crate::runtime::jail::read_only_text("es_ES.UTF-8") else {
+        return;
+    };
+    let failing = format!("#!/bin/sh\necho 'error: {said}'\n");
+    let mut w = runnable(&failing, RunGate::default());
+    let host = Arc::get_mut(&mut w.host).unwrap();
+    let read = host.exec.read.clone();
+    host.exec.read = Arc::new(move |name| match name {
+        "LANG" => Some(OsString::from("es_ES.UTF-8")),
+        other => read(other),
+    });
+    let (out, events) = w.run(command("cargo", &["test"], None)).await;
+    assert!(out.text.contains(LOCKED_NOTE), "{}", out.text);
+    let shown = events
+        .iter()
+        .any(|event| matches!(event, StreamEvent::Notice(line) if line == LOCKED_NOTE));
+    assert!(shown, "{events:?}");
+}
+
+#[test]
+fn the_locked_places_are_the_ones_there_are_when_the_run_starts() {
+    use super::exec::fresh_locked;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    assert_eq!(fresh_locked(None, &root), None);
+    let stale = Some(vec![root.join("gone")]);
+    std::fs::create_dir(root.join(".git")).unwrap();
+    let fresh = fresh_locked(stale, &root).unwrap();
+    assert_eq!(fresh, [root.join(".git"), root.join(".lzr")]);
+}
+
+#[tokio::test]
+async fn a_failure_on_a_hidden_service_is_explained_and_a_success_is_not() {
+    use super::exec::SERVICES_NOTE;
+    for (status, said) in [
+        (
+            1,
+            "Cannot connect to the Docker daemon at unix:///var/run/docker.sock",
+        ),
+        (1, "failed to connect to the docker API"),
+        (1, "Could not find a valid Docker environment"),
+        (1, "dial unix /run/podman/podman.sock: no such file"),
+        (1, "connect /run/dbus/system_bus_socket: no such file"),
+        (0, "looked for docker.sock"),
+    ] {
+        let script = format!("#!/bin/sh\necho '{said}'\nexit {status}\n");
+        let w = runnable(&script, RunGate::default());
+        let (out, events) = w.run(command("cargo", &["test"], None)).await;
+        assert_eq!(
+            out.text.contains(SERVICES_NOTE),
+            status != 0,
+            "{}",
+            out.text
+        );
+        let shown = events
+            .iter()
+            .any(|e| matches!(e, StreamEvent::Notice(line) if line == SERVICES_NOTE));
+        assert_eq!(shown, status != 0, "{events:?}");
+    }
+}
+
+#[tokio::test]
+async fn once_a_command_ran_contained_nothing_runs_without() {
+    let mut w = runnable(ECHO_OPTIONS, RunGate::default());
+    let refuses = Arc::new(AtomicBool::new(false));
+    let now = refuses.clone();
+    Arc::get_mut(&mut w.host).unwrap().exec.containment = Arc::new(move |_, _, _, _| {
+        now.load(Ordering::SeqCst)
+            .then(|| Uncontained::Refused(NO_USERNS.to_owned()))
+    });
+    let (out, _) = w.run(command("cargo", &["test"], None)).await;
+    assert!(!out.is_error, "{}", out.text);
+    refuses.store(true, Ordering::SeqCst);
+    let (out, _) = w.run(command("cargo", &["test"], None)).await;
+    assert!(out.is_error, "{}", out.text);
+    assert!(out.text.contains("nothing ran"), "{}", out.text);
+}
+
+#[tokio::test]
+async fn the_probe_is_given_what_will_run() {
+    let mut w = runnable(ECHO_OPTIONS, RunGate::default());
+    let seen = Arc::new(Mutex::new(None));
+    let note = seen.clone();
+    Arc::get_mut(&mut w.host).unwrap().exec.containment = Arc::new(move |_, spec, _, cwd| {
+        *note.lock().unwrap() = Some((spec.clone(), cwd.to_path_buf()));
+        None
+    });
+    w.run(command("cargo", &["test"], None)).await;
+    let (spec, cwd) = seen.lock().unwrap().clone().expect("probed");
+    assert_eq!(spec.rwx, std::slice::from_ref(&w.proj));
+    assert_eq!(cwd, w.proj);
+    assert!(
+        spec.rx
+            .iter()
+            .any(|path| path.ends_with("bin") && path != Path::new("/bin"))
+    );
+    assert!(spec.home.is_some());
+}
+
+// The probe passed and the real start did not: nothing ran, and why is shown.
+#[tokio::test]
+async fn a_start_that_fails_after_the_probe_says_why() {
+    let failing = format!(
+        "#!/bin/sh\necho 'lazarobox-jail: jail not enforced: setup: a cover (x)' >&{}\nexit 125\n",
+        crate::core::ai::jail::STATUS_FD
+    );
+    let w = runnable(&failing, RunGate::default());
+    let (out, _) = w.run(command("cargo", &["test"], None)).await;
+    assert!(out.is_error, "{}", out.text);
+    let said = "the Linux sandbox could not be applied: a cover (x)";
+    assert!(out.text.contains(said), "{}", out.text);
 }

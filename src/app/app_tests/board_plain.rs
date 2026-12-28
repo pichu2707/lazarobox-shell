@@ -886,10 +886,8 @@ fn the_question_shows_the_whole_path_when_the_width_allows_it() {
     }
     // Only one that cannot fit is cut, at its start.
     let screen = sized(&mut a, 60);
-    assert!(
-        screen.contains("website-2026/content? y launches"),
-        "{screen}"
-    );
+    assert!(screen.contains("content ("), "{screen}");
+    assert!(screen.contains("chars hidden)? y launches"), "{screen}");
     assert!(screen.contains("all of \u{2026}"), "{screen}");
 }
 
@@ -1094,4 +1092,71 @@ fn a_worktree_edited_to_the_folder_above_opens_no_agent_there() {
     let effects = pick(&mut a, 0);
     assert!(launched_in_docs(&mut a, &effects), "{effects:?}");
     refused_then_asked(&mut a, panes);
+}
+
+// The board's folder question is answered with `y`: a folder whose name holds a
+// character that draws nothing must not read as another one.
+#[test]
+fn the_wider_folder_question_writes_out_what_would_not_show() {
+    let dir = "Doc\u{202e}s/a";
+    let a = opened(dir, "Doc\u{202e}s", true, Some(dir));
+    let mut a = super::tasks::found(a, &["claude"]);
+    a.update_settled(key('o'));
+    let asked = prompt(&a).unwrap_or_default();
+    assert!(asked.contains("Doc⟨U+202E⟩s"), "{asked}");
+}
+
+// `y` answers the question, so a folder cut to fit says how much it hides.
+#[test]
+fn the_wider_folder_question_says_how_much_of_a_long_path_is_hidden() {
+    let root = format!("{}end", "x".repeat(100));
+    let dir = format!("{root}/a");
+    let a = opened(&dir, &root, true, Some(&dir));
+    let mut a = super::tasks::found(a, &["claude"]);
+    a.update_settled(key('o'));
+    let screen = screen_at(&a, 80, 25);
+    let row = screen.lines().find(|l| l.contains("all of \u{2026}"));
+    let row = row.unwrap_or_else(|| panic!("{screen}"));
+    let kept = row
+        .split('\u{2026}')
+        .nth(1)
+        .unwrap()
+        .split(' ')
+        .next()
+        .unwrap();
+    // The path is `~/`, then the folder.
+    let hidden = root.len() + 2 - kept.len();
+    let said = format!("{kept} ({hidden} chars hidden)? y opens it, else cancels");
+    assert!(kept.ends_with("xend") && row.contains(&said), "{screen}");
+}
+
+// The keys never leave the line. A folder cut with no room to say so is not
+// answered with `y`.
+#[test]
+fn a_narrow_wider_folder_question_keeps_its_keys_and_does_not_answer_unread() {
+    let root = format!("{}end", "x".repeat(100));
+    let dir = format!("{root}/a");
+    let a = opened(&dir, &root, true, Some(&dir));
+    let mut a = super::tasks::found(a, &["claude"]);
+    a.update_settled(key('o'));
+    let panes = a.panes.len();
+    for width in [80, 60, 50, 45, 40, 30] {
+        let screen = sized(&mut a, width);
+        assert!(
+            screen.contains("y opens it, else cancels"),
+            "{width}\n{screen}"
+        );
+        let said = screen.contains("hidden)? y opens it");
+        assert_eq!(said, width >= 50, "{width}\n{screen}");
+    }
+    sized(&mut a, 45);
+    let_go();
+    a.update_settled(key('y'));
+    assert_eq!(a.panes.len(), panes);
+    let notice = a.notice().unwrap_or_default();
+    assert!(notice.contains("widen the terminal"), "{notice}");
+    sized(&mut a, 80);
+    let_go();
+    a.update_settled(key('y'));
+    assert_eq!(a.panes.len(), panes + 1, "{:?}", a.notice());
 }

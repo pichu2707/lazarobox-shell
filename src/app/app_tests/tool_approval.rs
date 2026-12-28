@@ -789,6 +789,7 @@ fn every_network_ask_kind_shows_the_restored_line() {
         timeout_secs: 60,
         cloud: false,
         earlier: None,
+        unprotected: None,
         worker: None,
     };
     let draft = ApprovalAsk::IssueDraft(IssueDraft {
@@ -1661,6 +1662,7 @@ fn exec(program: &str, args: &[&str], cwd: &str) -> ApprovalAsk {
         timeout_secs: 120,
         cloud: false,
         earlier: None,
+        unprotected: None,
         worker: None,
     }
 }
@@ -1708,6 +1710,39 @@ fn y_waits_for_a_pane_that_holds_every_script() {
     );
     let (mut a, turn) = scripted(120, 50);
     assert_eq!(a.update(key('y')), vec![decision(turn, 1, Decision::Sent)]);
+}
+
+// The line about what the system cannot protect is part of what `y` approves:
+// with scripts shown whole, it too must be on screen.
+#[test]
+fn y_waits_for_a_pane_that_holds_the_scripts_and_the_containment_line() {
+    let pressed = |unprotected_line: Option<String>, rows| {
+        let (mut a, turn) = live();
+        let mut ask = exec("npm", &["run", "build"], ".");
+        if let ApprovalAsk::Exec {
+            script,
+            unprotected,
+            ..
+        } = &mut ask
+        {
+            *script = Some(format!("build: {}", "x".repeat(1500)));
+            *unprotected = unprotected_line;
+        }
+        announce(&mut a, turn, 1, ask);
+        for state in a.panes.values_mut() {
+            state.size = PaneSize { cols: 80, rows };
+        }
+        a.update(key('y'))
+            .contains(&decision(turn, 1, Decision::Sent))
+    };
+    let line = "this system does not allow the extra protections".repeat(20);
+    let least = |unprotected: Option<String>| {
+        (10..200)
+            .find(|&rows| pressed(unprotected.clone(), rows))
+            .expect("approvable")
+    };
+    // 20 copies of 48 characters are 12 more rows of 80 columns.
+    assert!(least(Some(line)) >= least(None) + 12);
 }
 
 // The target of a prompt with a request queued behind it ends in the count, so
@@ -1801,6 +1836,7 @@ fn the_script_a_package_manager_will_run_is_shown_under_the_command() {
         timeout_secs: 120,
         cloud: false,
         earlier: None,
+        unprotected: None,
         worker: None,
     };
     assert_eq!(
@@ -2671,6 +2707,7 @@ fn worker_exec(worker: u32) -> ApprovalAsk {
         unreachable!()
     };
     ApprovalAsk::Exec {
+        unprotected: None,
         program,
         args,
         cwd,

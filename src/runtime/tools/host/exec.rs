@@ -6,7 +6,7 @@
 
 use std::{
     borrow::Cow,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::{OsStr, OsString},
     fs::{self, File},
     os::{
@@ -14,7 +14,10 @@ use std::{
         unix::fs::{MetadataExt, PermissionsExt},
     },
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -26,14 +29,19 @@ use super::{
     gate::{CHAT_BUSY, RunGate},
 };
 use crate::core::ai::chat::approval::NOTE_MARK;
+use crate::core::ai::chat::engine::StreamEvent;
 use crate::core::width::cut;
+use crate::runtime::chat::{elf_search_dirs, read_head, read_loader};
 use crate::{
     core::ai::{
         chat::approval::{ApprovalAsk, SCRIPT_SHOWN, script_line},
-        jail::JailSupport,
+        jail::{
+            BUSY_WORD, ELF_HEAD_BYTES, Interpreter, JailSpec, JailSupport, NOT_ENFORCED_MARKER,
+            SETUP_WORD, SYSTEM_WORD, parse_shebang,
+        },
         orchestra::commands::{Ran, RanEnd},
-        sanitize::{clean, visible},
-        toolchain::{Layout, Refusal, SYSTEM_RX, Vars, env::scrub, toolchain_spec},
+        sanitize::visible,
+        toolchain::{Layout, Refusal, SYSTEM_RX, Started, Vars, env::scrub, toolchain_spec},
         tools::{
             Call, ToolError,
             allow::{self, Program, RunError, RunRequest, parse_run},
@@ -50,9 +58,9 @@ use crate::{
         ToolEnv,
         fs::load_roots,
         integrity::{Change, Kind},
-        new_nonce,
+        locked, new_nonce,
         open::{fd_path, hold_beneath},
-        runner::{Job, Unreported, run_jailed},
+        runner::{Job, Uncontained, Unreported, containment, run_jailed},
         scratch::Scratch,
         stage::Stages,
     },
@@ -89,10 +97,47 @@ const FOLDER_CHANGED: &str =
 const COULD_NOT: &str = "could not run";
 const NOT_FOUND: &str = "the program was not found on the PATH";
 const PROGRAM_PANE: &str = "program not allowed: use cargo, npm, pnpm, yarn, bun, pytest, go or python3 -m pytest; to run another command, ask the user with run_in_pane";
-const NO_PLACE: &str = "the program is not in a place the sandbox can grant";
 const NO_SANDBOX: &str = "the sandbox could not be built for this run";
 const NOT_ENFORCED: &str = "the Linux sandbox could not be applied";
 const NO_PACKAGE: &str = "run it from the folder that has package.json";
+const PROTECTIONS_CHANGED: &str = "the protections of this system changed after the question: nothing ran; call run_command again";
+/// The most characters of the reason the line below shows.
+const REASON_SHOWN: usize = 120;
+
+/// What the user and the model are told when a run cannot be contained.
+fn uncontained(why: &str) -> String {
+    format!(
+        "this system does not allow the extra protections ({}): .git stays writable, this system's services (Docker, D-Bus) stay reachable and a process the command leaves behind may outlive it",
+        cut(&visible(why), REASON_SHOWN)
+    )
+}
+
+/// What the user and the model are told when nothing runs because the
+/// containment could not be set up.
+fn not_set_up(why: &str) -> String {
+    format!(
+        "the sandbox could not be set up here: {}; nothing ran. Run the command in a pane, or report this.",
+        // Twice the note's room: a reason can carry advice and a path.
+        cut(&visible(why), 2 * REASON_SHOWN)
+    )
+}
+
+/// Added to a result that shows a write the read-only places stopped.
+pub(super) const LOCKED_NOTE: &str = "note: .git and .lzr are read-only inside the sandbox, so a step that writes hooks or git config fails or is skipped; run it in a pane if you need it";
+
+const PARTIAL_NOTE: &str = "note: this project has too many folders to search them all for git folders the command may have changed";
+
+pub(super) const SERVICES_NOTE: &str = "note: the sandbox hides this system's service sockets (Docker, podman, D-Bus), which may be why this step failed; run it in a pane";
+/// What a tool that found no service prints.
+const SERVICE_SIGNS: [&str; 6] = [
+    "docker.sock",
+    "podman.sock",
+    "Cannot connect to the Docker daemon",
+    "failed to connect to the docker API",
+    "system_bus_socket",
+    "Could not find a valid Docker environment",
+];
+
 const PACKAGE_CHANGED: &str = "package.json changed after the question; ask again";
 /// The most bytes of `package.json` read to find its scripts.
 const PACKAGE_MAX: u64 = 256 * 1024;
@@ -129,14 +174,27 @@ const PNPM_INSTALL: [&str; 7] = [
 /// The parent's environment, by name.
 pub(super) type Reader = Arc<dyn Fn(&str) -> Option<OsString> + Send + Sync>;
 
+/// Why the helper at a path cannot contain a command and lock these paths, if
+/// it cannot.
+pub(super) type Containment = Arc<
+    dyn Fn(&Path, &JailSpec, &[(OsString, OsString)], &Path) -> Option<Uncontained> + Send + Sync,
+>;
+
 /// What the host knows about running commands: who may run, and the system
 /// facts a test replaces.
 pub(super) struct Exec {
+    /// A command has run contained: from then on the system is known to allow
+    /// it, so nothing runs without.
+    pub(super) contained: AtomicBool,
+    /// The projects already told that their git hooks were not installed.
+    pub(super) hooks_told: Mutex<HashSet<PathBuf>>,
     pub(super) gate: RunGate,
     /// What the jail probe says now.
     pub(super) jail: Box<dyn Fn() -> JailSupport + Send + Sync>,
     /// The `lazarobox` binary that serves `__jail-exec`.
     pub(super) helper: Option<PathBuf>,
+    /// Why the helper cannot contain a command on this system, if it cannot.
+    pub(super) containment: Containment,
     /// The environment the child's own is rebuilt from.
     pub(super) read: Reader,
     /// What `[build] jobs` says now: the next run gets it.
@@ -156,9 +214,12 @@ impl Exec {
     /// The real machine.
     pub(super) fn system() -> Self {
         Self {
+            contained: AtomicBool::new(false),
+            hooks_told: Mutex::default(),
             gate: RunGate::default(),
             jail: Box::new(crate::runtime::jail::probe),
             helper: std::env::current_exe().and_then(fs::canonicalize).ok(),
+            containment: Arc::new(containment),
             read: Arc::new(|name| std::env::var_os(name)),
             build_env: Mutex::default(),
             sinks: Mutex::default(),
@@ -206,6 +267,10 @@ pub(super) struct Plan {
     pub(super) request: RunRequest,
     pub(super) folder: Folder,
     pub(super) key: StageKey,
+    /// What the run cannot be given here, as the prompt says it.
+    pub(super) unprotected: Option<String>,
+    /// What the run gets read-only; `None` when it cannot be contained.
+    pub(super) locked: Option<Vec<PathBuf>>,
 }
 
 /// The scripts a `npm`, `yarn`, `pnpm` or `bun` command runs, as they were when the
@@ -256,6 +321,7 @@ impl Folder {
 pub(super) struct Asked {
     folder: Folder,
     pin: Option<Pin>,
+    pub(super) unprotected: Option<String>,
 }
 
 impl Plan {
@@ -263,6 +329,7 @@ impl Plan {
         Asked {
             folder: self.folder,
             pin: self.pin,
+            unprotected: self.unprotected,
         }
     }
 }
@@ -280,6 +347,10 @@ pub(super) async fn plan(host: &ToolHost, scope: &TurnScope, call: &Call) -> Res
     let worker = scope.read_scope.is_some();
     let pane = scope.families.contains(Family::Pane);
     let stages = host.stages.clone();
+    let (helper, probe) = (host.exec.helper.clone(), host.exec.containment.clone());
+    let (read, home) = (host.exec.read.clone(), host.home.clone());
+    let parent = scratch_parent(host);
+    let contained = host.exec.contained.load(Ordering::Relaxed);
     let judged = tokio::task::spawn_blocking(move || {
         // What the worker's own batch says, judged first: a folder it staged
         // is not on disk, and the disk check would blame the path.
@@ -300,15 +371,45 @@ pub(super) async fn plan(host: &ToolHost, scope: &TurnScope, call: &Call) -> Res
             return Err(why);
         }
         let folder = Folder::open(&root, &cwd).ok_or(Cow::Borrowed(REFUSED))?;
-        Ok::<_, Cow<'static, str>>((request, folder, pin))
+        let places = locked::places(&folder.root);
+        // What will run is what is tried. Where its rules cannot be built,
+        // the run says why and nothing starts.
+        let tried = helper.and_then(|helper| {
+            let scratch = Scratch::unique(parent.as_deref()?, "probe").ok()?;
+            let tool = request.program;
+            let tmp = scratch.path();
+            let (mut spec, _, env) = sandbox(&*read, home.clone(), &folder.root, tool, tmp).ok()?;
+            spec.home = home.and_then(|home| fs::canonicalize(home).ok());
+            spec.locked = places.locked.clone();
+            let said = probe(&helper, &spec, &env, &folder.cwd);
+            scratch.finish();
+            said
+        });
+        let (locked, unprotected) = match tried {
+            Some(Uncontained::Refused(why)) if contained => return Err(not_set_up(&why).into()),
+            Some(Uncontained::Refused(why)) => (None, Some(uncontained(&why))),
+            Some(Uncontained::Failed(why)) => return Err(not_set_up(&why).into()),
+            None => {
+                let abstracts =
+                    crate::runtime::tools::runner::abstract_note(crate::runtime::jail::probe());
+                let open: Vec<String> = places.open.into_iter().chain(abstracts).collect();
+                (
+                    Some(places.locked),
+                    (!open.is_empty()).then(|| open.join("; ")),
+                )
+            }
+        };
+        Ok::<_, Cow<'static, str>>((request, folder, pin, unprotected, locked))
     })
     .await
     .map_err(|_| COULD_NOT)??;
     if host.exec.gate.is_busy(key) {
         return Err(CHAT_BUSY.into());
     }
-    let (request, folder, pin) = judged;
+    let (request, folder, pin, unprotected, locked) = judged;
     Ok(Plan {
+        unprotected,
+        locked,
         pin,
         request,
         folder,
@@ -324,9 +425,11 @@ pub(super) fn fill(host: &ToolHost, plan: &Plan, ask: &mut ApprovalAsk) {
         script,
         timeout_secs,
         earlier,
+        unprotected,
         ..
     } = ask
     {
+        unprotected.clone_from(&plan.unprotected);
         // Never the model's text; `plan` refused what would not show.
         if let Some(folder) = shown_folder(&plan.folder.root, &plan.folder.cwd) {
             *cwd = folder;
@@ -342,7 +445,7 @@ const PATH_COLUMNS: usize = 60;
 const EARLIER_COLUMNS: usize = 240;
 
 /// One line about the changes a cancelled run left in the sink: the names are
-/// the program's, so they are cleaned and each is cut at [`PATH_COLUMNS`], and
+/// the program's, so what cannot be seen in them is written out and each is cut at [`PATH_COLUMNS`], and
 /// the line at [`EARLIER_COLUMNS`], so it cannot push the rest of the prompt
 /// out of the pane. `None` when there are none.
 pub(super) fn earlier_note(changes: &[Change]) -> Option<String> {
@@ -360,7 +463,7 @@ pub(super) fn earlier_note(changes: &[Change]) -> Option<String> {
                 Kind::Removed => "removed",
                 _ => return "could not verify git hooks and config".to_owned(),
             };
-            let path = cut(&clean(&change.path.display().to_string()), PATH_COLUMNS);
+            let path = cut(&visible(&change.path.display().to_string()), PATH_COLUMNS);
             format!("{what} {path}")
         })
         .collect();
@@ -899,6 +1002,9 @@ async fn attempt(host: &ToolHost, scope: &TurnScope, call: &Call, asked: Option<
     if plan.pin != asked.pin {
         return fail(PACKAGE_CHANGED);
     }
+    if plan.unprotected != asked.unprotected {
+        return fail(PROTECTIONS_CHANGED);
+    }
     let permit = match host.exec.gate.acquire(plan.key).await {
         Ok(permit) => permit,
         Err(refused) => return fail(refused.text()),
@@ -908,6 +1014,13 @@ async fn attempt(host: &ToolHost, scope: &TurnScope, call: &Call, asked: Option<
     if !asked.folder.unchanged() {
         return fail(FOLDER_CHANGED);
     }
+    // And what there is to lock: another chat's run has its own `.lzr` then.
+    let places = locked::places(&plan.folder.root);
+    let told = plan.unprotected.as_deref().unwrap_or_default();
+    if plan.locked.is_some() && places.open.is_some_and(|open| !told.contains(&open)) {
+        return fail(PROTECTIONS_CHANGED);
+    }
+    plan.locked = fresh_locked(plan.locked.take(), &plan.folder.root);
     // So may the scripts. A manager with no `package.json` of its own walks
     // up to a parent's, which nobody was shown.
     // Only a package manager is held to its `package.json`.
@@ -925,19 +1038,37 @@ async fn attempt(host: &ToolHost, scope: &TurnScope, call: &Call, asked: Option<
         }
     }
     plan.folder = asked.folder;
-    let done = go(host, plan, &nonce).await;
+    let mut notices = Vec::new();
+    let done = go(host, plan, &nonce, &mut notices).await;
     drop(permit);
+    for line in notices {
+        let _ = scope.events.send(StreamEvent::Notice(line)).await;
+    }
     done.unwrap_or_else(|why| fail(&why))
 }
 
 type Done = ((Outcome, ToolStatus, String), Option<(RanEnd, Work)>);
 
-async fn go(host: &ToolHost, plan: Plan, nonce: &str) -> Result<Done, String> {
+/// The places to lock when the run starts, if it is contained at all.
+pub(super) fn fresh_locked(locked: Option<Vec<PathBuf>>, root: &Path) -> Option<Vec<PathBuf>> {
+    locked.map(|_| locked::places(root).locked)
+}
+
+async fn go(
+    host: &ToolHost,
+    plan: Plan,
+    nonce: &str,
+    notices: &mut Vec<String>,
+) -> Result<Done, String> {
     let Some(helper) = host.exec.helper.clone() else {
         return Err(NO_SANDBOX.to_owned());
     };
     let unreported = host.exec.sink(plan.key);
+    let unprotected = plan.unprotected.clone();
+    let locks = plan.locked.as_ref().is_some_and(|l| !l.is_empty());
+    let contained = plan.locked.is_some();
     let read = host.exec.read.clone();
+    let (root, program) = (plan.folder.root.clone(), plan.request.program);
     let parent = scratch_parent(host);
     let argv_text: Vec<String> = std::iter::once(plan.request.program.name().to_owned())
         .chain(plan.request.args.iter().cloned())
@@ -963,8 +1094,17 @@ async fn go(host: &ToolHost, plan: Plan, nonce: &str) -> Result<Done, String> {
     changes.extend(unreported.drain());
     // Only the helper's own status channel says the jail was not applied: the
     // program's output (and its exit 125) can be forged by the program.
-    if ran.not_enforced.is_some() {
-        return Ok((failed(NOT_ENFORCED, changes, nonce), None));
+    if let Some(said) = &ran.not_enforced {
+        let why = said.trim_start_matches(NOT_ENFORCED_MARKER);
+        let why = why.trim_start_matches(':').trim();
+        let why = [SYSTEM_WORD, BUSY_WORD, SETUP_WORD]
+            .iter()
+            .fold(why, |why, word| why.trim_start_matches(word));
+        let why = format!("{NOT_ENFORCED}: {}", cut(&visible(why), REASON_SHOWN));
+        return Ok((failed(&why, changes, nonce), None));
+    }
+    if contained {
+        host.exec.contained.store(true, Ordering::Relaxed);
     }
     let capture = &ran.done.capture;
     let outcome = RunOutcome::new(argv_text, ran.done.ended, capture, ran.done.duration);
@@ -972,6 +1112,52 @@ async fn go(host: &ToolHost, plan: Plan, nonce: &str) -> Result<Done, String> {
     let summary = text.lines().next().unwrap_or_default().to_owned();
     if let Some(note) = changes_note(&changes, nonce) {
         text.push_str(&note);
+    }
+    if contained
+        && !summary.starts_with("exit code 0 ")
+        && SERVICE_SIGNS.iter().any(|sign| text.contains(sign))
+    {
+        text.push('\n');
+        text.push_str(SERVICES_NOTE);
+        notices.push(SERVICES_NOTE.to_owned());
+    }
+    if ran.partial {
+        text.push('\n');
+        text.push_str(PARTIAL_NOTE);
+    }
+    let said = notices.len();
+    if locks {
+        // git and others print the system's own words, in the user's language.
+        let locale = ["LC_ALL", "LANG"]
+            .iter()
+            .filter_map(|name| read(name)?.into_string().ok())
+            .find(|value| !value.is_empty());
+        let translated = locale.and_then(|l| crate::runtime::jail::read_only_text(&l));
+        let stopped = ["Read-only file system", "EROFS"]
+            .into_iter()
+            .chain(translated.as_deref())
+            .any(|said| text.contains(said));
+        if stopped {
+            notices.push(LOCKED_NOTE.to_owned());
+        }
+        if let Some(note) = locked::hooks_note(&root, program)
+            && host
+                .exec
+                .hooks_told
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(root)
+        {
+            notices.push(note);
+        }
+        for note in &notices[said..] {
+            text.push('\n');
+            text.push_str(note);
+        }
+    }
+    if let Some(line) = unprotected {
+        text.push_str("\nnote: ");
+        text.push_str(&line);
     }
     if !ran.leftovers.is_empty() {
         text.push_str("\nsome private temporary files could not be removed");
@@ -1017,28 +1203,15 @@ fn job(
     build_env: Vec<(OsString, OsString)>,
     unreported: Unreported,
 ) -> Result<Job, String> {
-    let canonical = |path: OsString| fs::canonicalize(path).ok();
-    let home = home.and_then(canonical).ok_or(REFUSED)?;
     let scratch = Scratch::unique(&parent.ok_or(NO_SANDBOX)?, "run").map_err(|_| COULD_NOT)?;
     let tool = plan.request.program;
-    let env = scrub(read, &plan.folder.root, scratch.path());
-    let path = env.iter().find(|(name, _)| name == "PATH").map(|(_, v)| v);
-    let program = find(tool, &plan.folder.root, path.map(OsString::as_os_str)).ok_or(NOT_FOUND)?;
-    let var = |name: &str| read(name).and_then(canonical);
-    let layout = Layout {
-        tool,
-        home,
-        root: plan.folder.root.clone(),
-        program: program.clone(),
-        tmp: scratch.path().to_path_buf(),
-        vars: Vars {
-            cargo_home: var("CARGO_HOME"),
-            rustup_home: var("RUSTUP_HOME"),
-            goroot: var("GOROOT"),
-        },
-    };
-    let spec = toolchain_spec(&layout, &|p| crate::runtime::jail::resolve(p))
-        .map_err(|why| sandbox_text(&why))?;
+    let tmp = scratch.path();
+    let (mut spec, program, _) = sandbox(read, home.clone(), &plan.folder.root, tool, tmp)?;
+    if let Some(locked) = plan.locked {
+        spec.contain = true;
+        spec.home = home.and_then(|home| fs::canonicalize(home).ok());
+        spec.locked = locked;
+    }
     Ok(Job {
         helper,
         spec,
@@ -1055,10 +1228,101 @@ fn job(
     })
 }
 
-fn sandbox_text(why: &Refusal) -> String {
+/// The program found on the scrubbed `PATH`, that environment and the rules
+/// for them, with `tmp` as the private temp folder.
+type Sandbox = (JailSpec, PathBuf, Vec<(OsString, OsString)>);
+
+fn sandbox(
+    read: &(dyn Fn(&str) -> Option<OsString> + Sync),
+    home: Option<OsString>,
+    root: &Path,
+    tool: Program,
+    tmp: &Path,
+) -> Result<Sandbox, String> {
+    let canonical = |path: OsString| fs::canonicalize(path).ok();
+    let home = home.and_then(canonical).ok_or(REFUSED)?;
+    let env = scrub(read, root, tmp);
+    let path = env.iter().find(|(name, _)| name == "PATH").map(|(_, v)| v);
+    let program = find(tool, root, path.map(OsString::as_os_str)).ok_or(NOT_FOUND)?;
+    let var = |name: &str| read(name).and_then(canonical);
+    let started = started(tool, root, &program, path.map(OsString::as_os_str));
+    let layout = Layout {
+        tool,
+        home: home.clone(),
+        root: root.to_path_buf(),
+        program: program.clone(),
+        tmp: tmp.to_path_buf(),
+        vars: Vars {
+            cargo_home: var("CARGO_HOME"),
+            rustup_home: var("RUSTUP_HOME"),
+            goroot: var("GOROOT"),
+        },
+        started,
+    };
+    let spec = toolchain_spec(&layout, &|p| crate::runtime::jail::resolve(p))
+        .map_err(|why| sandbox_text(&why, tool, &program))?;
+    // The scrubbed environment has no `HOME` of its own to give the helper.
+    let mut env = env;
+    if !env.iter().any(|(name, _)| name == "HOME") {
+        env.push((OsString::from("HOME"), home.into_os_string()));
+    }
+    Ok((spec, program, env))
+}
+
+/// What the run starts, with what each executable says of itself: the program,
+/// the interpreter its first line asks for and, for a package manager, the
+/// `node` on the `PATH`, which its wrappers and scripts start. Only small reads
+/// of the executables: blocking.
+pub(super) fn started(
+    tool: Program,
+    root: &Path,
+    program: &Path,
+    path: Option<&OsStr>,
+) -> Vec<Started> {
+    let asked = read_head(program, ELF_HEAD_BYTES).and_then(|head| parse_shebang(&head));
+    let interpreter = match asked {
+        // A regular file only: opening a FIFO would wait for a writer.
+        Some(Interpreter::Path(file)) => executable(file),
+        Some(Interpreter::OnPath(name)) => on_path(&name, path),
+        None => None,
+    };
+    let node = matches!(tool, Program::Npm | Program::Pnpm | Program::Yarn)
+        .then(|| on_path("node", path))
+        .flatten();
+    [Some(program.to_path_buf()), interpreter, node]
+        .into_iter()
+        .flatten()
+        .filter(|file| !file.starts_with(root))
+        .map(|file| Started {
+            lib_dirs: elf_search_dirs(&file),
+            loader: read_loader(&file).and_then(|loader| fs::canonicalize(loader).ok()),
+            file,
+        })
+        .collect()
+}
+
+/// The places the sandbox can grant `tool` from, for the refusal.
+fn places(tool: Program) -> &'static str {
+    match tool {
+        Program::Cargo => "the system packages or rustup",
+        Program::Bun => "the system packages or bun's installer",
+        Program::Npm | Program::Pnpm | Program::Yarn => {
+            "the system packages, Homebrew or a node version manager"
+        }
+        Program::Go | Program::Pytest | Program::Python3 => "the system packages or Homebrew",
+    }
+}
+
+fn sandbox_text(why: &Refusal, tool: Program, program: &Path) -> String {
     match why {
         Refusal::Root(_) => REFUSED,
-        Refusal::Program(_) | Refusal::InRoot(_) => NO_PLACE,
+        // The path comes from the environment: quoted and escaped.
+        Refusal::Program(_) | Refusal::InRoot(_) => {
+            let places = places(tool);
+            return format!(
+                "the program at {program:?} is not in a place the sandbox can grant: put one from {places} first on the PATH, or run the command in a pane"
+            );
+        }
         Refusal::Interpreter(python) => return interpreter_text(python),
         _ => NO_SANDBOX,
     }
@@ -1080,20 +1344,25 @@ fn interpreter_text(python: &Path) -> String {
 /// own, so it counts only while it stays in the project: a link to `/bin/sh`
 /// there is a shell, and the model chooses the arguments.
 pub(super) fn find(tool: Program, root: &Path, path: Option<&OsStr>) -> Option<PathBuf> {
-    let executable = |candidate: PathBuf| {
-        let real = fs::canonicalize(candidate).ok()?;
-        let meta = fs::metadata(&real).ok()?;
-        (meta.is_file() && meta.permissions().mode() & 0o111 != 0).then_some(real)
-    };
     let venv = (tool == Program::Pytest)
         .then(|| executable(root.join(".venv/bin/pytest")))
         .flatten()
         .filter(|real| real.starts_with(root));
-    venv.or_else(|| {
-        path.into_iter()
-            .flat_map(std::env::split_paths)
-            .find_map(|dir| executable(dir.join(tool.name())))
-    })
+    venv.or_else(|| on_path(tool.name(), path))
+}
+
+/// The real path of `candidate` when it is a file that can be executed.
+fn executable(candidate: PathBuf) -> Option<PathBuf> {
+    let real = fs::canonicalize(candidate).ok()?;
+    let meta = fs::metadata(&real).ok()?;
+    (meta.is_file() && meta.permissions().mode() & 0o111 != 0).then_some(real)
+}
+
+/// The first `name` on `path` that can be executed, with every link followed.
+fn on_path(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
+    path.into_iter()
+        .flat_map(std::env::split_paths)
+        .find_map(|dir| executable(dir.join(name)))
 }
 
 /// What the run did to the watched git places, as text for the model: the

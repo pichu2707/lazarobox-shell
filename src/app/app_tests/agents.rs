@@ -618,6 +618,7 @@ fn exec_ask() -> ApprovalAsk {
         timeout_secs: 120,
         cloud: false,
         earlier: None,
+        unprotected: None,
         worker: None,
     }
 }

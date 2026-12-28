@@ -23,16 +23,19 @@ use tokio::io::AsyncReadExt;
 use tokio::net::unix::pipe::Receiver;
 use tokio::process::Command;
 
+use crate::core::ai::jail::{BUSY_WORD, SETUP_WORD, SYSTEM_WORD};
 use crate::core::ai::jail::{
-    JailArgs, JailSpec, NOT_ENFORCED_MARKER, NetBind, Rlimits, STATUS_FD, STATUS_FD_VAR,
+    JailArgs, JailSpec, JailSupport, NOT_ENFORCED_MARKER, NetBind, Rlimits, STATUS_FD,
+    STATUS_FD_VAR,
 };
-use crate::core::ai::toolchain::env::scrub;
+use crate::core::ai::toolchain::{SYSTEM_RX, env::scrub};
 use crate::core::ai::tools::allow::Program;
 use crate::core::ai::tools::run::{Capture, Ended};
 use crate::runtime::ai_detect::wait_exit_unreaped;
 use crate::runtime::proc::GroupKill;
 use crate::runtime::tools::integrity::{self, Change};
-use crate::runtime::tools::scratch::Scratch;
+use crate::runtime::tools::locked;
+use crate::runtime::tools::scratch::{Reserved, Scratch};
 
 /// One program to start. The environment is cleared first: `env` is all the
 /// program sees.
@@ -156,7 +159,7 @@ impl Drop for AfterOnDrop {
             .name("lbx-after-snapshot".to_owned())
             .spawn(move || {
                 let changes =
-                    integrity::compare(&before, &integrity::snapshot_with_git_dirs(&root, &extra));
+                    integrity::compare(&before, &integrity::again(&before, &root, &extra));
                 if !changes.is_empty() {
                     sink.push(changes);
                 }
@@ -213,6 +216,8 @@ pub struct Ran {
     /// rules. The program cannot write there, so unlike its output this can
     /// be believed.
     pub not_enforced: Option<String>,
+    /// Not every folder was searched for git dirs the run may have changed.
+    pub partial: bool,
 }
 
 /// The two settings every toolchain run gets, whatever the spec says: TCP
@@ -225,6 +230,172 @@ pub fn profile(spec: JailSpec) -> JailSpec {
     }
 }
 
+/// The switches by which husky, simple-git-hooks and cargo-husky install
+/// nothing.
+const HOOKS_OFF: [(&str, &str); 3] = [
+    ("HUSKY", "0"),
+    ("SKIP_INSTALL_SIMPLE_GIT_HOOKS", "1"),
+    ("CARGO_HUSKY_DONT_INSTALL_HOOKS", "1"),
+];
+
+/// What a contained command can still reach on this system, if anything:
+/// abstract sockets are closed by Landlock's scope, which starts at ABI 6.
+pub fn abstract_note(support: JailSupport) -> Option<String> {
+    match support {
+        JailSupport::Available { abi, .. } if abi < 6 => Some(
+            "this kernel is older than 6.12: abstract sockets of this system (X11, which may let a command type into your windows, or an older D-Bus) stay reachable"
+                .to_owned(),
+        ),
+        _ => None,
+    }
+}
+
+/// Why a command cannot run contained.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Uncontained {
+    /// The system does not allow it: the run keeps the protections it had
+    /// without containment, and says so.
+    Refused(String),
+    /// Setting it up failed, for any other reason: nothing may run.
+    Failed(String),
+}
+
+/// Why a command cannot run contained, or `None` when it can: the helper runs
+/// `/bin/true` once with the rules, environment and folder the command would
+/// get, and once more when it takes too long. A path of `spec.locked` that does
+/// not exist yet is left out. Blocking: call it off the runtime.
+pub fn containment(
+    helper: &Path,
+    spec: &JailSpec,
+    env: &[(OsString, OsString)],
+    cwd: &Path,
+) -> Option<Uncontained> {
+    containment_within(helper, spec, env, cwd, PROBE_LIMIT)
+}
+
+/// The longest one try of the probe of [`containment`] is waited for.
+const PROBE_LIMIT: Duration = Duration::from_secs(10);
+
+/// What one start of the helper told.
+enum Probed {
+    Contained,
+    /// The word after the marker, and the reason.
+    Said(&'static str, String),
+    Silent(String),
+    Slow,
+}
+
+fn containment_within(
+    helper: &Path,
+    spec: &JailSpec,
+    env: &[(OsString, OsString)],
+    cwd: &Path,
+    limit: Duration,
+) -> Option<Uncontained> {
+    let mut spec = profile(spec.clone());
+    spec.contain = true;
+    spec.locked.retain(|path| path.exists());
+    let told = |spec: &JailSpec, env: &[(OsString, OsString)], cwd: &Path| match probe(
+        helper, spec, env, cwd, limit,
+    ) {
+        Probed::Slow => probe(helper, spec, env, cwd, limit),
+        other => other,
+    };
+    let failed = |why: String| Some(Uncontained::Failed(why));
+    match told(&spec, env, cwd) {
+        Probed::Contained => None,
+        Probed::Said(SYSTEM_WORD, why) => Some(Uncontained::Refused(why)),
+        Probed::Said(BUSY_WORD, why) => failed(format!(
+            "a limit of this system was reached; if it keeps happening, run it in a pane ({why})"
+        )),
+        // Ours, unless the system cannot even do the bare steps.
+        Probed::Said(SETUP_WORD, why) => {
+            let bare = JailSpec {
+                rx: SYSTEM_RX
+                    .into_iter()
+                    .map(PathBuf::from)
+                    .filter(|path| path.exists())
+                    .collect(),
+                contain: true,
+                trial: true,
+                ..JailSpec::default()
+            };
+            match told(&bare, &[], Path::new("/")) {
+                Probed::Said(SYSTEM_WORD, _) => Some(Uncontained::Refused(why)),
+                _ => failed(why),
+            }
+        }
+        Probed::Said(_, why) | Probed::Silent(why) => failed(why),
+        Probed::Slow => failed(format!(
+            "checking it took too long (twice over {} s): a busy machine does that, try again",
+            limit.as_secs()
+        )),
+    }
+}
+
+/// One start of the helper.
+fn probe(
+    helper: &Path,
+    spec: &JailSpec,
+    env: &[(OsString, OsString)],
+    cwd: &Path,
+    limit: Duration,
+) -> Probed {
+    let program = std::fs::canonicalize("/bin/true").unwrap_or_else(|_| "/bin/true".into());
+    let args = JailArgs {
+        min_abi: None,
+        // `/bin/true` may be one binary of many, which goes by its name.
+        arg0: Some("true".into()),
+        spec: spec.clone(),
+        program,
+        argv: Vec::new(),
+    };
+    let failed = || Probed::Silent("the sandbox helper failed".to_owned());
+    let run = std::process::Command::new(helper)
+        .args(args.render())
+        .env_clear()
+        .envs(env.iter().map(|(name, value)| (name, value)))
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn();
+    let Ok(mut child) = run else {
+        return failed();
+    };
+    let started = std::time::Instant::now();
+    while matches!(child.try_wait(), Ok(None)) {
+        if started.elapsed() > limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Probed::Slow;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let Ok(done) = child.wait_with_output() else {
+        return failed();
+    };
+    if done.status.success() {
+        return Probed::Contained;
+    }
+    let text = String::from_utf8_lossy(&done.stderr);
+    let Some(why) = text
+        .lines()
+        .find_map(|line| line.strip_prefix(NOT_ENFORCED_MARKER))
+        .map(|why| why.trim_start_matches(':').trim())
+    else {
+        // No marker: what it did say names the fault best.
+        return match text.lines().find(|line| !line.trim().is_empty()) {
+            Some(line) => Probed::Silent(format!("the sandbox helper failed: {}", line.trim())),
+            None => failed(),
+        };
+    };
+    [SYSTEM_WORD, BUSY_WORD, SETUP_WORD]
+        .into_iter()
+        .find_map(|word| Some(Probed::Said(word, why.strip_prefix(word)?.to_owned())))
+        .unwrap_or_else(|| Probed::Silent(why.to_owned()))
+}
+
 /// Runs `job` through the jail helper with a scrubbed environment. `read`
 /// stands in for the parent's environment. The private folders are made
 /// before the program starts and removed after it (or if the future is
@@ -233,10 +404,28 @@ pub async fn run_jailed(
     job: Job,
     read: &(dyn Fn(&str) -> Option<OsString> + Sync),
 ) -> io::Result<Ran> {
+    let mut job = job;
+    // Lazarobox's folder has to exist to be locked. Where it cannot be made,
+    // the command cannot make it either.
+    let lzr = job.root.join(locked::LZR);
+    let reserved = job.spec.locked.contains(&lzr).then(|| Reserved::new(&lzr));
+    if let Some(Err(_)) = reserved {
+        job.spec.locked.retain(|path| *path != lzr);
+    }
     let tmp = job.scratch.path().to_path_buf();
     let mut cleanup = Cleanup(vec![job.scratch]);
     let mut env = scrub(read, &job.root, &tmp);
     env.extend(job.build_env);
+    // Hook installers would fail on the read-only `.git`, and cargo-husky
+    // fails the whole build: each is told not to try.
+    if !job.spec.locked.is_empty() {
+        for (name, value) in HOOKS_OFF {
+            env.push((name.into(), value.into()));
+        }
+    }
+    // The user's git config is not granted, and git dies on one it cannot
+    // read: a test that makes its own repository would fail.
+    env.push(("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()));
     if job.tool == Program::Bun {
         env.extend(crate::core::ai::toolchain::env::bun(&tmp));
     }
@@ -259,7 +448,7 @@ pub async fn run_jailed(
     let mut guard = AfterOnDrop::new(
         job.root.clone(),
         Vec::new(),
-        watched(&job.root, &[]).await,
+        watched_run(&job.root).await,
         job.unreported,
     );
     // The helper's own channel: the program is started with it closed.
@@ -286,7 +475,8 @@ pub async fn run_jailed(
         }
     };
     let not_enforced = said(status);
-    let after = watched(&job.root, &[]).await;
+    let after = watched_run(&job.root).await;
+    let partial = after.partial();
     let changes = integrity::compare(&guard.disarm(), &after);
     let folders = cleanup.take();
     let leftovers = tokio::task::spawn_blocking(move || {
@@ -302,6 +492,7 @@ pub async fn run_jailed(
         changes,
         leftovers,
         not_enforced,
+        partial,
     })
 }
 
@@ -329,6 +520,14 @@ fn said(reader: io::PipeReader) -> Option<String> {
         .lines()
         .find(|line| line.starts_with(NOT_ENFORCED_MARKER))
         .map(str::to_owned)
+}
+
+/// [`integrity::snapshot_nested`] off the event loop.
+async fn watched_run(root: &Path) -> integrity::Snapshot {
+    let root = root.to_path_buf();
+    tokio::task::spawn_blocking(move || integrity::snapshot_nested(&root))
+        .await
+        .unwrap_or_default()
 }
 
 /// [`integrity::snapshot_with_git_dirs`] off the event loop.

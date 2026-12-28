@@ -72,7 +72,13 @@ const MAY_WRITE: &[&str] = &["write.rs"];
 const MAY_SCRATCH: &[&str] = &["scratch.rs"];
 
 /// The only `FS_WRITE` names (and `fs::` calls) `scratch.rs` may use.
-const SCRATCH_WRITE: &[&str] = &["DirBuilder", "remove_dir_all", "set_permissions"];
+/// `remove_dir` removes an empty folder only: the one made to be locked.
+const SCRATCH_WRITE: &[&str] = &[
+    "DirBuilder",
+    "remove_dir",
+    "remove_dir_all",
+    "set_permissions",
+];
 
 /// The only `libc::` names `scratch.rs` may use.
 const SCRATCH_LIBC_ALLOWED: &[&str] = &["getpid"];

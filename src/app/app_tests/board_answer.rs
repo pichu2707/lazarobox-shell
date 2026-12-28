@@ -734,6 +734,7 @@ fn what_needs_the_chat_is_not_answered_in_the_card() {
         timeout_secs: 120,
         cloud: false,
         earlier: None,
+        unprotected: None,
         worker: None,
     };
     let mut scripted = exec.clone();

@@ -38,6 +38,7 @@ fn layout() -> Layout {
         program: p("/usr/bin/git"),
         tmp: p(TMP),
         vars: Vars::default(),
+        started: Vec::new(),
     }
 }
 

@@ -16,6 +16,7 @@ const PATH_MIN: usize = 27;
 
 const NO_COPY: &str = "tasks: nothing to set up: agents work in this folder itself; a launches one";
 const NOTHING_TO_CLEAN: &str = "tasks: nothing to clean up: agents work in this folder itself";
+const WIDEN_FOR_PATH: &str = "tasks: widen the terminal to read the folder";
 const NOTHING_TO_CHECK: &str = "tasks: nothing to check: what agents change is already here";
 /// The keys of the result line, and what `u` says.
 pub(super) const RESULT_KEYS: &str = "e edits the note, Esc closes";
@@ -67,9 +68,11 @@ impl Board {
     }
 
     /// The question of the first launch, or else of the board's chat, in a
-    /// folder wider than the opened one. The path is whole while the shortest
-    /// words leave room for it in `width`.
-    pub(super) fn ask_wide(&self, launch: bool, width: usize) -> Option<String> {
+    /// folder wider than the opened one, and whether `y` may answer it in
+    /// `width` columns. The path is whole while the shortest words leave room
+    /// for it; a cut one says how much is hidden, and `y` does not answer one
+    /// there is no room to say it of. The keys are on the line at any width.
+    pub(super) fn ask_wide(&self, launch: bool, width: usize) -> Option<(String, bool)> {
         let (path, _) = self.wide.as_ref()?;
         let (who, yes) = match launch {
             true => ("agents work", "y launches"),
@@ -77,11 +80,30 @@ impl Board {
         };
         let long = format!("{who} in all of {path}; {yes}, other keys cancel");
         if long.width() <= width {
-            return Some(long + " \u{b7} not only here");
+            return Some((long + " \u{b7} not only here", true));
         }
-        let rest = format!("? {yes}, else cancels");
-        let path = width::last(path, width.saturating_sub("all of ".len() + rest.len()));
-        Some(format!("all of {path}{rest}"))
+        let keys = format!("{yes}, else cancels");
+        let rest = format!("? {keys}");
+        let room = width.saturating_sub("all of ".len() + rest.len());
+        if path.width() <= room {
+            return Some((format!("all of {path}{rest}"), true));
+        }
+        // The count is never longer than that of the whole path.
+        let total = path.chars().count();
+        for words in ["chars hidden", "hidden"] {
+            let note = |hidden: usize| format!(" ({hidden} {words})");
+            let left = room.saturating_sub(note(total).len());
+            // The ellipsis and one character of the path at least.
+            if left >= 2 {
+                let kept = width::last(path, left);
+                let hidden = total - kept.chars().count().saturating_sub(1);
+                return Some((format!("all of {kept}{}{rest}", note(hidden)), true));
+            }
+        }
+        match room >= 2 {
+            true => Some((format!("all of {}{rest}", width::last(path, room)), false)),
+            false => Some((keys, false)),
+        }
     }
 
     /// The worktree recorded for `task`; in a plain folder none counts.
@@ -192,9 +214,10 @@ impl App {
         refused
     }
 
-    /// `path` with the home folder as `~`, clean and whole.
+    /// `path` with the home folder as `~`, whole, with what would not show
+    /// written out: `y` answers a question that names it.
     pub(super) fn whole_path(&self, path: &Path) -> String {
-        sanitize::clean(&self.home_label(path))
+        sanitize::visible(&self.home_label(path))
     }
 
     /// `path` as a notice shows it: cut at its start when it does not fit.
@@ -217,6 +240,15 @@ impl App {
         if (key.code, key.modifiers) != (KeyCode::Char('y'), KeyModifiers::NONE) {
             self.notice = Some(launch::CANCELLED.to_owned());
             return Vec::new();
+        }
+        let width = usize::from(self.board_parts(self.board_area()).footer.width);
+        let board = self.tasks.as_ref();
+        if board
+            .and_then(|b| b.ask_wide(launch.is_some(), width))
+            .is_some_and(|(_, readable)| !readable)
+        {
+            self.notice = Some(WIDEN_FOR_PATH.to_owned());
+            return self.keep(Mode::Wide(launch, None));
         }
         if let Some((_, told)) = self.tasks.as_mut().and_then(|b| b.wide.as_mut()) {
             *told = true;

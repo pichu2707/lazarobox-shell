@@ -172,7 +172,7 @@ impl Connectors {
     /// What differs: the declared command, when it is not the catalog's.
     fn differing_command(&self, entry: &Entry) -> Option<String> {
         let server = self.server(entry.id)?;
-        (server.command != entry.command).then(|| clean(&server.command))
+        (server.command != entry.command).then(|| visible(&server.command))
     }
 
     /// Sends the save of `value`, or asks first: the command that differs,

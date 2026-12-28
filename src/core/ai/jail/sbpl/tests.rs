@@ -592,3 +592,19 @@ fn an_ephemeral_bind_is_refused_by_the_renderer() {
     };
     assert_eq!(render(&spec), Err(SbplError::Rwx));
 }
+
+#[test]
+fn a_spec_that_asks_for_containment_is_refused_not_ignored() {
+    for spec in [
+        JailSpec {
+            contain: true,
+            ..JailSpec::default()
+        },
+        JailSpec {
+            locked: vec![std::path::PathBuf::from("/x/.git")],
+            ..JailSpec::default()
+        },
+    ] {
+        assert!(render(&spec).is_err());
+    }
+}

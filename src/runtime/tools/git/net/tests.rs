@@ -1196,6 +1196,7 @@ fn a17_import_rules_grant_the_store_read_only() {
         program: PathBuf::from("/usr/bin/git"),
         tmp: PathBuf::from("/run/lb/tmp/1"),
         vars: Vars::default(),
+        started: Vec::new(),
     };
     let store =
         PathBuf::from("/home/u/.local/state/lazarobox/remote-git/0123456789abcdef0123456789abcdef");
@@ -1628,6 +1629,7 @@ async fn the_store_parent_is_outside_every_jail_grant_and_origins_ok_passes() {
         program: git_path(),
         tmp: fx.sb.path("jail-tmp"),
         vars: Vars::default(),
+        started: Vec::new(),
     };
     let dirs = Dirs {
         ro: vec![],
@@ -3291,6 +3293,7 @@ fn no_jail_grant_reaches_the_store_root() {
             program: PathBuf::from(program),
             tmp: PathBuf::from("/run/lb/tmp/1"),
             vars: Vars::default(),
+            started: Vec::new(),
         };
         let spec = toolchain_spec(&layout, &identity).unwrap();
         assert!(
