@@ -124,9 +124,9 @@ impl LiveTail {
             // Lines that will be pushed out at once need no judging, unless
             // one of them could open a region.
             let bare = without_fillers(others);
-            let quiet = !self.regions.any()
-                && !bare.contains(PEM_BEGIN)
-                && !(bare.contains('<') && find_ci(&bare, PRIVATE).is_some());
+            let marked =
+                bare.contains(PEM_BEGIN) || bare.contains('<') && find_ci(&bare, PRIVATE).is_some();
+            let quiet = !(self.regions.any() || marked);
             if quiet {
                 let shown = others.rsplit('\n').filter(|l| !l.trim().is_empty());
                 let mut last: Vec<&str> = shown.take(LINES).collect();
