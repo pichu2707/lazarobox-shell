@@ -18,6 +18,8 @@ pub struct Ask {
     /// `None` only looks; `Some` merges this commit, if the branch is still
     /// on it and every rule still holds.
     pub expect: Option<String>,
+    /// With `expect`: the branch the question said would receive it.
+    pub into: Option<String>,
 }
 
 /// A merge that can be made.
@@ -51,22 +53,28 @@ pub enum Outcome {
 /// The most conflicting files named; the rest are counted.
 const FILES_SHOWN: usize = 8;
 
-/// The rows of the question, before wrapping.
+/// The rows of the question, before wrapping. What `y` needs comes first.
 pub fn question(id: TaskId, title: &str, plan: &Plan, moved: bool) -> Vec<String> {
     let mut lines = Vec::new();
     if moved {
-        lines.push("The branch moved since you were asked. Check it again.".to_owned());
+        lines.push("The branch moved or the checkout switched. Check it again.".to_owned());
     }
     let s = if plan.commits == 1 { "" } else { "s" };
     lines.extend([
+        format!("into:    {}", plan.target),
+        format!("brings:  {} commit{s}", plan.commits),
+        format!("folder:  {}", plan.folder),
         format!("Merge #{} {title}", id.0),
         format!("from:    {}", plan.branch),
-        format!("into:    {}", plan.target),
-        format!("folder:  {}", plan.folder),
-        format!("brings:  {} commit{s}", plan.commits),
         "y merges · n or Esc cancels".to_owned(),
     ]);
     lines
+}
+
+/// How many rows of [`question`] must be on the screen for `y`: the target,
+/// the count and the folder, and the line that says it changed.
+pub fn needed(moved: bool) -> usize {
+    3 + usize::from(moved)
 }
 
 /// The rows that say why nothing was merged.
@@ -80,19 +88,21 @@ pub fn refusal(id: TaskId, why: &str) -> Vec<String> {
 
 /// The rows of a conflict: the files, and how to go on.
 pub fn conflict(id: TaskId, plan: &Plan, files: &[String]) -> Vec<String> {
+    // The way on comes before the files: a short window cuts the end.
     let mut lines = vec![
         format!("#{} was not merged: it conflicts.", id.0),
-        format!("{} is as it was. Conflicts in:", plan.folder),
+        format!("{} is as it was.", plan.folder),
+        format!(
+            "To go on: in the task's worktree run git merge {}, resolve and commit, then press M again.",
+            plan.target
+        ),
+        "Conflicts in:".to_owned(),
     ];
     let shown = files.iter().take(FILES_SHOWN);
     lines.extend(shown.map(|f| format!("  {f}")));
     if let Some(more) = files.len().checked_sub(FILES_SHOWN).filter(|n| *n > 0) {
         lines.push(format!("  and {more} more"));
     }
-    lines.push(format!(
-        "To go on: in the task's worktree run git merge {}, resolve and commit, then press M again.",
-        plan.target
-    ));
     lines.push("Any key closes this.".to_owned());
     lines
 }

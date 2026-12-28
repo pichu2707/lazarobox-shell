@@ -948,6 +948,13 @@ impl<'a> TaskBoard<'a> {
             let rows: Vec<String> = (lines.iter())
                 .flat_map(|line| wrap_words(line, room))
                 .collect();
+            let needed: usize = (lines.iter().take(self.board.bring_needed()))
+                .map(|line| wrap_words(line, room).len())
+                .sum();
+            let height = usize::from(area.height);
+            // A cut view keeps its last row for the count of the rest.
+            self.board
+                .bring_drawn(rows.len() <= height || needed < height);
             self.loadout_view(area, &rows, buf, base);
         } else {
             self.grid(&view.cells, shown, buf, (base, &shades), source);

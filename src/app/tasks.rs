@@ -348,6 +348,11 @@ pub(super) struct Memory {
 }
 
 impl Board {
+    #[cfg(test)]
+    pub(super) fn set_saving(&mut self) {
+        self.saving = true;
+    }
+
     pub(crate) fn loading(seq: u64, cwd: String) -> Board {
         Board {
             cwd,
@@ -936,7 +941,7 @@ impl App {
         }
     }
 
-    fn close_board(&mut self) {
+    pub(super) fn close_board(&mut self) {
         if self.tasks.as_ref().is_some_and(|b| b.creating.is_some()) {
             self.say_too(KEEPS_CREATING.to_owned());
         }

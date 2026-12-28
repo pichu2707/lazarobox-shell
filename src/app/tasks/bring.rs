@@ -3,6 +3,8 @@
 //! unmodified `y` merges the commit it showed; a merged task then moves as
 //! the merge check (`R`) moves it.
 
+use std::cell::Cell;
+
 use super::*;
 use crate::core::{
     ai::{chat::approval::ASK_ARM_DELAY, sanitize},
@@ -17,6 +19,7 @@ const CANCELLED: &str = "tasks: merge cancelled; nothing changed";
 const STILL_CHECKING: &str = "tasks: still checking; press y again when the question shows";
 const MERGING: &str = "tasks: merging; wait for it";
 const ASK_KEYS: &str = "tasks: y merges, n or Esc cancels";
+const CUT: &str = "tasks: the question is cut; enlarge the window to see it, then press y";
 
 /// Where the merge of one task is.
 pub(super) enum Step {
@@ -28,6 +31,9 @@ pub(super) enum Step {
         plan: Plan,
         moved: bool,
         armed: Option<Instant>,
+        /// Whether the last draw showed the target, folder and count: only
+        /// then is `y` taken.
+        seen: Cell<bool>,
     },
     /// The merge of request `u64` is out.
     Merging(u64),
@@ -68,6 +74,21 @@ impl Board {
             Step::Checking(_) | Step::Merging(_) => None,
         }
     }
+
+    /// How many rows at the top of the question `y` needs on the screen.
+    pub fn bring_needed(&self) -> usize {
+        match &self.mode {
+            Mode::Bring(_, Step::Ask { moved, .. }) => bring::needed(*moved),
+            _ => 0,
+        }
+    }
+
+    /// The screen says whether it showed those rows.
+    pub fn bring_drawn(&self, whole: bool) {
+        if let Mode::Bring(_, Step::Ask { seen, .. }) = &self.mode {
+            seen.set(whole);
+        }
+    }
 }
 
 impl App {
@@ -104,7 +125,7 @@ impl App {
     }
 
     /// The command that looks at the branch of `id`, or merges `expect`.
-    fn bring_cmd(&mut self, id: TaskId, expect: Option<String>) -> Vec<Effect> {
+    fn bring_cmd(&mut self, id: TaskId, expect: Option<(String, String)>) -> Vec<Effect> {
         let Some(board) = self.tasks.as_mut() else {
             return Vec::new();
         };
@@ -115,6 +136,7 @@ impl App {
             return Vec::new();
         };
         let start = task.extra.get("start").and_then(Value::as_str);
+        let (expect, into) = expect.unzip();
         let ask = Ask {
             id,
             branch,
@@ -122,6 +144,7 @@ impl App {
             base: task.base.clone(),
             start: start.map(str::to_owned),
             expect,
+            into,
         };
         self.board_seq += 1;
         let (seq, cwd) = (self.board_seq, board.cwd.clone());
@@ -156,14 +179,17 @@ impl App {
             Step::Ask { armed, .. } if !ctrl_c && armed.is_some_and(|at| self.now() < at) => {
                 self.notice = Some(crate::app::run::JUST_OPENED.to_owned());
             }
+            Step::Ask { seen, .. } if yes && !seen.get() => {
+                self.notice = Some(CUT.to_owned());
+            }
             Step::Ask { plan, .. } if yes => {
                 // An agent may have started since the question opened.
                 if let Some(why) = self.bring_refusal(id) {
                     self.notice = Some(why);
                     return Vec::new();
                 }
-                let tip = plan.tip.clone();
-                return self.bring_cmd(id, Some(tip));
+                let shown = (plan.tip.clone(), plan.target.clone());
+                return self.bring_cmd(id, Some(shown));
             }
             Step::Ask { .. } if no => {
                 self.notice = Some(CANCELLED.to_owned());
@@ -182,7 +208,17 @@ impl App {
         );
         let n = id.0;
         if !waiting {
+            let closed = self.tasks.is_none();
             match outcome {
+                Outcome::Refused(why) if closed => {
+                    let why = sanitize::visible(why);
+                    self.notice = Some(format!("tasks: #{n} was not merged: {why}"));
+                }
+                Outcome::Moved(_) if closed => {
+                    self.notice = Some(format!(
+                        "tasks: #{n} was not merged: the branch moved; open /tasks and press M"
+                    ));
+                }
                 Outcome::Merged(plan) => {
                     self.notice = Some(format!(
                         "tasks: merged {} into {}; open /tasks and press R",
@@ -210,11 +246,13 @@ impl App {
                 plan: shown(plan),
                 moved: false,
                 armed: None,
+                seen: Cell::new(false),
             },
             Outcome::Moved(plan) => Step::Ask {
                 plan: shown(plan),
                 moved: true,
                 armed: Some(self.now() + ASK_ARM_DELAY),
+                seen: Cell::new(false),
             },
             Outcome::Refused(why) => Step::Said(bring::refusal(id, &sanitize::visible(why))),
             Outcome::Conflict(plan, files) => Step::Said(bring::conflict(id, &shown(plan), files)),

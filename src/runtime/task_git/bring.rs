@@ -1,9 +1,13 @@
 //! The merge of a task's branch into the branch of the main checkout, only
 //! after the user's `y`. Git runs as every other task command does: the
 //! user's config and hooks apply, the git variables of the environment are
-//! cut off, and it never reads a terminal. Nothing is forced or deleted.
+//! cut off, and it never reads a terminal. Nothing is forced, and no file the
+//! user made is replaced: a merge that was stopped is taken back path by path.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
 use super::{
     Fail, Git,
@@ -12,6 +16,9 @@ use super::{
     wait,
 };
 use crate::core::tasks::launch::refname_ok;
+
+/// The most paths a refusal names; the rest are counted.
+const SHOWN: usize = 8;
 
 /// The markers git leaves in its folder while something is half done, with the
 /// way out of each.
@@ -47,7 +54,9 @@ pub(super) fn bring(git: &Git, repo: &Path, ask: &Ask) -> Outcome {
     };
     match ask.expect.as_deref() {
         None => Outcome::Ready(plan),
-        Some(tip) if tip != plan.tip => Outcome::Moved(plan),
+        Some(tip) if tip != plan.tip || ask.into.as_ref().is_some_and(|t| *t != plan.target) => {
+            Outcome::Moved(plan)
+        }
         Some(_) => merge(git, repo, plan).unwrap_or_else(Outcome::Refused),
     }
 }
@@ -70,7 +79,21 @@ fn look(git: &Git, repo: &Path, ask: &Ask) -> Result<Plan, String> {
         return Err("this repository has a remote: push the branch and merge it through a pull request, then press R".to_owned());
     }
     unfinished(git, repo)?;
-    let base = ask.base.as_deref().filter(|b| refname_ok(b));
+    // With no remote, `origin/x` can only mean the local `x`: switching to it
+    // by that name would detach HEAD.
+    let base = ask.base.as_deref().filter(|b| refname_ok(b)).map(|b| {
+        let local = format!("refs/heads/{b}");
+        match b.strip_prefix("origin/") {
+            Some(name)
+                if git
+                    .run(repo, &["rev-parse", "--verify", "-q", &local])
+                    .is_err() =>
+            {
+                name
+            }
+            _ => b,
+        }
+    });
     let switch = base.unwrap_or("<the task's base branch>");
     let target = match git.run(repo, &["symbolic-ref", "--short", "-q", "HEAD"]) {
         Ok(head) => head,
@@ -95,7 +118,7 @@ fn look(git: &Git, repo: &Path, ask: &Ask) -> Result<Plan, String> {
             "tasks cannot tell that {branch} started from {target}: merge it by hand"
         ));
     };
-    if let Some(tree) = tree_of_task(git, repo, &name, ask.worktree.as_deref())? {
+    for tree in trees_of_task(git, repo, &name, ask.worktree.as_deref())? {
         unfinished(git, &tree)?;
         if dirty(git, &tree)? {
             return Err(format!(
@@ -103,6 +126,7 @@ fn look(git: &Git, repo: &Path, ask: &Ask) -> Result<Plan, String> {
                 tree.display()
             ));
         }
+        left_out(git, (repo, &tree), &tip, branch, n)?;
     }
     if dirty(git, repo)? {
         return Err(format!(
@@ -122,6 +146,13 @@ fn look(git: &Git, repo: &Path, ask: &Ask) -> Result<Plan, String> {
             "{target} already has {branch}: press R to mark #{n} done"
         ));
     }
+    let diverged = !is_ancestor(git, repo, "HEAD", &tip);
+    if diverged && setting(git, repo, "merge.ff").as_deref() == Some("only") {
+        return Err(format!(
+            "merge.ff is only, and {target} has commits {branch} does not: run git rebase {target} in #{n}'s worktree, then press M"
+        ));
+    }
+    in_the_way(git, repo, &folder, &tip, None)?;
     Ok(Plan {
         branch: branch.to_owned(),
         target,
@@ -148,39 +179,143 @@ fn unfinished(git: &Git, dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn setting(git: &Git, repo: &Path, key: &str) -> Option<String> {
+    git.run(repo, &["config", "--get", key]).ok()
+}
+
+/// Refuses a task worktree whose HEAD holds commits the merge would not
+/// bring and the main checkout does not have.
+fn left_out(
+    git: &Git,
+    (repo, tree): (&Path, &Path),
+    tip: &str,
+    branch: &str,
+    n: u32,
+) -> Result<(), String> {
+    let head = read(git, tree, &["rev-parse", "HEAD"])?;
+    if is_ancestor(git, repo, &head, tip) || is_ancestor(git, repo, &head, "HEAD") {
+        return Ok(());
+    }
+    let short: String = head.chars().take(12).collect();
+    Err(format!(
+        "#{n}'s worktree {} is not on {branch} and has commits that would be left out: run git switch {branch} there, then git merge {short}, then press M",
+        tree.display()
+    ))
+}
+
+/// Refuses when a path the merge would add or change holds something git does
+/// not track, ignored or not: git may replace it without a word. `result` is
+/// the tree the merge would make, when git can say.
+fn in_the_way(
+    git: &Git,
+    repo: &Path,
+    folder: &str,
+    tip: &str,
+    result: Option<&str>,
+) -> Result<(), String> {
+    let changed = |range: &[&str]| {
+        let mut args = vec![
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "--diff-filter=d",
+            "-z",
+        ];
+        args.extend(range);
+        list(git, repo, &args)
+    };
+    let mut paths = changed(&[&format!("HEAD...{tip}")])?;
+    if let Some(tree) = result {
+        paths.extend(changed(&["HEAD", tree])?);
+    }
+    let mut suspects = BTreeSet::new();
+    for path in &paths {
+        let parts: Vec<&str> = path.split('/').collect();
+        for end in 1..=parts.len() {
+            let part = parts[..end].join("/");
+            let Ok(meta) = std::fs::symlink_metadata(repo.join(&part)) else {
+                break;
+            };
+            // A folder above the path is where it goes, not in its way.
+            if end == parts.len() || !meta.is_dir() {
+                suspects.insert(part);
+            }
+        }
+    }
+    let suspects: Vec<&str> = suspects.iter().map(String::as_str).collect();
+    let mut held = Vec::new();
+    for some in suspects.chunks(500) {
+        let mut args = vec!["--literal-pathspecs", "ls-files", "-z", "--others", "--"];
+        args.extend(some);
+        held.extend(list(git, repo, &args)?);
+    }
+    if held.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "{folder} has files git does not track where the merge would write: {}. move them away, then press M",
+        some_of(&held)
+    ))
+}
+
+/// The paths of a `-z` answer, as git printed them.
+fn list(git: &Git, dir: &Path, args: &[&str]) -> Result<Vec<String>, String> {
+    let out = wait(git.command(dir, args), git.query, None).map_err(said)?;
+    if !out.status.success() {
+        return Err("git could not read the repository".to_owned());
+    }
+    Ok((out.out.text.split('\0').filter(|p| !p.is_empty()))
+        .map(str::to_owned)
+        .collect())
+}
+
+/// The first few paths, safe to show, and how many more there are.
+fn some_of(paths: &[String]) -> String {
+    let shown: Vec<String> = (paths.iter().take(SHOWN))
+        .map(|p| crate::core::ai::sanitize::visible(p))
+        .collect();
+    match paths.len().checked_sub(SHOWN).filter(|n| *n > 0) {
+        Some(more) => format!("{} and {more} more", shown.join(", ")),
+        None => shown.join(", "),
+    }
+}
+
 fn dirty(git: &Git, dir: &Path) -> Result<bool, String> {
-    let status = ["status", "--porcelain", "--untracked-files=normal"];
+    let status = [
+        "status",
+        "--porcelain",
+        "--untracked-files=normal",
+        "--ignore-submodules=none",
+    ];
     Ok(!read(git, dir, &status)?.is_empty())
 }
 
-/// The worktree that has `branch` checked out, or the recorded one (a rebase
-/// detaches it): only one git itself lists, as anyone can edit the record.
-fn tree_of_task(
+/// The worktrees that have `branch` checked out, and the recorded one (a
+/// rebase or a switch moves it off): only ones git itself lists, as anyone can
+/// edit the record.
+fn trees_of_task(
     git: &Git,
     repo: &Path,
     branch: &str,
     recorded: Option<&str>,
-) -> Result<Option<PathBuf>, String> {
+) -> Result<Vec<PathBuf>, String> {
     let list = read(git, repo, &["worktree", "list", "--porcelain"])?;
     let held = format!("branch {branch}");
-    let trees: Vec<(bool, &str)> = (list.split("\n\n"))
-        .filter_map(|block| {
-            let path = block.lines().find_map(|l| l.strip_prefix("worktree "))?;
-            Some((block.lines().any(|l| l == held), path))
-        })
+    Ok((list.split("\n\n"))
         // The first is the main checkout, checked on its own.
         .skip(1)
-        .collect();
-    let found =
-        (trees.iter().find(|t| t.0)).or_else(|| trees.iter().find(|t| Some(t.1) == recorded));
-    Ok(found
-        .map(|t| PathBuf::from(t.1))
-        .filter(|tree| tree.is_dir()))
+        .filter_map(|block| {
+            let path = block.lines().find_map(|l| l.strip_prefix("worktree "))?;
+            let ours = block.lines().any(|l| l == held) || Some(path) == recorded;
+            ours.then(|| PathBuf::from(path))
+        })
+        .filter(|tree| tree.is_dir())
+        .collect())
 }
 
 /// The files `merge-tree` says would conflict, without touching the checkout;
 /// `None` when this git cannot say (before 2.38).
-fn predicted(git: &Git, repo: &Path, tip: &str) -> Option<Vec<String>> {
+fn predicted(git: &Git, repo: &Path, tip: &str) -> Option<(String, Vec<String>)> {
     let args = [
         "merge-tree",
         "--write-tree",
@@ -191,10 +326,15 @@ fn predicted(git: &Git, repo: &Path, tip: &str) -> Option<Vec<String>> {
         tip,
     ];
     let ended = wait(git.command(repo, &args), git.add, None).ok()?;
+    // The first field is the tree, then the conflicting files.
+    let mut fields = names(&ended.out.text);
+    if fields.is_empty() {
+        return None;
+    }
+    let tree = fields.remove(0).trim().to_owned();
     match ended.status.code() {
-        Some(0) => Some(Vec::new()),
-        // The first field is the tree.
-        Some(1) => Some(names(&ended.out.text).split_off(1)),
+        Some(0) => Some((tree, Vec::new())),
+        Some(1) => Some((tree, fields)),
         _ => None,
     }
 }
@@ -206,18 +346,19 @@ fn names(list: &str) -> Vec<String> {
         .collect()
 }
 
-/// Merges `plan.tip`. A merge that stops is aborted, so the checkout is left
-/// as it was.
+/// Merges `plan.tip`. A merge that stops is aborted, and what it says is left
+/// as it was has been checked.
 fn merge(git: &Git, repo: &Path, plan: Plan) -> Result<Outcome, String> {
     let tip = plan.tip.as_str();
-    let files = predicted(git, repo, tip);
-    if let Some(files) = files.filter(|f| !f.is_empty()) {
-        return Ok(Outcome::Conflict(plan, files));
+    let predicted = predicted(git, repo, tip);
+    if let Some((_, files)) = predicted.as_ref().filter(|p| !p.1.is_empty()) {
+        return Ok(Outcome::Conflict(plan, files.clone()));
     }
+    let result = predicted.map(|p| p.0);
     // A merge commit needs an identity; asked before anything is touched, in
     // any language.
-    let off = git.run(repo, &["config", "--get", "merge.ff"]);
-    if !is_ancestor(git, repo, "HEAD", tip) || off.is_ok_and(|v| v == "false") {
+    let off = setting(git, repo, "merge.ff");
+    if !is_ancestor(git, repo, "HEAD", tip) || off.as_deref() == Some("false") {
         match git.run(repo, &["var", "GIT_COMMITTER_IDENT"]) {
             Err(Fail::Git(line)) => return Err(format!("{line}; {IDENTITY}")),
             Err(fail) => return Err(said(fail)),
@@ -236,8 +377,13 @@ fn merge(git: &Git, repo: &Path, plan: Plan) -> Result<Outcome, String> {
         &message,
         tip,
     ];
-    let Err(fail) = git.run(repo, &args) else {
-        return Ok(Outcome::Merged(plan));
+    // Right before the merge: the flag above only guards a fast-forward.
+    in_the_way(git, repo, &plan.folder, tip, result.as_deref())?;
+    // Run apart from `Git::run`: the whole of what git says is wanted.
+    let why = match wait(git.command(repo, &args), git.limit(&args), None) {
+        Ok(ended) if ended.status.success() => return Ok(Outcome::Merged(plan)),
+        Ok(ended) => whole(&ended.err),
+        Err(fail) => said(fail),
     };
     let unmerged = ["diff", "--name-only", "--diff-filter=U", "-z"];
     let files = git
@@ -248,29 +394,124 @@ fn merge(git: &Git, repo: &Path, plan: Plan) -> Result<Outcome, String> {
         git.run(repo, &["rev-parse", "--verify", "-q", "MERGE_HEAD"])
             .is_ok()
     };
-    if merging(git) {
+    let stopped = merging(git);
+    if stopped {
         let _ = git.run(repo, &["merge", "--abort"]);
     }
     let same = git
         .run(repo, &["rev-parse", "HEAD"])
         .is_ok_and(|now| now == head);
-    if merging(git) || !same {
+    let folder = &plan.folder;
+    if merging(git) {
         return Err(format!(
-            "the merge stopped and {} could not be put back: run git status there",
-            plan.folder
+            "the merge stopped and {folder} could not be put back: run git status there. git said: {why}"
+        ));
+    }
+    if !same {
+        // A hook can hang after the commit is made.
+        if is_ancestor(git, repo, tip, "HEAD") {
+            return Ok(Outcome::Merged(plan));
+        }
+        return Err(format!(
+            "the merge stopped and HEAD of {folder} moved: run git log and git status there. git said: {why}"
+        ));
+    }
+    let left = take_back(git, repo, tip, result.as_deref()).map_err(|unread| {
+        format!("the merge stopped and {folder} could not be checked ({unread}): run git status there. git said: {why}")
+    })?;
+    if !left.is_empty() {
+        return Err(format!(
+            "the merge stopped, and {folder} has changes now: {}. Look with git status; git restore --source=HEAD --staged --worktree <file> undoes one you do not want. git said: {why}",
+            some_of(&left)
         ));
     }
     if !files.is_empty() {
         return Ok(Outcome::Conflict(plan, files));
     }
-    let why = match fail {
-        Fail::Git(line) if line.is_empty() => "git gave no reason".to_owned(),
-        other => said(other),
+    let next = match why.contains("failed to sign") {
+        true => "fix the signing, or run git config commit.gpgsign false there, then press M. ",
+        false => "",
+    };
+    let why = match why.is_empty() {
+        true => "git gave no reason".to_owned(),
+        false => why,
     };
     Err(format!(
-        "git could not merge: {why}. {} is as it was",
-        plan.folder
+        "{next}git could not merge: {why}. {folder} is as it was"
     ))
+}
+
+/// What git wrote to stderr, as one line.
+fn whole(err: &str) -> String {
+    let lines: Vec<&str> = err
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    lines.join(" ")
+}
+
+/// Undoes what a merge that was stopped left in a checkout that was clean: a
+/// path goes back only when the index and the file both hold what the merge
+/// would have put there. Returns the paths still changed.
+fn take_back(
+    git: &Git,
+    repo: &Path,
+    tip: &str,
+    result: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let staged = list(
+        git,
+        repo,
+        &["diff", "--cached", "--name-only", "--no-renames", "-z"],
+    )?;
+    if !staged.is_empty() {
+        let tree = result.unwrap_or(tip);
+        let other = list(
+            git,
+            repo,
+            &[
+                "diff",
+                "--cached",
+                "--name-only",
+                "--no-renames",
+                "-z",
+                tree,
+            ],
+        )?;
+        let edited = list(git, repo, &["diff", "--name-only", "--no-renames", "-z"])?;
+        let ours: Vec<&str> = (staged.iter())
+            .filter(|p| !other.contains(p) && !edited.contains(p))
+            .map(String::as_str)
+            .collect();
+        for some in ours.chunks(500) {
+            let mut args = vec![
+                "--literal-pathspecs",
+                "restore",
+                "--source=HEAD",
+                "--staged",
+                "--worktree",
+                "--",
+            ];
+            args.extend(some);
+            // What cannot be restored is listed below.
+            let _ = git.run(repo, &args);
+        }
+    }
+    let status = [
+        "status",
+        "--porcelain",
+        "--no-renames",
+        "--untracked-files=all",
+        "--ignore-submodules=none",
+        "-z",
+    ];
+    let left = list(git, repo, &status)?;
+    Ok(left
+        .iter()
+        .filter_map(|l| l.get(3..))
+        .map(str::to_owned)
+        .collect())
 }
 
 #[cfg(test)]
@@ -336,6 +577,7 @@ mod tests {
                 base: Some("main".to_owned()),
                 start: Some(self.start.clone()),
                 expect: expect.map(str::to_owned),
+                into: None,
             }
         }
 
@@ -583,5 +825,335 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert_eq!(rig.state(), before);
+    }
+
+    impl Rig {
+        fn ignore(&self, pattern: &str) {
+            let file = self.repo.join(".git/info/exclude");
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            let mut text = fs::read_to_string(&file).unwrap_or_default();
+            text.push_str(pattern);
+            text.push('\n');
+            fs::write(file, text).unwrap();
+        }
+
+        fn hook(&self, name: &str, body: &str) {
+            let hook = self.repo.join(".git/hooks").join(name);
+            crate::runtime::test_script::write_executable(&hook, format!("#!/bin/sh\n{body}\n"));
+        }
+    }
+
+    /// A git that runs `before` in the shell ahead of the real one.
+    fn wrapped_git(dir: &Path, before: &str) -> Git {
+        let prog = dir.join("wrapped-git");
+        let text = format!("#!/bin/sh\n{before}\nexec git \"$@\"\n");
+        crate::runtime::test_script::write_executable(&prog, &text);
+        Git {
+            prog: prog.into_os_string(),
+            ..Git::default()
+        }
+    }
+
+    fn refusal_of(outcome: Outcome) -> String {
+        match outcome {
+            Outcome::Refused(why) => why,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// What the branch adds or changes, and what the user has there.
+    fn in_the_way(branch: &str, user: &str, ignore: &str, diverge: bool) {
+        let rig = rig();
+        let added = rig.tree.join(branch);
+        fs::create_dir_all(added.parent().unwrap()).unwrap();
+        commit(&rig.tree, branch, "from the task\n");
+        if diverge {
+            commit(&rig.repo, "c.txt", "main\n");
+        }
+        rig.ignore(ignore);
+        let kept = rig.repo.join(user);
+        fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        fs::write(&kept, "mine\n").unwrap();
+        let before = rig.state();
+        let why = rig.refused();
+        assert!(why.contains(user), "{branch} over {user}: {why}");
+        assert!(why.contains("move"), "{why}");
+        assert_eq!(rig.state(), before);
+        assert_eq!(fs::read_to_string(&kept).unwrap(), "mine\n");
+    }
+
+    #[test]
+    fn an_ignored_file_or_folder_the_merge_would_replace_refuses() {
+        for diverge in [false, true] {
+            in_the_way("secret.env", "secret.env", "secret.env", diverge);
+            in_the_way("data", "data/keep", "data/", diverge);
+            in_the_way("data/x", "data", "data", diverge);
+        }
+    }
+
+    #[test]
+    fn a_file_that_appears_after_the_look_is_found_right_before_the_merge() {
+        let rig = rig();
+        commit(&rig.tree, "secret.env", "from the task\n");
+        commit(&rig.repo, "c.txt", "main\n");
+        rig.ignore("secret.env");
+        let plan = rig.plan();
+        let user = rig.repo.join("secret.env");
+        let git = wrapped_git(
+            rig._dir.path(),
+            &format!(
+                "for a; do [ \"$a\" = merge-tree ] && echo mine > '{}'; done",
+                user.display()
+            ),
+        );
+        let why = refusal_of(rig.merge(&git, &plan.tip));
+        assert!(why.contains("secret.env"), "{why}");
+        assert_eq!(fs::read_to_string(user).unwrap(), "mine\n");
+    }
+
+    // The last guard, for a file made while git starts to merge.
+    #[test]
+    fn a_fast_forward_never_overwrites_an_ignored_file() {
+        let rig = rig();
+        commit(&rig.tree, "secret.env", "from the task\n");
+        rig.ignore("secret.env");
+        let plan = rig.plan();
+        let user = rig.repo.join("secret.env");
+        let git = wrapped_git(
+            rig._dir.path(),
+            &format!(
+                "case \"$*\" in *'merge --no-edit'*) echo mine > '{}';; esac",
+                user.display()
+            ),
+        );
+        refusal_of(rig.merge(&git, &plan.tip));
+        assert_eq!(fs::read_to_string(user).unwrap(), "mine\n");
+    }
+
+    #[test]
+    fn a_worktree_off_the_branch_with_later_commits_refuses() {
+        for detach in [true, false] {
+            let rig = rig();
+            match detach {
+                true => run(&rig.tree, &["switch", "-q", "--detach"]),
+                false => run(&rig.tree, &["switch", "-q", "-c", "side"]),
+            };
+            commit(&rig.tree, "later.txt", "later\n");
+            let why = rig.refused();
+            assert!(why.contains(rig.tree.to_str().unwrap()), "{why}");
+            assert!(why.contains("git switch task/1-a"), "{why}");
+            assert!(why.contains("git merge "), "{why}");
+        }
+        // Behind the branch, nothing is left out.
+        let rig = rig();
+        run(&rig.tree, &["switch", "-q", "--detach", &rig.start]);
+        rig.plan();
+    }
+
+    #[test]
+    fn a_hook_past_the_limit_takes_back_only_what_the_merge_put_there() {
+        let rig = rig();
+        commit(&rig.repo, "c.txt", "main\n");
+        rig.hook("pre-merge-commit", "exec sleep 5");
+        let plan = rig.plan();
+        let before = rig.state();
+        let git = Git {
+            add: std::time::Duration::from_secs(1),
+            ..Git::default()
+        };
+        let why = refusal_of(rig.merge(&git, &plan.tip));
+        assert!(why.contains("as it was"), "{why}");
+        assert_eq!(rig.state(), before);
+        assert!(!rig.repo.join("b.txt").exists());
+    }
+
+    #[test]
+    fn what_a_stopped_merge_leaves_behind_is_named_and_not_reset() {
+        let rig = rig();
+        commit(&rig.repo, "c.txt", "main\n");
+        rig.hook(
+            "pre-merge-commit",
+            "echo hook > c.txt; echo hook > made.txt; exec sleep 5",
+        );
+        let plan = rig.plan();
+        let git = Git {
+            add: std::time::Duration::from_secs(1),
+            ..Git::default()
+        };
+        let why = refusal_of(rig.merge(&git, &plan.tip));
+        assert!(!why.contains("as it was"), "{why}");
+        for part in ["c.txt", "made.txt", "git status", "git restore"] {
+            assert!(why.contains(part), "{part}: {why}");
+        }
+        assert!(!why.contains("reset"), "{why}");
+        assert_eq!(
+            fs::read_to_string(rig.repo.join("c.txt")).unwrap(),
+            "hook\n"
+        );
+        assert!(rig.repo.join("made.txt").exists());
+        assert!(!rig.repo.join("b.txt").exists());
+    }
+
+    #[test]
+    fn an_abort_that_fails_says_the_checkout_was_not_put_back() {
+        let rig = rig();
+        commit(&rig.repo, "c.txt", "main\n");
+        rig.hook("pre-merge-commit", "exit 1");
+        let plan = rig.plan();
+        let git = wrapped_git(
+            rig._dir.path(),
+            "case \"$*\" in *'merge --abort'*) exit 1;; esac",
+        );
+        let why = refusal_of(rig.merge(&git, &plan.tip));
+        assert!(why.contains("could not be put back"), "{why}");
+    }
+
+    #[test]
+    fn a_hook_that_hangs_after_the_merge_commit_still_reports_the_merge() {
+        let rig = rig();
+        commit(&rig.repo, "c.txt", "main\n");
+        rig.hook("post-merge", "exec sleep 5");
+        let plan = rig.plan();
+        let git = Git {
+            add: std::time::Duration::from_secs(1),
+            ..Git::default()
+        };
+        assert_eq!(rig.merge(&git, &plan.tip), Outcome::Merged(plan));
+    }
+
+    #[test]
+    fn merge_ff_only_on_a_diverged_base_says_how_to_go_on() {
+        let rig = rig();
+        commit(&rig.repo, "c.txt", "main\n");
+        let plan = rig.plan();
+        run(&rig.repo, &["config", "merge.ff", "only"]);
+        let why = rig.refused();
+        assert!(
+            why.contains("merge.ff") && why.contains("git rebase main"),
+            "{why}"
+        );
+        let why = refusal_of(rig.merge(&Git::default(), &plan.tip));
+        assert!(why.contains("git rebase main"), "{why}");
+    }
+
+    #[test]
+    fn a_signing_failure_keeps_its_whole_message_and_names_the_way_out() {
+        let rig = rig();
+        commit(&rig.repo, "c.txt", "main\n");
+        let signer = rig._dir.path().join("no-gpg");
+        crate::runtime::test_script::write_executable(
+            &signer,
+            "#!/bin/sh\necho 'first line of the signer' >&2\necho 'the key is locked' >&2\nexit 1\n",
+        );
+        run(&rig.repo, &["config", "commit.gpgsign", "true"]);
+        run(
+            &rig.repo,
+            &["config", "gpg.program", signer.to_str().unwrap()],
+        );
+        let plan = rig.plan();
+        let before = rig.state();
+        let why = refusal_of(rig.merge(&Git::default(), &plan.tip));
+        for part in [
+            "failed to sign",
+            "the key is locked",
+            "commit.gpgsign false",
+        ] {
+            assert!(why.contains(part), "{part}: {why}");
+        }
+        assert_eq!(rig.state(), before);
+    }
+
+    #[test]
+    fn merge_ff_false_needs_an_identity_before_anything_is_touched() {
+        let rig = rig();
+        let plan = rig.plan();
+        for (key, value) in [
+            ("merge.ff", "false"),
+            ("user.useConfigOnly", "true"),
+            ("user.name", ""),
+            ("user.email", ""),
+        ] {
+            run(&rig.repo, &["config", key, value]);
+        }
+        let why = refusal_of(rig.merge(&Git::default(), &plan.tip));
+        assert!(
+            why.starts_with("fatal") || why.contains("git config --global"),
+            "{why}"
+        );
+        assert!(why.contains("git config --global user.email"), "{why}");
+    }
+
+    #[test]
+    fn a_base_named_after_a_remote_that_is_gone_means_the_local_branch() {
+        let rig = rig();
+        let ask = Ask {
+            base: Some("origin/main".to_owned()),
+            ..rig.ask(None)
+        };
+        let made = bring(&Git::default(), &rig.repo, &ask);
+        assert!(matches!(made, Outcome::Ready(_)), "{made:?}");
+    }
+
+    #[test]
+    fn a_checkout_that_switched_since_the_question_is_asked_again() {
+        let rig = rig();
+        let shown = rig.plan();
+        run(&rig.repo, &["switch", "-q", "-c", "other"]);
+        let ask = Ask {
+            base: None,
+            into: Some(shown.target.clone()),
+            ..rig.ask(Some(&shown.tip))
+        };
+        match bring(&Git::default(), &rig.repo, &ask) {
+            Outcome::Moved(plan) => assert_eq!(plan.target, "other"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(run(&rig.repo, &["rev-parse", "HEAD"]), rig.start);
+    }
+
+    #[test]
+    fn a_dirty_submodule_counts_even_when_the_config_hides_it() {
+        let rig = rig();
+        let sub = rig._dir.path().join("lib");
+        fs::create_dir(&sub).unwrap();
+        run(&sub, &["init", "-q"]);
+        run(&sub, &["config", "user.name", "Test User"]);
+        run(&sub, &["config", "user.email", "test@example.invalid"]);
+        run(&sub, &["config", "commit.gpgsign", "false"]);
+        commit(&sub, "s.txt", "s\n");
+        let allow = "protocol.file.allow=always";
+        run(
+            &rig.repo,
+            &[
+                "-c",
+                allow,
+                "submodule",
+                "add",
+                "-q",
+                sub.to_str().unwrap(),
+                "lib",
+            ],
+        );
+        run(&rig.repo, &["commit", "-q", "-m", "lib"]);
+        run(&rig.repo, &["config", "diff.ignoreSubmodules", "all"]);
+        fs::write(rig.repo.join("lib/s.txt"), "edited\n").unwrap();
+        let why = rig.refused();
+        assert!(why.contains("uncommitted"), "{why}");
+    }
+
+    #[test]
+    fn a_conflicting_name_with_control_characters_is_written_out() {
+        let rig = rig();
+        let name = "a\u{1b}[31m.txt";
+        commit(&rig.tree, name, "from the task\n");
+        commit(&rig.repo, name, "from main\n");
+        let plan = rig.plan();
+        match rig.merge(&Git::default(), &plan.tip) {
+            Outcome::Conflict(_, files) => {
+                assert!(!files[0].contains('\u{1b}'), "{files:?}");
+                assert!(files[0].contains(".txt"), "{files:?}");
+            }
+            other => panic!("{other:?}"),
+        }
     }
 }
