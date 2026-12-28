@@ -12,6 +12,7 @@ baseline.
 
 ### Added
 
+- **A chat can read the task board.** With the new **Board** switch of the Tools tab (`board = true` in `[ai.tools]`, off by default), the `board_read` tool gives a chat the tasks of its folder's board: state, notes, branch, dependencies, what is blocked and the agents of each. It only reads, works with the board closed, asks first on a cloud engine, and holds auto-run as a GitHub read does, because task text can come from a cloned repository. Workers and the coordinator never get it (#929).
 - **A running command shows what it is doing.** Under the `run_command` call the chat shows how long the command has run and its last 5 lines, cleaned and redacted like the result, without a pane. The quit question names a command that is running, and a cancelled one says it was stopped. What the model receives does not change.
 
 ### Fixed
