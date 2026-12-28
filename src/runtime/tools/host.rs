@@ -906,7 +906,7 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
     let mut checked: Result<Call, Cow<'static, str>> = match (&call, closed(&scope, &call)) {
         // Local only: a turn that was started with the family still listed
         // gets a visible refusal, and `gh` never runs.
-        (Call::Github(_), _) if host.local_only.load(Ordering::Relaxed) => {
+        (Call::Github(_) | Call::GithubWrite(_), _) if host.local_only.load(Ordering::Relaxed) => {
             Err(crate::core::ai::config::GITHUB_OFF_LOCAL_ONLY.into())
         }
         (Call::External { .. }, _) if cloud_server.is_some() => {
@@ -947,6 +947,8 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
     // the answer is remembered under. A GitHub read or a draft: the reason
     // of a decline made earlier in this turn.
     let mut github_plan = None;
+    // A GitHub write: the frozen text the ask shows, the only one sent.
+    let mut github_write = None;
     let mut github_keys = None;
     let mut declined = None;
     // A write over a template that is on disk tells what it holds, so it asks
@@ -1192,6 +1194,17 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                 }
                 Err(why) => checked = Err(why.into()),
             },
+            // Every write asks, whatever was answered before: nothing of the
+            // answer is remembered.
+            (Call::GithubWrite(write), _, _) => {
+                match github::post::prepare(&host, &scope, write, &restored).await {
+                    Ok(ready) => {
+                        ask = Some(ApprovalAsk::GithubWrite(ready.review.clone()));
+                        github_write = Some(ready);
+                    }
+                    Err(why) => checked = Err(why.into()),
+                }
+            }
             // One decline per turn, as the GitHub consent has it; every
             // other call asks.
             (Call::IssueDraft(_), locality, _) => {
@@ -1461,7 +1474,7 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                 {
                     cloud_server_refusal(&host, &scope, &call)
                 }
-                Call::Github(_)
+                Call::Github(_) | Call::GithubWrite(_)
                     if decision == Decision::Sent && host.local_only.load(Ordering::Relaxed) =>
                 {
                     Some(crate::core::ai::config::GITHUB_OFF_LOCAL_ONLY.to_owned())
@@ -1469,7 +1482,9 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                 _ => None,
             };
             match (decision, call) {
-                (_, Call::External { .. } | Call::Github(_)) if late.is_some() => {
+                (_, Call::External { .. } | Call::Github(_) | Call::GithubWrite(_))
+                    if late.is_some() =>
+                {
                     let text = late.unwrap_or_default();
                     ended(ToolStatus::Denied, format!("denied: {text}"), &text)
                 }
@@ -1581,6 +1596,22 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                     Some(planned) => github::run(&host, &scope, &gh, planned).await,
                     None => ended(ToolStatus::Error, CANCELLED.to_owned(), CANCELLED),
                 },
+                // Only the user's `y` sends, and only what the ask showed.
+                (Decision::Sent, Call::GithubWrite(_)) => match github_write.take() {
+                    Some(ready) => github::post::send(&host, &scope, ready, id).await,
+                    None => ended(ToolStatus::Error, CANCELLED.to_owned(), CANCELLED),
+                },
+                (
+                    Decision::Standing
+                    | Decision::SentNotRun(_)
+                    | Decision::Typed(_)
+                    | Decision::Unprompted,
+                    Call::GithubWrite(_),
+                ) => ended(
+                    ToolStatus::Denied,
+                    format!("denied: {NOT_APPROVED}"),
+                    NOT_APPROVED,
+                ),
                 // The `y` was the user's; the app holds the draft and opens
                 // the form when the turn ends. No `gh` runs for it.
                 (Decision::Sent, Call::IssueDraft(_)) => {
@@ -1730,6 +1761,8 @@ mod git_tests;
 mod github_run_tests;
 #[cfg(test)]
 mod github_tests;
+#[cfg(test)]
+mod github_write_tests;
 #[cfg(test)]
 mod issue_draft_tests;
 #[cfg(test)]

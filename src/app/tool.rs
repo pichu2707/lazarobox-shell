@@ -382,6 +382,7 @@ impl App {
             | ApprovalAsk::GitBranchDelete { .. }
             | ApprovalAsk::GitRemote(_)
             | ApprovalAsk::Commit(_)
+            | ApprovalAsk::GithubWrite(_)
             | ApprovalAsk::Batch(_)
             | ApprovalAsk::Screen { .. }
             | ApprovalAsk::Consent { .. }
@@ -509,6 +510,7 @@ impl App {
         let batch = match &ask {
             ApprovalAsk::Batch(review) => Some(review.clone()),
             ApprovalAsk::Commit(commit) => Some(commit.review().clone()),
+            ApprovalAsk::GithubWrite(write) => Some(write.review().clone()),
             ApprovalAsk::Screen {
                 review: Some(screen),
                 ..
@@ -868,6 +870,7 @@ impl App {
         let batch = match approval.ask() {
             ApprovalAsk::Batch(review) => Some(review.clone()),
             ApprovalAsk::Commit(commit) => Some(commit.review().clone()),
+            ApprovalAsk::GithubWrite(write) => Some(write.review().clone()),
             _ => None,
         };
         chat.set_armed_at(Some(clock + approval.ask().arm_delay()));

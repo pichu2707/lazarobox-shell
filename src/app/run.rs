@@ -244,6 +244,7 @@ impl App {
             approval.ask(),
             ApprovalAsk::Batch(_)
                 | ApprovalAsk::Commit(_)
+                | ApprovalAsk::GithubWrite(_)
                 | ApprovalAsk::Folder { .. }
                 | ApprovalAsk::GithubGrant { .. }
                 | ApprovalAsk::ResumeRun
@@ -285,14 +286,17 @@ impl App {
     /// `y`: a run types the command; a read (or another tool) is allowed. Only
     /// when the prompt shows the whole path or command: a partly hidden text
     /// is never approved. The prompt stays, and `n` still denies.
-    fn approve(&mut self, id: PaneId) -> Vec<Effect> {
+    pub(super) fn approve(&mut self, id: PaneId) -> Vec<Effect> {
         let is_batch = (self.panes.get(&id))
             .and_then(PaneState::chat_state)
             .and_then(|chat| chat.approvals().pending())
             .is_some_and(|approval| {
                 matches!(
                     approval.ask(),
-                    ApprovalAsk::Batch(_) | ApprovalAsk::Commit(_) | ApprovalAsk::Screen { .. }
+                    ApprovalAsk::Batch(_)
+                        | ApprovalAsk::Commit(_)
+                        | ApprovalAsk::GithubWrite(_)
+                        | ApprovalAsk::Screen { .. }
                 )
             });
         // Defence in depth: a batch is answered only by its review, behind the
@@ -1118,7 +1122,10 @@ impl App {
                 })
             }
             // The review view draws a batch; it has no overlay.
-            ApprovalAsk::Batch(_) | ApprovalAsk::Commit(_) | ApprovalAsk::Screen { .. } => None,
+            ApprovalAsk::Batch(_)
+            | ApprovalAsk::Commit(_)
+            | ApprovalAsk::GithubWrite(_)
+            | ApprovalAsk::Screen { .. } => None,
             // The app answers a note on its own: no overlay.
             ApprovalAsk::MemoryNote(_) => None,
             // The label and the change were made one clean line when asked.

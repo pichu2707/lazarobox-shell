@@ -511,7 +511,9 @@ async fn the_question_flags_an_origin_url_that_changed_since_the_last_y() {
     assert!(!asked_remote(&first).changed);
     assert_eq!(asked_remote(&first).command(), r.url());
     // The same repo under another spelling the policy accepts: the user is told.
-    let moved = format!("ssh://git@scratch.invalid:22{}", r.bare.display());
+    // Not a longer one: a question refuses a URL it cannot show whole, and the
+    // path of the worktree is in this one.
+    let moved = format!("ssh://scratch.invalid{}", r.bare.display());
     sh(&r.w.proj, &["remote", "set-url", "origin", &moved]);
     let second = yes();
     let out = r.call(&second).await;

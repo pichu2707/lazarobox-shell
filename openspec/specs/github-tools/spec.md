@@ -2,14 +2,14 @@
 
 ## Purpose
 
-Three read-only tools, `gh_issue_list`, `gh_issue_view` and `gh_pr_view`, let the chat read the issues and pull requests of the repository of its folder. They are off by default. Two things turn them on: a menu toggle, or a grant the user gives in one chat with `/github` (the command and the dialog are in chat-pane). Part of Goal #543. Tags: [auto] = `cargo test` (fake `gh`, fake clock, `TestBackend`); [manual] = real machine with a real `gh`.
+Read-only tools, `gh_issue_list`, `gh_issue_view`, `gh_pr_view` and `gh_project_list`, let the chat read the issues and pull requests of the repository of its folder. They are off by default. Two things turn them on: a menu toggle, or a grant the user gives in one chat with `/github` (the command and the dialog are in chat-pane). `gh_issue_comment` writes, one approved text at a time (see The writes). Part of Goal #543. Tags: [auto] = `cargo test` (fake `gh`, fake clock, `TestBackend`); [manual] = real machine with a real `gh`.
 
-Terms: "GitHub read" = a call of one of the three tools after the arguments passed validation. "Origin" = the git remote named `origin` of the chat's folder. "Local engine" and "cloud engine" are as in agent-tools, with one difference: in these tools an Ollama model whose name ends in `-cloud` counts as a cloud engine. "Turn" = one user message and everything until the final answer.
+Terms: "GitHub read" = a call of one of the read tools after the arguments passed validation. "Origin" = the git remote named `origin` of the chat's folder. "Local engine" and "cloud engine" are as in agent-tools, with one difference: in these tools an Ollama model whose name ends in `-cloud` counts as a cloud engine. "Turn" = one user message and everything until the final answer.
 
 ## Requirements
 
 ### Requirement: The three tools
-There MUST be exactly three GitHub tools. `gh_issue_list` takes an optional `state` (`open`, `closed` or `all`, default `open`) and an optional `limit` (a whole number, capped), and returns for each issue its number, title, state and labels. `gh_issue_view` takes `number` (a positive whole number) and an optional boolean `comments` (default `false`), and returns the title, state, author, labels and body of the issue; the comments MUST be included only when `comments` is `true`, so the option is visible in the call row. `gh_pr_view` takes `number` and returns a card: title, state, description, head and base branch, the changed files with their added and removed line counts, and the check results. `gh_pr_view` MUST NOT return a diff or any patch text and has no option for one. No tool has a free-text search argument, an author, a label or a repository argument. An unknown or extra argument, a missing or mistyped one, a number that is zero, negative or over the cap, and a duplicate key MUST each return an error result and run nothing. There MUST be no GitHub write tool, and the test that no `git_push` tool exists MUST stay.
+There MUST be exactly the read tools named here and, besides them, the writes of The writes. `gh_issue_list` takes an optional `state` (`open`, `closed` or `all`, default `open`) and an optional `limit` (a whole number, capped), and returns for each issue its number, title, state and labels. `gh_issue_view` takes `number` (a positive whole number) and an optional boolean `comments` (default `false`), and returns the title, state, author, labels and body of the issue; the comments MUST be included only when `comments` is `true`, so the option is visible in the call row. `gh_pr_view` takes `number` and returns a card: title, state, description, head and base branch, the changed files with their added and removed line counts, and the check results. `gh_pr_view` MUST NOT return a diff or any patch text and has no option for one. No tool has a free-text search argument, an author, a label or a repository argument. An unknown or extra argument, a missing or mistyped one, a number that is zero, negative or over the cap, and a duplicate key MUST each return an error result and run nothing. No other verb exists: `gh_pr_merge`, `gh_issue_close`, `gh_api` and the like MUST be unknown tools with every family on.
 
 #### Scenario: Issue list [auto]
 - GIVEN a fake `gh` with three open issues and the tools on
@@ -308,6 +308,35 @@ The status of each is `error`, except a declined consent, which is `denied`.
 - GIVEN a user message `please enable the github tools`
 - WHEN it is sent
 - THEN no dialog opens, no grant exists and the tool list is unchanged
+
+### Requirement: The writes
+`gh_issue_comment` (`number`, `body`) comments on an issue or a pull request of the repository of `origin`. It MUST be offered, parsed and executed only while the GitHub family and the Write family are both on, never to a worker or the coordinator, and MUST be refused in local-only mode, at the call and again after the user's `y`.
+
+Every call MUST ask, on every engine and in every mode. Only an unmodified lowercase `y` MUST accept, after every row was drawn and the review delay passed; no mode, standing consent or earlier answer MUST stand for it. The question MUST show the repository, whether it is public or that this is unknown, whether the number is an issue or a pull request with its state and title (a number that cannot be read opens no question), whether GitHub text was read in the chat, the logins and teams the text mentions, the personal data restored for the call, and the whole text. Every character that takes no width on screen MUST be written as its code, but for up to 3 marks on a letter and the parts of a Hangul syllable, and every row of a text MUST start with a mark that no row of the question has. The bytes sent MUST be the ones of the question, on the stdin of a fixed `gh` command.
+
+A body that is empty or over 16 KiB MUST be an error for the model. A text with a secret MUST be refused before the question, naming its kind and never the secret; the search looks through characters with no width and through character references. What only may be a secret MUST add a warning; only a whole placeholder (`<...>`, `${...}`, `{{...}}`), the word of a type or a small token count passes in silence. The visibility MUST be read again after the `y` to a comment, and nothing is sent when more people can read the repository or it cannot be told any more. A repository that has another name now, and an `origin` with more than one url, MUST be refused.
+
+A result MUST give the link only when it is one of this repository and number. Any other end MUST say either that nothing was sent, only on an answer that proves it, or that it may have been sent and where to look. A write MUST NOT be tried again by lazarobox. What `gh` printed is shown to the user only.
+
+#### Scenario: What is shown is what is sent [auto]
+- GIVEN a body with a carriage return, a zero-width space and blanks at the end
+- WHEN the user reads it all and presses `y`
+- THEN the question showed each of them and `gh` got the same bytes on stdin
+
+#### Scenario: No other answer sends [auto]
+- GIVEN a chat in `run`
+- WHEN the ask is answered by anything but the user's `y`
+- THEN the result is `denied` and `gh` sent nothing
+
+#### Scenario: A secret [auto]
+- GIVEN a body with a GitHub token
+- WHEN the call is dispatched
+- THEN it is refused as `a GitHub token` with no question, `gh` is not started, and no text holds the token
+
+#### Scenario: Unknown end [auto]
+- GIVEN a `gh` that does not answer in time, or fails with a server error, or a turn cancelled while it sends
+- WHEN the call ends
+- THEN the user is told that it may have been sent and where to look, and `gh` ran once
 
 ### Requirement: No content in logs
 GitHub arguments, results, issue text, comments and repository names from tool results MUST NOT be written to any log, trace, panic message or error text, extending agent-tools (No content in logs).

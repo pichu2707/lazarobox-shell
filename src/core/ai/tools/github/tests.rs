@@ -312,8 +312,18 @@ fn no_github_tool_is_listed_unless_the_family_is_in_the_set() {
         );
     }
     let with = names_in(every_family_but_github().with(Family::Github));
-    let only: Vec<&String> = with.iter().filter(|n| n.starts_with("gh_")).collect();
-    assert_eq!(only, NAMES);
+    let gh = |list: &[String]| -> Vec<String> {
+        let names = list.iter().filter(|n| n.starts_with("gh_"));
+        names.cloned().collect()
+    };
+    // The write comes with `Write` only (#543).
+    let mut both = NAMES.to_vec();
+    both.push("gh_issue_comment");
+    assert_eq!(gh(&with), both);
+    let read_only = every_family_but_github()
+        .without(Family::Write)
+        .with(Family::Github);
+    assert_eq!(gh(&names_in(read_only)), NAMES);
     // The rest of the list is the list without the family, in the same order.
     let rest: Vec<String> = with
         .iter()
