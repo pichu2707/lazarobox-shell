@@ -10,8 +10,13 @@ baseline.
 
 ## [Unreleased]
 
+### Changed
+
+- **The board's footer names `h hand off` at 80 columns.** `y approve · n deny` is now `y/n answer`.
+
 ### Added
 
+- **`M` on the task board merges a finished task's branch.** It asks first, with the branches, the folder and the number of commits, checks everything again on that commit, and refuses with the next step on uncommitted changes, an operation in progress, the wrong branch or a running agent. A conflict leaves the checkout as it was and names the files. The task then moves to `done` as with `R`.
 - **A running command shows what it is doing.** Under the `run_command` call the chat shows how long the command has run and its last 5 lines, cleaned and redacted like the result, without a pane. The quit question names a command that is running, and a cancelled one says it was stopped. What the model receives does not change.
 
 ### Fixed

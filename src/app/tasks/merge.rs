@@ -93,30 +93,36 @@ impl App {
         let unread = found.iter().filter(|(_, f)| *f == Found::Unread).count();
         let line = summary(&verdicts, unread, manual, merge::elsewhere_line(found));
         let changes: Vec<_> = verdicts.into_iter().filter(|(_, v)| v.changes()).collect();
-        for (id, _) in changes
-            .iter()
-            .filter(|(_, v)| v.state == Some(TaskState::Done))
-        {
-            self.offer(*id);
-        }
         let effects = if changes.is_empty() {
             Vec::new()
         } else {
             if let Some(board) = self.tasks.as_mut() {
                 board.merge_line.clone_from(&line);
             }
-            self.save_with(move |store, now| {
-                for (id, verdict) in &changes {
-                    if let Some(task) = store.tasks.iter_mut().find(|t| t.id == *id) {
-                        merge::apply(task, verdict);
-                        task.updated = now;
-                    }
-                }
-                Ok(None)
-            })
+            self.apply_verdicts(changes)
         };
         self.notice = line.or(self.notice.take());
         effects
+    }
+
+    /// Saves what the verdicts change, as one save, and offers the cleanup of
+    /// each task that becomes done.
+    pub(super) fn apply_verdicts(&mut self, changes: Vec<(TaskId, Verdict)>) -> Vec<Effect> {
+        for (id, _) in changes
+            .iter()
+            .filter(|(_, v)| v.state == Some(TaskState::Done))
+        {
+            self.offer(*id);
+        }
+        self.save_with(move |store, now| {
+            for (id, verdict) in &changes {
+                if let Some(task) = store.tasks.iter_mut().find(|t| t.id == *id) {
+                    merge::apply(task, verdict);
+                    task.updated = now;
+                }
+            }
+            Ok(None)
+        })
     }
 }
 

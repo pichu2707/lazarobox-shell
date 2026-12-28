@@ -209,7 +209,7 @@ pub fn finish_lines(branch: &str, project: &str, width: usize) -> Vec<String> {
     }
     let mut lines = Vec::new();
     if fits {
-        lines.extend(indented("not merged. In a shell pane, run:"));
+        lines.extend(indented("not merged. Press M, or in a shell pane run:"));
         let last = rows.len() - 1;
         lines.extend(rows.iter().enumerate().map(|(n, row)| {
             let more = if n < last { " \\" } else { "" };
@@ -218,7 +218,7 @@ pub fn finish_lines(branch: &str, project: &str, width: usize) -> Vec<String> {
         lines.extend(indented(tail));
     } else {
         let words = format!(
-            "not merged. In a shell in the project's folder, run git merge with this task's branch, {tail}"
+            "not merged. Press M, or in a shell in the project's folder run git merge with this task's branch, {tail}"
         );
         lines.extend(indented(&words));
     }

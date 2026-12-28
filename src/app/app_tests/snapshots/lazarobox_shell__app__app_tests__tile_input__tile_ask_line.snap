@@ -30,5 +30,5 @@ no tasks · + creates one                ┏ #900 q  ! waiting ━━━━━�
                                         ┃waiting 2s                                                                                        ┃
                                         ┃y read · n deny · i type · Enter chat                                                             ┃
                                         ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
-keys go to #900 · 1 agents · 1 live · 1 waiting: p · i type · y approve · n deny · Enter open · g its tab · h hand off · Esc back
+keys go to #900 · 1 agents · 1 live · 1 waiting: p · i type · y/n answer · h hand off · Enter open · g its tab · Tab tasks · Esc back
  ◐ TASKS  /launch                                                                   ▰▰▰━━━━━ ⠋ thinking llama3:8b 2s  ollama › llama3:8b

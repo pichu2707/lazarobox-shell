@@ -27,6 +27,7 @@ use crate::core::tasks::{
 use std::{cell::RefCell, collections::VecDeque};
 use unicode_width::UnicodeWidthStr;
 
+mod bring;
 mod cleanup;
 mod deps;
 mod launch;
@@ -41,7 +42,7 @@ mod usage;
 pub(crate) use launch::{Mark, Opening};
 
 /// What a refused or unbound key says.
-const KEYS_LINE: &str = "tasks: + new, r rename, m move, d delete, b waits on, s worktree, a agent, x stop, c cleans up, v result, h hands a result over, R checks merges, Tab tiles, o chat, z its size, i type, y/n answer, p goes to the next agent that needs you, a number goes to its task, Enter opens the agent, g goes to its tab, Up/Down select, Esc Esc closes";
+const KEYS_LINE: &str = "tasks: + new, r rename, m move, d delete, b waits on, s worktree, a agent, x stop, M merges a finished branch, c cleans up, v result, h hands a result over, R checks merges, Tab tiles, o chat, z its size, i type, y/n answer, p goes to the next agent that needs you, a number goes to its task, Enter opens the agent, g goes to its tab, Up/Down select, Esc Esc closes";
 const CYCLE_FOUND: &str = "dependency cycle found; remove an edge with b";
 const SAVING: &str = "tasks: saving; try again in a moment";
 const READING: &str = "tasks: still reading the tasks";
@@ -154,6 +155,8 @@ enum Mode {
     /// The confirmation of removing the worktree of this done task.
     /// With the time before which it takes no key, for one the board opened.
     Clean(TaskId, Option<Instant>),
+    /// The merge of this task's branch, from its look to its answer.
+    Bring(TaskId, bring::Step),
     /// The picker of what this task waits on: its row, and the blockers chosen.
     Deps(TaskId, usize, Vec<TaskId>),
     /// The confirmation of launching an agent on a task that still waits, for
@@ -649,6 +652,7 @@ impl Board {
                 return Some((line, None));
             }
             Mode::Clean(id, _) => return Some((self.clean_prompt(*id), None)),
+            Mode::Bring(id, step) => return Some((self.bring_prompt(*id, step), None)),
             Mode::Prepare(..) => return Some((prepare::PROMPT.to_owned(), None)),
             Mode::Early(id, _) => return Some((self.early_prompt(*id), None)),
             Mode::Result(id) => return Some((self.result_prompt(*id), None)),
@@ -728,7 +732,7 @@ impl Board {
         }
     }
 
-    fn selected_id(&self) -> Option<TaskId> {
+    pub(crate) fn selected_id(&self) -> Option<TaskId> {
         Some(self.tasks()[self.selected()?].id)
     }
 
@@ -1422,6 +1426,7 @@ impl App {
                 Vec::new()
             }
             TaskGitReply::Merged { seq, found } => self.on_merged(*seq, found),
+            TaskGitReply::Brought { seq, id, outcome } => self.on_brought(*seq, *id, outcome),
             TaskGitReply::Facts { seq, found } => self.on_facts(*seq, found),
             TaskGitReply::Context {
                 pane,
@@ -1445,6 +1450,11 @@ impl App {
                 let checking = |b: &&mut Board| b.checking.map(|c| c.0) == Some(*seq);
                 if let Some(board) = self.tasks.as_mut().filter(checking) {
                     board.checking = None;
+                }
+                if let Some(board) = self.tasks.as_mut()
+                    && matches!(&board.mode, Mode::Bring(_, step) if step.waits_for(*seq))
+                {
+                    board.mode = Mode::Nav;
                 }
                 let cleaning = |b: &&mut Board| b.cleaning.map(|c| c.0) == Some(*seq);
                 self.removals.remove(seq);
@@ -1562,6 +1572,7 @@ impl App {
             Mode::Stop(id, program, pane) => self.on_stop_key((id, program, pane), key, held),
             Mode::Input(aim, field, fresh) => self.on_input_key((aim, field, fresh), key, held),
             Mode::Clean(id, armed) => self.on_clean_key((id, armed), key, held),
+            Mode::Bring(id, step) => self.on_bring_key((id, step), key, held),
             Mode::Deps(id, at, chosen) => self.on_deps_key((id, at, chosen), key, held),
             Mode::Early(id, choice) => self.on_early_key(id, choice, key, held),
             Mode::Result(id) => self.on_result_key(id, key, held),
@@ -1608,7 +1619,7 @@ impl App {
             KeyCode::PageDown | KeyCode::Char(']') if plain => self.scroll_tiles(true, None),
             KeyCode::PageUp | KeyCode::Char('[') if plain => self.scroll_tiles(false, None),
             // A held key opens nothing: its repeats would be typed into it.
-            KeyCode::Char(c @ ('+' | 'r' | 'm' | 'd' | 'b' | 's' | 'a' | 'x' | 'c'))
+            KeyCode::Char(c @ ('+' | 'r' | 'm' | 'M' | 'd' | 'b' | 's' | 'a' | 'x' | 'c'))
                 if plain && !held =>
             {
                 return self.begin(c);
@@ -1624,8 +1635,8 @@ impl App {
     /// `+`, `r`, `m`, `d` or `s`: opens the field, chooser or confirmation, or says
     /// why it cannot.
     fn begin(&mut self, key: char) -> Vec<Effect> {
-        // With a tile picked, `b` is about that agent's task.
-        if key == 'b' && self.tiles_focused() {
+        // With a tile picked, `b` and `M` are about that agent's task.
+        if matches!(key, 'b' | 'M') && self.tiles_focused() {
             let Some(tile) = self.picked_tile() else {
                 return Vec::new();
             };
@@ -1674,6 +1685,10 @@ impl App {
             }
             _ => None,
         };
+        if key == 'M' && refusal.is_none() {
+            let id = task.map(|t| t.id);
+            return id.map_or_else(Vec::new, |id| self.begin_bring(id));
+        }
         if key == 'c' && refusal.is_none() {
             let id = task.map(|t| t.id);
             return id.map_or_else(Vec::new, |id| self.begin_clean(id));

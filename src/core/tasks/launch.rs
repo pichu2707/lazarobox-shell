@@ -104,6 +104,13 @@ pub enum TaskGitCmd {
         live: bool,
         remove: bool,
     },
+    /// Looks at the branch of a task, or merges the commit the user said `y`
+    /// to, in the repo of `cwd`.
+    Bring {
+        seq: u64,
+        cwd: String,
+        ask: super::bring::Ask,
+    },
     /// What these branches changed, read-only, in the repo of `cwd`.
     Facts {
         seq: u64,
@@ -149,6 +156,12 @@ pub enum FactsOutcome {
 /// What the git thread answers.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum TaskGitReply {
+    /// What [`TaskGitCmd::Bring`] found or did.
+    Brought {
+        seq: u64,
+        id: TaskId,
+        outcome: super::bring::Outcome,
+    },
     Sizes {
         seq: u64,
         sizes: Vec<(String, Size)>,

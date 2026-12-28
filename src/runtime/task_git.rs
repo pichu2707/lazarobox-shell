@@ -9,7 +9,7 @@ use std::{
     os::unix::fs::MetadataExt,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Command, ExitStatus, Stdio},
     sync::mpsc,
     time::{Duration, Instant},
 };
@@ -19,7 +19,7 @@ use crate::core::{
     ai::chat::folder::Verdict,
     pty::SpawnSpec,
     tasks::{
-        TaskId,
+        TaskId, bring as bring_core,
         cleanup::{self, Clean, Done, Facts, Running, Tree, exe_under},
         launch::{
             self, FactsOutcome, Probe, Size, TaskGitCmd, TaskGitReply, base_ref, branch_name,
@@ -31,6 +31,7 @@ use crate::core::{
     },
 };
 
+mod bring;
 mod prepare;
 
 /// The longest a `Sizes` command counts, all its folders together; a bigger
@@ -281,7 +282,7 @@ fn seq_of(cmd: &TaskGitCmd) -> u64 {
     match cmd {
         TaskGitCmd::Sizes { seq, .. } | TaskGitCmd::Add { seq, .. } => *seq,
         TaskGitCmd::Merge { seq, .. } | TaskGitCmd::Cleanup { seq, .. } => *seq,
-        TaskGitCmd::Facts { seq, .. } => *seq,
+        TaskGitCmd::Facts { seq, .. } | TaskGitCmd::Bring { seq, .. } => *seq,
         TaskGitCmd::Agents { .. } | TaskGitCmd::Context { .. } => 0,
         TaskGitCmd::Commits { seq, .. } | TaskGitCmd::Prepare { seq, .. } => *seq,
     }
@@ -355,6 +356,14 @@ fn handle(git: &Git, cmd: TaskGitCmd) -> TaskGitReply {
                     .collect();
                 TaskGitReply::Merged { seq, found }
             }
+            Err(reason) => failed(seq, &reason),
+        },
+        TaskGitCmd::Bring { seq, cwd, ask } => match repo_of(Path::new(&cwd)) {
+            Ok(repo) => TaskGitReply::Brought {
+                seq,
+                id: ask.id,
+                outcome: bring::bring(git, &repo, &ask),
+            },
             Err(reason) => failed(seq, &reason),
         },
         TaskGitCmd::Facts { seq, cwd, probes } => match repo_of(Path::new(&cwd)) {
@@ -540,11 +549,11 @@ impl Git {
     }
 
     /// How long a call may run: adding or removing a worktree of 20 GB, or a
-    /// commit with the user's hooks and signing, takes longer than a query.
+    /// commit or merge with the user's hooks and signing, takes longer than a query.
     fn limit(&self, args: &[&str]) -> Duration {
         let slow = args.starts_with(&["worktree", "add"])
             || args.starts_with(&["worktree", "remove"])
-            || args.first() == Some(&"commit");
+            || matches!(args.first(), Some(&("commit" | "merge")));
         [self.query, self.add][usize::from(slow)]
     }
 
@@ -583,7 +592,27 @@ impl Git {
 
 /// Runs `cmd` to its end within `limit`: its output, or why it failed. A
 /// program that outlives its limit is killed.
-fn finish(mut cmd: Command, limit: Duration, cap: Option<u64>) -> Result<Out, Fail> {
+fn finish(cmd: Command, limit: Duration, cap: Option<u64>) -> Result<Out, Fail> {
+    let ended = wait(cmd, limit, cap)?;
+    if !ended.status.success() {
+        return Err(Fail::Git(first_line(&ended.err)));
+    }
+    Ok(Out {
+        text: ended.out.text.trim().to_owned(),
+        capped: ended.out.capped,
+    })
+}
+
+/// A program that ran to its end, whatever its status.
+struct Ended {
+    status: ExitStatus,
+    /// As printed, not trimmed.
+    out: Out,
+    err: String,
+}
+
+/// Runs `cmd` to its end within `limit`; a program that outlives it is killed.
+fn wait(mut cmd: Command, limit: Duration, cap: Option<u64>) -> Result<Ended, Fail> {
     let mut child = cmd.spawn().map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => Fail::Missing,
         _ => Fail::Git(first_line(&e.to_string())),
@@ -606,13 +635,11 @@ fn finish(mut cmd: Command, limit: Duration, cap: Option<u64>) -> Result<Out, Fa
         }
     };
     let read = |rx: mpsc::Receiver<(String, bool)>| rx.recv_timeout(Duration::from_secs(1));
-    if !status.success() {
-        return Err(Fail::Git(first_line(&read(err).unwrap_or_default().0)));
-    }
     let (text, capped) = read(out).unwrap_or_default();
-    Ok(Out {
-        text: text.trim().to_owned(),
-        capped,
+    Ok(Ended {
+        status,
+        out: Out { text, capped },
+        err: read(err).unwrap_or_default().0,
     })
 }
 

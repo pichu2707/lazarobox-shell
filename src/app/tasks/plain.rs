@@ -18,6 +18,7 @@ const NO_COPY: &str = "tasks: nothing to set up: agents work in this folder itse
 const NOTHING_TO_CLEAN: &str = "tasks: nothing to clean up: agents work in this folder itself";
 const WIDEN_FOR_PATH: &str = "tasks: widen the terminal to read the folder";
 const NOTHING_TO_CHECK: &str = "tasks: nothing to check: what agents change is already here";
+const NOTHING_TO_MERGE: &str = "tasks: nothing to merge: what agents change is already here";
 /// The keys of the result line, and what `u` says.
 pub(super) const RESULT_KEYS: &str = "e edits the note, Esc closes";
 pub(super) const NOTHING_TO_READ: &str =
@@ -33,6 +34,7 @@ impl Board {
             (_, 's') if self.plain => NO_COPY,
             (_, 'c') if self.plain => NOTHING_TO_CLEAN,
             (_, 'R') if self.plain => NOTHING_TO_CHECK,
+            (_, 'M') if self.plain => NOTHING_TO_MERGE,
             _ => return None,
         };
         Some(why.to_owned())
@@ -277,7 +279,12 @@ impl App {
     /// What an unbound key says: the keys, but those that do nothing here.
     pub(super) fn keys_line(&self) -> String {
         let plain = self.on_plain();
-        let gone = ["s worktree, ", "c cleans up, ", "R checks merges, "];
+        let gone = [
+            "s worktree, ",
+            "M merges a finished branch, ",
+            "c cleans up, ",
+            "R checks merges, ",
+        ];
         let gone = gone.iter().filter(|_| plain);
         gone.fold(KEYS_LINE.to_owned(), |line, key| line.replace(key, ""))
     }

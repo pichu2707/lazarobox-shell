@@ -21,7 +21,7 @@ const HOME_REPO: &str =
     "tasks: this folder is inside the git repo of your home folder; tasks need a project repo";
 const COMMITTED: &str = "tasks: empty first commit made";
 const HAD_ONE: &str = "tasks: the repo already has a commit";
-const IDENTITY: &str = "set it with git config --global user.name \"Your Name\" and git config --global user.email you@example.com";
+pub(super) const IDENTITY: &str = "set it with git config --global user.name \"Your Name\" and git config --global user.email you@example.com";
 
 /// Makes the first commit of the repo of `cwd`: the line that says what was
 /// made, or why nothing was. The repo of the home folder never gets one.
@@ -56,7 +56,7 @@ fn first_commit(git: &Git, repo: &Path) -> Result<bool, String> {
 }
 
 /// What a git call that failed says.
-fn said(fail: Fail) -> String {
+pub(super) fn said(fail: Fail) -> String {
     match fail {
         Fail::Missing => "git is not installed or not on PATH".to_owned(),
         Fail::Late(s) => format!("git did not finish in {s} s"),

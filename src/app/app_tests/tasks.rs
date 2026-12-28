@@ -2905,7 +2905,7 @@ use crate::core::tasks::{
 };
 
 /// A board on tasks `a` (doing, with a branch) and `b` (no branch).
-fn merge_store() -> Store {
+pub(super) fn merge_store() -> Store {
     let mut store = store(&["a", "b"]);
     let task = &mut store.tasks[0];
     task.state = TaskState::Doing;
@@ -6120,4 +6120,9 @@ fn a_held_key_that_launched_types_nothing_in_the_terminal_agent() {
             assert!(at(&mut a, ms, last).iter().any(wrote), "{label}");
         }
     }
+}
+
+/// A key pressed on the board, past the delay of the hold.
+pub(super) fn press_key(a: &mut App, c: char) -> Vec<Effect> {
+    a.update_settled(key(c))
 }

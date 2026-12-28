@@ -12,7 +12,7 @@ use ratatui::{
     widgets::{Block, BorderType, Clear, Widget},
 };
 
-use crate::core::width::cut_graphemes;
+use crate::core::{ai::chat::wrap::wrap_words, width::cut_graphemes};
 
 use crate::{
     app::{App, Board, PaneView},
@@ -63,14 +63,15 @@ const KEYS_COLUMN: [&str; 15] = [
     "m move",
     "d delete",
 ];
+/// Offered after `Enter open` while the selected task's branch can be merged.
+const KEY_MERGE: &str = "M merge";
 /// The same while the tiles have it.
-const KEYS_TILES: [&str; 11] = [
+const KEYS_TILES: [&str; 10] = [
     "i type",
-    "y approve",
-    "n deny",
+    "y/n answer",
+    "h hand off",
     "Enter open",
     "g its tab",
-    "h hand off",
     "Tab tasks",
     "o chat",
     "0-9 go to #",
@@ -844,12 +845,24 @@ impl<'a> TaskBoard<'a> {
             return self.key_line(area, &line, buf, base);
         }
         let (tasks, tiles) = (self.board.tasks().len(), self.board.tiles_focused());
-        let hints: Vec<&str> = match tiles {
+        let mut hints: Vec<&str> = match tiles {
             true => KEYS_TILES.to_vec(),
             false => (KEYS_COLUMN.into_iter())
                 .filter(|hint| self.board.offers(hint))
                 .collect(),
         };
+        let merges = !tiles
+            && self
+                .board
+                .selected_id()
+                .and_then(|id| self.board.finish_of(id))
+                .is_some();
+        if merges {
+            // `+ new` goes before what can be done from the card too.
+            hints.retain(|h| *h != "+ new");
+            let at = hints.len().min(1);
+            hints.splice(at..at, [KEY_MERGE, "+ new"]);
+        }
         // `y` and `n` here do not answer the chat in sight, whatever it asks:
         // that comes first, and the waiting count is of the others.
         let drawn = self.app.drawn_chat().map(|(chat, _)| AgentKey::Chat(chat));
@@ -926,6 +939,16 @@ impl<'a> TaskBoard<'a> {
         self.board.keep_tails(&live);
         if let Some(lines) = self.board.loadout_view() {
             self.loadout_view(grid, lines, buf, base);
+        } else if let Some(lines) = self.board.bring_panel() {
+            // A board too narrow for tiles asks over its list.
+            let area = if grid.is_empty() { column } else { grid };
+            Clear.render(area, buf);
+            buf.set_style(area, base);
+            let room = usize::from(area.width.saturating_sub(2)).max(1);
+            let rows: Vec<String> = (lines.iter())
+                .flat_map(|line| wrap_words(line, room))
+                .collect();
+            self.loadout_view(area, &rows, buf, base);
         } else {
             self.grid(&view.cells, shown, buf, (base, &shades), source);
             for (area, arrow, out) in [(view.above, '↑', before), (view.below, '↓', after)] {
@@ -2036,9 +2059,16 @@ mod tests {
         assert!(all.contains("0-9 go to # · z chat size"), "{all}");
         let wide = footer_text(none, 9, (true, &KEYS_TILES), 140);
         assert!(
-            wide.contains("Enter open · g its tab · h hand off · Tab tasks"),
+            wide.contains("h hand off · Enter open · g its tab · Tab tasks"),
             "{wide}"
         );
+        // Handing a result over is named on 80 columns, also with one waiting.
+        let waiting = Totals { waiting: 1, ..none };
+        for totals in [none, waiting] {
+            let text = footer_text(totals, 12, (true, &KEYS_TILES), 80);
+            assert!(text.contains("h hand off · "), "{text}");
+            assert!(text.ends_with("Esc back"), "{text}");
+        }
         for tiles in [false, true] {
             for width in 20..=140 {
                 let text = footer_text(none, 9, keys(tiles), width);

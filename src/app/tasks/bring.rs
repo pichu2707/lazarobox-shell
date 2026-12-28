@@ -1,0 +1,263 @@
+//! `M` on the board: a finished task's branch is merged into the branch of
+//! the main checkout. The git thread looks first, the board asks, and only an
+//! unmodified `y` merges the commit it showed; a merged task then moves as
+//! the merge check (`R`) moves it.
+
+use super::*;
+use crate::core::{
+    ai::{chat::approval::ASK_ARM_DELAY, sanitize},
+    tasks::{
+        bring::{self, Ask, Outcome, Plan},
+        merge::{self, Found},
+        stack,
+    },
+};
+
+const CANCELLED: &str = "tasks: merge cancelled; nothing changed";
+const STILL_CHECKING: &str = "tasks: still checking; press y again when the question shows";
+const MERGING: &str = "tasks: merging; wait for it";
+const ASK_KEYS: &str = "tasks: y merges, n or Esc cancels";
+
+/// Where the merge of one task is.
+pub(super) enum Step {
+    /// The look of request `u64` is out.
+    Checking(u64),
+    /// The question; it takes no key before the time, when the branch moved
+    /// under the last one.
+    Ask {
+        plan: Plan,
+        moved: bool,
+        armed: Option<Instant>,
+    },
+    /// The merge of request `u64` is out.
+    Merging(u64),
+    /// Why nothing was merged, until a key.
+    Said(Vec<String>),
+}
+
+impl Step {
+    pub(super) fn waits_for(&self, seq: u64) -> bool {
+        matches!(self, Step::Checking(s) | Step::Merging(s) if *s == seq)
+    }
+}
+
+impl Board {
+    /// The footer line of the merge of task `id`.
+    pub(super) fn bring_prompt(&self, id: TaskId, step: &Step) -> String {
+        let n = id.0;
+        match step {
+            Step::Checking(_) => format!("merge #{n}? checking… · n or Esc cancels"),
+            Step::Ask { .. } => format!("merge #{n}? y merges, n or Esc cancels"),
+            Step::Merging(_) => format!("merging #{n}…"),
+            Step::Said(_) => format!("#{n} was not merged · any key closes"),
+        }
+    }
+
+    /// The rows over the tiles while a merge is asked or was refused.
+    pub fn bring_panel(&self) -> Option<Vec<String>> {
+        let Mode::Bring(id, step) = &self.mode else {
+            return None;
+        };
+        match step {
+            Step::Ask { plan, moved, .. } => {
+                let task = self.tasks().into_iter().find(|t| t.id == *id);
+                let title = task.map_or(String::new(), |t| sanitize::clean(&t.title));
+                Some(bring::question(*id, &title, plan, *moved))
+            }
+            Step::Said(lines) => Some(lines.clone()),
+            Step::Checking(_) | Step::Merging(_) => None,
+        }
+    }
+}
+
+impl App {
+    /// `M` on a task: the look that fills the question, or why there is none.
+    pub(super) fn begin_bring(&mut self, id: TaskId) -> Vec<Effect> {
+        if let Some(why) = self.bring_refusal(id) {
+            self.notice = Some(why);
+            return Vec::new();
+        }
+        self.bring_cmd(id, None)
+    }
+
+    /// What the app itself knows that stops a merge of task `id`.
+    fn bring_refusal(&self, id: TaskId) -> Option<String> {
+        let store = self.tasks.as_ref()?.store()?;
+        let task = store.tasks.iter().find(|t| t.id == id)?;
+        let n = id.0;
+        let working =
+            |t: &Tile| t.task == Some(id) && matches!(t.chip, Chip::Running | Chip::Waiting);
+        let why = if task.state == TaskState::Done {
+            format!("#{n} is already done; c cleans up its worktree")
+        } else if task.branch.is_none() {
+            format!("#{n} has no branch to merge; s creates its worktree")
+        } else if let Some(pr) = task.pr {
+            format!("#{n} has pull request #{pr}; merge it there, then press R")
+        } else if task.extra.contains_key(stack::STACKED_ON) {
+            format!("#{n} is built on another task's branch; merge it by hand")
+        } else if self.live_term(id).is_some() || self.board_tiles().iter().any(working) {
+            format!("#{n}'s agent is still running; let it finish or stop it (x), then M")
+        } else {
+            return None;
+        };
+        Some(format!("tasks: {why}"))
+    }
+
+    /// The command that looks at the branch of `id`, or merges `expect`.
+    fn bring_cmd(&mut self, id: TaskId, expect: Option<String>) -> Vec<Effect> {
+        let Some(board) = self.tasks.as_mut() else {
+            return Vec::new();
+        };
+        let Some(task) = (board.store()).and_then(|s| s.tasks.iter().find(|t| t.id == id)) else {
+            return Vec::new();
+        };
+        let Some(branch) = task.branch.clone() else {
+            return Vec::new();
+        };
+        let start = task.extra.get("start").and_then(Value::as_str);
+        let ask = Ask {
+            id,
+            branch,
+            worktree: task.worktree.clone(),
+            base: task.base.clone(),
+            start: start.map(str::to_owned),
+            expect,
+        };
+        self.board_seq += 1;
+        let (seq, cwd) = (self.board_seq, board.cwd.clone());
+        let step = match ask.expect {
+            None => Step::Checking(seq),
+            Some(_) => Step::Merging(seq),
+        };
+        board.mode = Mode::Bring(id, step);
+        vec![Effect::TaskGit(TaskGitCmd::Bring { seq, cwd, ask })]
+    }
+
+    pub(super) fn on_bring_key(
+        &mut self,
+        (id, step): (TaskId, Step),
+        key: &KeyEvent,
+        held: bool,
+    ) -> Vec<Effect> {
+        if held {
+            return self.keep(Mode::Bring(id, step));
+        }
+        let ctrl_c = key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('c');
+        let yes = (key.code, key.modifiers) == (KeyCode::Char('y'), KeyModifiers::NONE);
+        let no = key.code == KeyCode::Esc || key.code == KeyCode::Char('n') || ctrl_c;
+        match &step {
+            Step::Said(_) => return Vec::new(),
+            Step::Merging(_) => self.notice = Some(MERGING.to_owned()),
+            Step::Checking(_) if yes => self.notice = Some(STILL_CHECKING.to_owned()),
+            Step::Checking(_) => {
+                self.notice = Some(CANCELLED.to_owned());
+                return Vec::new();
+            }
+            Step::Ask { armed, .. } if !ctrl_c && armed.is_some_and(|at| self.now() < at) => {
+                self.notice = Some(crate::app::run::JUST_OPENED.to_owned());
+            }
+            Step::Ask { plan, .. } if yes => {
+                // An agent may have started since the question opened.
+                if let Some(why) = self.bring_refusal(id) {
+                    self.notice = Some(why);
+                    return Vec::new();
+                }
+                let tip = plan.tip.clone();
+                return self.bring_cmd(id, Some(tip));
+            }
+            Step::Ask { .. } if no => {
+                self.notice = Some(CANCELLED.to_owned());
+                return Vec::new();
+            }
+            Step::Ask { .. } => self.notice = Some(ASK_KEYS.to_owned()),
+        }
+        self.keep(Mode::Bring(id, step))
+    }
+
+    /// The answer of the git thread. One nobody waits for any more is only
+    /// told when it changed, or tried to change, the repository.
+    pub(super) fn on_brought(&mut self, seq: u64, id: TaskId, outcome: &Outcome) -> Vec<Effect> {
+        let waiting = self.tasks.as_ref().is_some_and(
+            |b| matches!(&b.mode, Mode::Bring(at, step) if *at == id && step.waits_for(seq)),
+        );
+        let n = id.0;
+        if !waiting {
+            match outcome {
+                Outcome::Merged(plan) => {
+                    self.notice = Some(format!(
+                        "tasks: merged {} into {}; open /tasks and press R",
+                        plan.branch, plan.target
+                    ));
+                }
+                Outcome::Conflict(..) => {
+                    self.notice = Some(format!(
+                        "tasks: #{n} was not merged: it conflicts; nothing changed"
+                    ));
+                }
+                _ => {}
+            }
+            return Vec::new();
+        }
+        let shown = |plan: &Plan| {
+            let home = self.home.as_deref().and_then(|h| h.to_str());
+            Plan {
+                folder: sanitize::visible(&merge::shell_project(&plan.folder, home)),
+                ..plan.clone()
+            }
+        };
+        let step = match outcome {
+            Outcome::Ready(plan) => Step::Ask {
+                plan: shown(plan),
+                moved: false,
+                armed: None,
+            },
+            Outcome::Moved(plan) => Step::Ask {
+                plan: shown(plan),
+                moved: true,
+                armed: Some(self.now() + ASK_ARM_DELAY),
+            },
+            Outcome::Refused(why) => Step::Said(bring::refusal(id, &sanitize::visible(why))),
+            Outcome::Conflict(plan, files) => Step::Said(bring::conflict(id, &shown(plan), files)),
+            Outcome::Merged(plan) => return self.brought(id, plan),
+        };
+        self.keep(Mode::Bring(id, step))
+    }
+
+    /// Task `id` was merged: it moves and is offered its cleanup as after `R`.
+    fn brought(&mut self, id: TaskId, plan: &Plan) -> Vec<Effect> {
+        let Some(board) = self.tasks.as_mut() else {
+            return Vec::new();
+        };
+        board.mode = Mode::Nav;
+        board.finish.retain(|f| f.0 != id);
+        let saving = board.saving;
+        let task = (board.store()).and_then(|s| s.tasks.iter().find(|t| t.id == id));
+        let Some(task) = task else {
+            return Vec::new();
+        };
+        let n = id.0;
+        let mut line = format!("tasks: merged {} into {}", plan.branch, plan.target);
+        let found = Found::Local {
+            tip: plan.tip.clone(),
+            start: Some(plan.start.clone()),
+            ancestor: true,
+            here: None,
+        };
+        let verdict = merge::verdict(task, &found);
+        if task.worktree.is_some() {
+            line.push_str(&format!("; c cleans up #{n}"));
+        }
+        if saving {
+            self.notice = Some(format!("{line}; press R to mark it done"));
+            return Vec::new();
+        }
+        self.notice = Some(line.clone());
+        if !verdict.changes() {
+            return Vec::new();
+        }
+        if let Some(board) = self.tasks.as_mut() {
+            board.merge_line = Some(line);
+        }
+        self.apply_verdicts(vec![(id, verdict)])
+    }
+}

@@ -10189,6 +10189,7 @@ mod app_tests {
     /// The GitHub star prompt (goal #744).
     mod star;
     mod task_brief;
+    mod task_bring;
     mod task_handoff;
     /// Two repositories with the same task numbers in one session.
     mod task_repos;
