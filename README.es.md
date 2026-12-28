@@ -1149,7 +1149,7 @@ write = false      # create_dir, write_file, edit_file, propose_batch
 exec = false       # run_command: comandos de la cadena de herramientas (ver más abajo)
 git = false        # git_status, git_diff, git_log (solo lectura)
 git_write = false  # git_add, git_commit, git_identity_set, git_commit_reauthor y git_branch_delete (escriben; cada una pide tu `y`)
-github = false     # gh_issue_list, gh_issue_view, gh_pr_view y gh_project_list (solo lectura) y, con write = true, gh_issue_comment (ver GitHub)
+github = false     # gh_issue_list, gh_issue_view, gh_pr_view y gh_project_list (solo lectura) y, con write = true, gh_issue_comment y gh_pr_create (ver GitHub)
 issue_draft = true # gh_issue_draft: abre el formulario de Feedback con un borrador (ver Borrador de issue)
 ```
 
@@ -1426,21 +1426,30 @@ Cuatro herramientas de **solo lectura** dejan que el modelo lea los issues y las
 - Se niega con una línea y sin diálogo (`/exec refused: ...`) por las mismas razones que `/write` (con Exec ya activo: `Exec is already on`). `/exec` con texto detrás avisa con `/exec takes no arguments` y deja el texto en el compositor; para enviar un mensaje que empiece por `/exec`, escribe `//exec`.
 - **Con una tecla**: `Ctrl+Space`, luego `x`, abre el mismo diálogo que `/exec` (y `f` el de `/write`; `w` ya es el grupo de ventanas). La tecla nunca concede: solo tu `y` en el diálogo. Se niega con las mismas líneas que el comando, deja intacto el borrador del compositor y, fuera de un chat, avisa de que Exec (o Write) es para paneles de chat.
 
-#### Escribir en GitHub: `gh_issue_comment`
+#### Escribir en GitHub: `gh_issue_comment` y `gh_pr_create`
 
-Una herramienta escribe en GitHub, en tu nombre: `gh_issue_comment` envía un comentario a un issue o a una pull request (`number`, `body`) del repositorio de la carpeta del chat. Solo se ofrece mientras las herramientas de GitHub están activadas (el interruptor o `/github`) **y** el chat puede escribir (el interruptor **Write** o `/write`). Los _workers_ y el coordinador nunca la tienen, y el modo solo local la rechaza. Los motores CLI la reciben como reciben `git_push`: a través de lazarobox, con la misma pregunta. Ninguna herramienta fusiona, cierra, edita, etiqueta, revisa ni publica versiones.
+Dos herramientas escriben en GitHub, en tu nombre, en el repositorio de la carpeta del chat:
 
-Cualquiera puede escribir un issue, y el modelo que lo lee también puede leer tus archivos. Así que un comentario podría sacar algo tuyo, y lo que te protege es que **lees todo el texto antes de que salga**:
+| Herramienta | Qué envía |
+|---|---|
+| `gh_issue_comment` | Un comentario (`body`) en un issue o en una pull request (`number`). |
+| `gh_pr_create` | Una pull request (`title`, `body`, `draft` opcional) desde la rama actual hacia la rama por defecto del repositorio. |
 
-- **Pregunta siempre**, en todos los modos (también `run`) y con cualquier motor. No hay un «siempre», y una `y` anterior nunca vale para la siguiente.
+Solo se ofrecen mientras las herramientas de GitHub están activadas (el interruptor o `/github`) **y** el chat puede escribir (el interruptor **Write** o `/write`). Los _workers_ y el coordinador nunca las tienen, y el modo solo local las rechaza. Los motores CLI las reciben como reciben `git_push`: a través de lazarobox, con la misma pregunta. Ninguna herramienta fusiona, cierra, edita, etiqueta, revisa ni publica versiones.
+
+Cualquiera puede escribir un issue, y el modelo que lo lee también puede leer tus archivos. Así que un comentario o una pull request podría sacar algo tuyo, y lo que te protege es que **lees todo el texto antes de que salga**:
+
+- **Preguntan siempre**, en todos los modos (también `run`) y con cualquier motor. No hay un «siempre», y una `y` anterior nunca vale para la siguiente.
 - **La pregunta muestra el texto entero**, en la misma vista que un lote: `y` sigue bloqueada hasta que todas las líneas han estado en pantalla y han pasado 800 ms. Nombra el repositorio, dice si es público (o que lazarobox no pudo saberlo) y si en este chat se leyó texto de GitHub.
 - **Los caracteres ocultos se escriben** (`<U+202E>`), también un retorno de carro y los espacios raros, y los espacios al final de una línea se cuentan. Lo que se envía es exactamente lo que contenía la pregunta.
 - **Nombra a quién le llega una notificación:** cada `@login` y `@org/team` del texto. Los que están dentro de código también aparecen, aunque GitHub no los avisa.
 - **Un secreto lo detiene antes de la pregunta.** El mismo detector que protege la memoria del proyecto (tokens, claves privadas, contraseñas en una URL o después de `password =`) rechaza el texto y dice de qué tipo es, sin repetirlo. No se envía nada enmascarado. Lo que parece un dato personal o un código largo solo añade un aviso.
 - **El repositorio es siempre `origin`**, como en las lecturas. Si `origin` conserva un nombre que el repositorio ya no usa, la llamada se rechaza, porque la pregunta mostraría un nombre al que el texto no va.
-- **Un cuerpo de más de 16 KiB se rechaza**, nunca se recorta.
+- **Un cuerpo de más de 16 KiB o un título de más de 256 caracteres se rechaza**, nunca se recorta.
 
-Cuando funciona, la fila y el modelo reciben el enlace del comentario. Cuando no, la fila dice cuál de dos cosas pasó: `not sent: ...`, con el motivo (sin sesión, sin permiso, un número que no existe, una conversación bloqueada, sin red), o que el comentario **puede haberse enviado** (sin respuesta en 30 s, un error del servidor, un turno cancelado a mitad), con la dirección donde mirar. lazarobox nunca lo envía otra vez por su cuenta.
+**Una pull request necesita además una rama lista.** El modelo no elige ninguna rama: la de origen es la actual y la de destino es la que GitHub dice que es la rama por defecto. Antes de la pregunta lazarobox consulta a GitHub, y la rechaza con el motivo cuando HEAD está suelto, la rama es la de por defecto o una protegida (los mismos nombres que `git_push`, y las que protege GitHub), la rama no está subida o no está en tu último commit (nombra `git_push`), no tiene commits que le falten al destino, o ya tiene una pull request abierta (da el enlace). La pregunta muestra las dos ramas, el commit, cuántos commits van y los asuntos de los 50 primeros. Después de tu `y` todo se vuelve a leer: si algo cambió, no se envía nada. Si `origin` es un _fork_, la pull request se abre dentro del _fork_, nunca en su repositorio padre.
+
+Cuando funciona, la fila y el modelo reciben el enlace. Cuando no, la fila dice cuál de dos cosas pasó: `not sent: ...`, con el motivo (sin sesión, sin permiso, un número que no existe, una conversación bloqueada, sin red), o que **puede haberse enviado** (sin respuesta en 30 s, un error del servidor, un turno cancelado a mitad), con la dirección donde mirar. lazarobox nunca lo envía otra vez por su cuenta.
 
 #### Borrador de issue: `gh_issue_draft`
 

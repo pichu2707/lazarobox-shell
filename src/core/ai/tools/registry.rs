@@ -47,7 +47,7 @@ pub enum Family {
     /// `memory_note`: the model saves a note of the project memory. Chat
     /// only, like `Pane`: never a worker, never the coordinator.
     Memory,
-    /// `gh_issue_comment` (#543): the writes to GitHub, each one approved by
+    /// `gh_issue_comment` and `gh_pr_create` (#543): the writes to GitHub, each one approved by
     /// the user. It comes with `Github` ([`FamilySet::with`]) and is offered
     /// only while `Write` is on too: reading issues never lets a chat write.
     GithubWrite,

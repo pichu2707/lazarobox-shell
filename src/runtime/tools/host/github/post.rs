@@ -1,10 +1,12 @@
 //! The writes to GitHub in the host (#543). The text is judged and the
 //! repository read before the question; after the user's `y` only the frozen
-//! write of the review is sent, once, with the body on stdin. Every ending
+//! write of the review is sent, once, with the text on stdin. Every ending
 //! says whether something was sent, was not, or may have been: a write is
 //! never tried again by lazarobox.
 
 use std::{io, sync::Arc, time::Duration};
+
+use serde_json::Value;
 
 use super::{
     LOGGED_OUT, Planned, START_FAILED, TIMED_OUT, auth_failure, gh, gh_fed, plan, stderr_notice,
@@ -16,13 +18,26 @@ use crate::{
             engine::{CallId, StreamEvent},
             review::{GithubWriteReview, WriteFacts},
         },
-        tools::github_write::{GhWrite, Left, Visibility, left, read_repo, repo_argv},
+        tools::{
+            diff::escape,
+            git::{
+                check_branch,
+                remote::{check_push_branch, check_sha},
+            },
+            github_write::{
+                GhWrite, Left, Pull, RepoFacts, SUBJECTS_MAX, Visibility, ahead_argv, branch_argv,
+                left, open_argv, open_link, read_repo, repo_argv,
+            },
+        },
     },
     runtime::tools::{
-        host::{Outcome, ToolHost, ToolStatus, TurnScope, ended},
+        git::branch_and_commit,
+        host::{Outcome, ToolHost, ToolStatus, TurnScope, ended, git::locate_git},
         runner::Split,
     },
 };
+
+const MOVED: &str = "not sent: the branch, its commits or the repository changed while the question was open; ask again";
 
 /// A write whose question was built: what runs it, and what the user reads.
 pub(in crate::runtime::tools::host) struct Ready {
@@ -44,10 +59,18 @@ pub(in crate::runtime::tools::host) async fn prepare(
         ));
     }
     let planned = plan(host, scope).await?;
-    let visibility = visibility(host, &planned).await?;
+    let repo = repo_facts(host, &planned).await?;
+    let pull = match write {
+        GhWrite::Comment { .. } => None,
+        GhWrite::PrCreate { .. } => {
+            let base = repo.default_branch.as_deref();
+            Some(pull(host, scope, &planned, base).await?)
+        }
+    };
     let facts = WriteFacts {
         slug: planned.slug.clone(),
-        visibility,
+        visibility: repo.visibility,
+        pull,
         github_read: scope.github_read.load(std::sync::atomic::Ordering::Relaxed),
         restored: restored.to_vec(),
     };
@@ -55,31 +78,138 @@ pub(in crate::runtime::tools::host) async fn prepare(
     Ok(Ready { planned, review })
 }
 
-/// Who can read the repository. An answer that rules the write out refuses
-/// it; any other failure only leaves the question without the fact.
-async fn visibility(host: &ToolHost, planned: &Planned) -> Result<Visibility, String> {
+/// The branches and commits of a new pull request, or why there can be none.
+/// The base is what GitHub says is the default branch; the head is the
+/// current branch, only when GitHub has it at the same commit.
+async fn pull(
+    host: &ToolHost,
+    scope: &TurnScope,
+    planned: &Planned,
+    base: Option<&str>,
+) -> Result<Pull, String> {
     let slug = &planned.slug;
-    let argv = repo_argv(slug);
-    let Ok(split) = gh(host, planned, argv, host.gh.probe_bound, false).await else {
-        return Err(START_FAILED.to_owned());
+    let base = base.filter(|b| check_branch(b).is_ok()).ok_or_else(|| {
+        format!("not sent: could not read the default branch of {slug}; try again")
+    })?;
+    let (head, sha) = head(host, scope).await?;
+    if check_push_branch(&head, &[base]).is_err() || check_sha(&sha).is_err() {
+        return Err(format!(
+            "not sent: {} is the default branch or a protected one; change to a branch of its own first",
+            escape(&head)
+        ));
+    }
+    let (pushed, open, ahead) = tokio::join!(
+        read(host, planned, branch_argv(slug, &head)),
+        read(host, planned, open_argv(slug, &head)),
+        read(host, planned, ahead_argv(slug, base, &sha)),
+    );
+    let pushed = match pushed {
+        Err(NoRead::Missing) => {
+            return Err(format!(
+                "not sent: {head} is not on GitHub yet; push it with git_push first"
+            ));
+        }
+        other => other?,
     };
+    if pushed["sha"].as_str() != Some(sha.as_str()) {
+        return Err(format!(
+            "not sent: {head} on GitHub is not at your last commit; bring them together with git_push (or git_pull) first"
+        ));
+    }
+    if pushed["protected"] != false {
+        return Err(format!("not sent: {head} is a protected branch on GitHub"));
+    }
+    if let Some(url) = open_link(&open?) {
+        // The link goes to the model: only one of this repository does.
+        let any = GhWrite::PrCreate {
+            title: String::new(),
+            body: String::new(),
+            draft: false,
+        };
+        let url = any.link(url, slug).unwrap_or_else(|| any.check_at(slug));
+        return Err(format!(
+            "not sent: {head} already has an open pull request: {url}"
+        ));
+    }
+    let ahead = ahead?;
+    let commits = ahead["ahead"].as_u64().ok_or(NoRead::Failed)?;
+    if commits == 0 {
+        return Err(format!("not sent: {head} has no commits that {base} lacks"));
+    }
+    let subjects = ahead["subjects"].as_array().into_iter().flatten();
+    let subjects = subjects.filter_map(|s| s.as_str().map(str::to_owned));
+    Ok(Pull {
+        subjects: subjects.take(SUBJECTS_MAX).collect(),
+        base: base.to_owned(),
+        head,
+        sha,
+        commits,
+    })
+}
+
+/// The current branch of the chat's folder and its commit.
+async fn head(host: &ToolHost, scope: &TurnScope) -> Result<(String, String), String> {
+    let git = locate_git(&host.gh.path()).ok_or("could not read the current branch")?;
+    match branch_and_commit(&git, &scope.origin, host.home.as_deref()).await {
+        Ok(Some(found)) => Ok(found),
+        Ok(None) => Err("not sent: the folder is on no branch (detached HEAD) or has no commit; change to a branch first".to_owned()),
+        Err(_) => Err("not sent: could not read the current branch".to_owned()),
+    }
+}
+
+/// Why a read before the question gave nothing.
+enum NoRead {
+    /// GitHub does not have it, or the account cannot see it.
+    Missing,
+    Login(String),
+    Failed,
+}
+
+impl From<NoRead> for String {
+    fn from(why: NoRead) -> String {
+        match why {
+            NoRead::Login(why) => format!("not sent: {why}"),
+            NoRead::Missing | NoRead::Failed => {
+                "not sent: GitHub did not tell what the pull request would hold; try again"
+                    .to_owned()
+            }
+        }
+    }
+}
+
+/// One read of `gh` that answers with JSON.
+async fn read(host: &ToolHost, planned: &Planned, argv: Vec<String>) -> Result<Value, NoRead> {
+    let split = gh(host, planned, argv, host.gh.probe_bound, false).await;
+    let split = split.map_err(|_| NoRead::Login(START_FAILED.to_owned()))?;
     if split.ended.timed_out || split.over {
-        return Ok(Visibility::Unknown);
+        return Err(NoRead::Failed);
     }
     if split.ended.exit != Some(0) {
         let stderr = String::from_utf8_lossy(&split.stderr);
-        if let Some(why) = no_login(&split, &stderr) {
-            return Err(why);
-        }
-        return match why_failed(&stderr) {
-            Some("not found or no access") => Err(format!(
-                "{slug} was not found on GitHub, or your account cannot see it"
-            )),
-            _ => Ok(Visibility::Unknown),
-        };
+        return Err(match (no_login(&split, &stderr), why_failed(&stderr)) {
+            (Some(why), _) => NoRead::Login(why),
+            (None, Some("not found or no access")) => NoRead::Missing,
+            _ => NoRead::Failed,
+        });
     }
-    let json = serde_json::from_slice(&split.stdout).unwrap_or_default();
-    read_repo(&json, slug)
+    serde_json::from_slice(&split.stdout).map_err(|_| NoRead::Failed)
+}
+
+/// Who can read the repository. An answer that rules the write out refuses
+/// it; any other failure only leaves the question without the fact.
+async fn repo_facts(host: &ToolHost, planned: &Planned) -> Result<RepoFacts, String> {
+    let slug = &planned.slug;
+    match read(host, planned, repo_argv(slug)).await {
+        Ok(json) => read_repo(&json, slug),
+        Err(NoRead::Login(why)) => Err(format!("not sent: {why}")),
+        Err(NoRead::Missing) => Err(format!(
+            "not sent: {slug} was not found on GitHub, or your account cannot see it"
+        )),
+        Err(NoRead::Failed) => Ok(RepoFacts {
+            visibility: Visibility::Unknown,
+            default_branch: None,
+        }),
+    }
 }
 
 /// Why `gh` has no login that can do it, when that is the failure.
@@ -91,6 +221,11 @@ fn no_login(split: &Split, stderr: &str) -> Option<String> {
         .or_else(|| (stderr.contains("gh auth login")).then(|| LOGGED_OUT.to_owned()))
 }
 
+/// Whether the write still goes where, and with the commits, the user read.
+fn same(now: &WriteFacts, shown: &WriteFacts) -> bool {
+    (&now.slug, now.visibility, &now.pull) == (&shown.slug, shown.visibility, &shown.pull)
+}
+
 /// Sends the write the user read. Called only after their `y`.
 pub(in crate::runtime::tools::host) async fn send(
     host: &ToolHost,
@@ -98,8 +233,22 @@ pub(in crate::runtime::tools::host) async fn send(
     ready: Ready,
     id: CallId,
 ) -> (Outcome, ToolStatus, String) {
-    let (write, slug) = (ready.review.write(), &ready.review.facts().slug);
-    let what = write.what();
+    let (write, facts) = (ready.review.write(), ready.review.facts());
+    let (what, slug) = (write.what(), &facts.slug);
+    // The branches are read again: the user said yes to these commits.
+    if facts.pull.is_some() {
+        let moved = match prepare(host, scope, write, &facts.restored).await {
+            Ok(now) if same(now.review.facts(), facts) => None,
+            Ok(_) => Some(MOVED.to_owned()),
+            Err(why) => Some(why),
+        };
+        if let Some(why) = moved {
+            return ended(ToolStatus::Error, why.clone(), &why);
+        }
+    }
+    let Some((argv, stdin)) = write.request(slug, facts.pull.as_ref()) else {
+        return ended(ToolStatus::Error, MOVED.to_owned(), MOVED);
+    };
     // The row says it runs: a turn that ends from here on tells the user that
     // the write may have gone out.
     let live = StreamEvent::ToolLive {
@@ -108,8 +257,7 @@ pub(in crate::runtime::tools::host) async fn send(
     };
     let _ = scope.events.send(live).await;
     let bound: Duration = host.gh.bound;
-    let body = write.body().as_bytes().to_vec();
-    let sent = gh_fed(host, &ready.planned, write.argv(slug), body, bound).await;
+    let sent = gh_fed(host, &ready.planned, argv, stdin, bound).await;
     let unknown = |why: &str| {
         format!(
             "{why}: the {what} may have been sent; check {} before it is sent again",

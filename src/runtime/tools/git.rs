@@ -526,39 +526,18 @@ pub enum Origin {
 /// the flag is what tells them apart (exit 128 outside a repository). The
 /// message is localized, so only the exit code is read.
 pub async fn origin_url(git: &Path, dir: &Path, home: Option<&OsStr>) -> Result<Origin, Fault> {
-    let mut env: Vec<(OsString, OsString)> = vec![
-        ("LC_ALL".into(), "C".into()),
-        ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
-        // A local read has no use for the global or system files: none is read.
-        ("GIT_CONFIG_SYSTEM".into(), "/dev/null".into()),
-        ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
-        ("GIT_TERMINAL_PROMPT".into(), "0".into()),
+    // The repo's own file, no include followed (`--local` alone does not
+    // say so for every git).
+    let words = [
+        "config",
+        "--local",
+        "--no-includes",
+        "-z",
+        "--get",
+        "remote.origin.url",
     ];
-    env.extend(home.map(|home| ("HOME".into(), home.to_owned())));
-    let done = spawn_core(Run {
-        program: git.to_owned(),
-        // The repo's own file, no include followed (`--local` alone does not
-        // say so for every git).
-        argv: [
-            "config",
-            "--local",
-            "--no-includes",
-            "-z",
-            "--get",
-            "remote.origin.url",
-        ]
-        .map(OsString::from)
-        .to_vec(),
-        cwd: dir.to_owned(),
-        env,
-        timeout: Duration::from_secs(10),
-    })
-    .await?;
-    let ended = &done.ended;
-    if ended.timed_out || done.capture.truncated() {
-        return Err(Fault::Preflight);
-    }
-    match ended.exit {
+    let done = plain_read(git, dir, home, &words).await?;
+    match done.ended.exit {
         Some(0) => {
             let bytes = done.capture.bytes();
             let text = String::from_utf8_lossy(&bytes);
@@ -570,6 +549,64 @@ pub async fn origin_url(git: &Path, dir: &Path, home: Option<&OsStr>) -> Result<
         Some(128) => Ok(Origin::NotARepo),
         _ => Err(Fault::Preflight),
     }
+}
+
+/// The current branch of the folder `dir` and the commit it is at; `None` for
+/// a detached HEAD or a branch with no commit. Both commands only read refs:
+/// they open no object and run nothing of the repository.
+pub async fn branch_and_commit(
+    git: &Path,
+    dir: &Path,
+    home: Option<&OsStr>,
+) -> Result<Option<(String, String)>, Fault> {
+    let mut read = Vec::new();
+    for words in [
+        ["symbolic-ref", "--quiet", "HEAD"],
+        ["rev-parse", "--verify", "HEAD"],
+    ] {
+        let done = plain_read(git, dir, home, &words).await?;
+        if done.ended.exit != Some(0) {
+            return Ok(None);
+        }
+        let bytes = done.capture.bytes();
+        read.push(String::from_utf8_lossy(&bytes).trim_end().to_owned());
+    }
+    let sha = read.pop().unwrap_or_default();
+    let branch = read.pop().unwrap_or_default();
+    let branch = branch.strip_prefix("refs/heads/").map(str::to_owned);
+    Ok(branch.map(|branch| (branch, sha)))
+}
+
+/// Runs a git command that only reads, with no user or system config, in the
+/// folder `dir`. A read that was cut or took too long is a fault.
+async fn plain_read(
+    git: &Path,
+    dir: &Path,
+    home: Option<&OsStr>,
+    words: &[&str],
+) -> Result<Done, Fault> {
+    let mut env: Vec<(OsString, OsString)> = vec![
+        ("LC_ALL".into(), "C".into()),
+        ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+        // A local read has no use for the global or system files: none is read.
+        ("GIT_CONFIG_SYSTEM".into(), "/dev/null".into()),
+        ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
+        ("GIT_TERMINAL_PROMPT".into(), "0".into()),
+    ];
+    env.extend(home.map(|home| ("HOME".into(), home.to_owned())));
+    let done = spawn_core(Run {
+        program: git.to_owned(),
+        argv: words.iter().map(OsString::from).collect(),
+        cwd: dir.to_owned(),
+        env,
+        timeout: Duration::from_secs(10),
+    })
+    .await?;
+    let ended = &done.ended;
+    if ended.timed_out || done.capture.truncated() {
+        return Err(Fault::Preflight);
+    }
+    Ok(done)
 }
 
 /// The GitHub repository of the folder `dir`, from its `origin`: the one

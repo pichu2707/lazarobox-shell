@@ -1149,7 +1149,7 @@ write = false      # create_dir, write_file, edit_file, propose_batch
 exec = false       # run_command: toolchain commands (see below)
 git = false        # git_status, git_diff, git_log (read-only)
 git_write = false  # git_add, git_commit, git_identity_set, git_commit_reauthor and git_branch_delete (they write; each asks for your `y`)
-github = false     # gh_issue_list, gh_issue_view, gh_pr_view and gh_project_list (read-only) and, with write = true, gh_issue_comment (see GitHub)
+github = false     # gh_issue_list, gh_issue_view, gh_pr_view and gh_project_list (read-only) and, with write = true, gh_issue_comment and gh_pr_create (see GitHub)
 issue_draft = true # gh_issue_draft: opens the Feedback form with a draft (see Issue draft)
 ```
 
@@ -1426,21 +1426,30 @@ Four **read-only** tools let the model read the issues and pull requests of the 
 - It is refused with a line and no dialog (`/exec refused: ...`) for the same reasons as `/write` (with Exec already active: `Exec is already on`). `/exec` with text after it warns with `/exec takes no arguments` and leaves the text in the composer; to send a message that starts with `/exec`, type `//exec`.
 - **With one key**: `Ctrl+Space`, then `x`, opens the same dialog as `/exec` (and `f` that of `/write`; `w` is already the window group). The key never grants: only your `y` in the dialog. It is refused with the same lines as the command, leaves the composer draft intact and, outside a chat, warns that Exec (or Write) is for chat panes.
 
-#### Writing to GitHub: `gh_issue_comment`
+#### Writing to GitHub: `gh_issue_comment` and `gh_pr_create`
 
-One tool writes to GitHub, as you: `gh_issue_comment` sends a comment to an issue or a pull request (`number`, `body`) of the repository of the chat folder. It is offered only while the GitHub tools are on (the switch or `/github`) **and** the chat may write (the **Write** switch or `/write`). _Workers_ and the coordinator never have it, and local-only mode refuses it. The CLI engines get it as they get `git_push`: through lazarobox, with the same question. No tool merges, closes, edits, labels, reviews or releases.
+Two tools write to GitHub, as you, in the repository of the chat folder:
 
-Anyone can write an issue, and the model that reads one can also read your files. So a comment could carry something of yours out, and what protects you is that **you read all of it before it goes**:
+| Tool | What it sends |
+|---|---|
+| `gh_issue_comment` | A comment (`body`) on an issue or a pull request (`number`). |
+| `gh_pr_create` | A pull request (`title`, `body`, optional `draft`) from the current branch into the default branch of the repository. |
 
-- **It asks every time**, in every mode (`run` included) and on every engine. There is no "always", and an earlier `y` never counts for the next one.
+They are offered only while the GitHub tools are on (the switch or `/github`) **and** the chat may write (the **Write** switch or `/write`). _Workers_ and the coordinator never have them, and local-only mode refuses them. The CLI engines get them as they get `git_push`: through lazarobox, with the same question. No tool merges, closes, edits, labels, reviews or releases.
+
+Anyone can write an issue, and the model that reads one can also read your files. So a comment or a pull request could carry something of yours out, and what protects you is that **you read all of it before it goes**:
+
+- **They ask every time**, in every mode (`run` included) and on every engine. There is no "always", and an earlier `y` never counts for the next one.
 - **The question shows the whole text**, in the same view as a batch: `y` stays locked until every line was on screen and 800 ms went by. It names the repository, says whether it is public (or that lazarobox could not tell) and whether GitHub text was read in this chat.
 - **Hidden characters are written out** (`<U+202E>`), a carriage return and odd blanks too, and the blanks at the end of a line are counted. What is sent is exactly what the question held.
 - **It names who gets a notification:** every `@login` and `@org/team` of the text. Those inside code are listed too, though GitHub leaves them out.
 - **A secret stops it before the question.** The same detector that guards the project memory (tokens, private keys, passwords in a URL or after `password =`) refuses the text and says what kind it found, without repeating it. Nothing is masked and sent. What looks like personal data or a long code only adds a warning.
 - **The repository is always `origin`**, as for the reads. If `origin` still has a name the repository no longer uses, the call is refused, because the question would show a name the text does not go to.
-- **A body over 16 KiB is refused**, never cut.
+- **A body over 16 KiB or a title over 256 characters is refused**, never cut.
 
-When it works, the row and the model get the link of the comment. When it does not, the row says which of two things happened: `not sent: ...`, with the reason (no session, no permission, a number that does not exist, a locked conversation, no network), or that the comment **may have been sent** (no answer in 30 s, a server error, a turn cancelled in the middle), with the address to look at. lazarobox never sends it again on its own.
+**A pull request also needs a branch that is ready.** The model chooses neither branch: the head is the current one and the base is what GitHub says is the default. Before the question lazarobox asks GitHub, and refuses with the reason when HEAD is detached, the branch is the default or a protected one (the same names as `git_push`, and the ones GitHub protects), the branch is not pushed or is not at your last commit (it names `git_push`), it has no commits the base lacks, or it already has an open pull request (it gives the link). The question shows both branches, the commit, how many commits go and the subjects of the first 50. After your `y` all of it is read again: if something moved, nothing is sent. If `origin` is a fork, the pull request is opened inside the fork, never in its parent.
+
+When it works, the row and the model get the link. When it does not, the row says which of two things happened: `not sent: ...`, with the reason (no session, no permission, a number that does not exist, a locked conversation, no network), or that it **may have been sent** (no answer in 30 s, a server error, a turn cancelled in the middle), with the address to look at. lazarobox never sends it again on its own.
 
 #### Issue draft: `gh_issue_draft`
 

@@ -80,7 +80,7 @@ fn body(rig: &Rig) -> Option<String> {
     fs::read_to_string(rig.dir.join("body")).ok()
 }
 
-const PROBE: &str = "repo view github.com/o/r --json nameWithOwner,visibility";
+const PROBE: &str = "repo view github.com/o/r --json nameWithOwner,visibility,defaultBranchRef";
 const SEND: &str = "issue comment 7 --repo github.com/o/r --body-file -";
 
 #[tokio::test]
@@ -306,4 +306,241 @@ async fn it_goes_to_the_repository_the_question_showed() {
     assert!(!dispatch.call(comment("hi")).await.is_error);
     assert_eq!(*moves.1.lock().unwrap(), 1);
     assert_eq!(rig.calls(), [PROBE, SEND]);
+}
+
+// --- gh_pr_create ---
+
+const MAIN: &str = "echo '{\"nameWithOwner\":\"o/r\",\"visibility\":\"PUBLIC\",\"defaultBranchRef\":{\"name\":\"main\"}}'";
+const PR_LINK: &str = "https://github.com/o/r/pull/12";
+
+/// The answers of a `gh` for a pushed branch with one commit and no open pull
+/// request. `SHA` is a file, so a test can move the pushed branch.
+struct Hub {
+    branch: &'static str,
+    open: &'static str,
+    ahead: &'static str,
+    post: &'static str,
+}
+
+const HUB: Hub = Hub {
+    branch: "echo \"{\\\"sha\\\":\\\"$(cat \"$DIR/sha\")\\\",\\\"protected\\\":false}\"",
+    open: "echo '[]'",
+    ahead: "echo '{\"ahead\":1,\"subjects\":[\"feat: x\"]}'",
+    post: "cat > \"$DIR/body\"; echo https://github.com/o/r/pull/12",
+};
+
+impl Hub {
+    fn script(&self) -> String {
+        format!(
+            "case \"$*\" in\n*branches/*) {};;\n'pr list'*) {};;\n*compare/*) {};;\n*'--method POST'*) {};;\n*) exit 9;;\nesac",
+            self.branch, self.open, self.ahead, self.post
+        )
+    }
+
+    /// A rig on the branch `name` with one commit, pushed as it is.
+    fn rig(&self, name: &str) -> Rig {
+        let rig = rig(&self.script(), MAIN);
+        git(&rig, &["checkout", "-q", "-b", name]);
+        commit(&rig);
+        fs::write(rig.dir.join("sha"), head(&rig)).unwrap();
+        rig
+    }
+}
+
+fn git(rig: &Rig, args: &[&str]) -> String {
+    let out = std::process::Command::new("/usr/bin/git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(args)
+        .current_dir(&rig.proj)
+        .env_clear()
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{args:?}: {out:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+fn commit(rig: &Rig) {
+    git(rig, &["commit", "-q", "--allow-empty", "-m", "feat: x"]);
+}
+
+fn head(rig: &Rig) -> String {
+    git(rig, &["rev-parse", "HEAD"]).trim().to_owned()
+}
+
+fn pr() -> Call {
+    Call::GithubWrite(GhWrite::PrCreate {
+        title: "Add x".to_owned(),
+        body: "Closes #7\n".to_owned(),
+        draft: true,
+    })
+}
+
+fn posted(rig: &Rig) -> usize {
+    let calls = rig.calls();
+    calls.iter().filter(|c| c.contains("--method POST")).count()
+}
+
+#[tokio::test]
+async fn a_pull_request_goes_from_the_pushed_branch_to_the_default_one() {
+    let rig = HUB.rig("feat/x");
+    let (out, _, asks) = run(&rig, pr(), Decision::Sent).await;
+    assert_eq!(out.text, format!("new draft pull request sent: {PR_LINK}"));
+    let review = review(&asks);
+    let pull = review.facts().pull.as_ref().unwrap();
+    assert_eq!((&*pull.head, &*pull.base), ("feat/x", "main"));
+    assert_eq!((&pull.sha, pull.commits), (&head(&rig), 1));
+    assert_eq!(pull.subjects, ["feat: x"]);
+    let sent: serde_json::Value = serde_json::from_str(&body(&rig).unwrap()).unwrap();
+    assert_eq!(
+        sent,
+        serde_json::json!({
+            "title": "Add x", "body": "Closes #7\n", "draft": true,
+            "head": "feat/x", "base": "main",
+        })
+    );
+    assert_eq!(posted(&rig), 1);
+}
+
+#[tokio::test]
+async fn a_branch_that_cannot_have_one_is_refused_before_the_question() {
+    let not_found = "echo 'gh: Branch not found (HTTP 404)' >&2; exit 1";
+    for (name, hub, says) in [
+        ("main", HUB, "main is the default branch or a protected one"),
+        ("Develop", HUB, "a protected one"),
+        (
+            "feat/x",
+            Hub {
+                branch: not_found,
+                ..HUB
+            },
+            "feat/x is not on GitHub yet; push it with git_push first",
+        ),
+        (
+            "feat/x",
+            Hub {
+                branch: "echo '{\"sha\":\"0\",\"protected\":false}'",
+                ..HUB
+            },
+            "not at your last commit; bring them together with git_push",
+        ),
+        (
+            "feat/x",
+            Hub {
+                branch: "echo \"{\\\"sha\\\":\\\"$(cat \"$DIR/sha\")\\\",\\\"protected\\\":true}\"",
+                ..HUB
+            },
+            "feat/x is a protected branch on GitHub",
+        ),
+        (
+            "feat/x",
+            Hub {
+                open: "echo '[{\"url\":\"https://github.com/o/r/pull/3\",\"isCrossRepository\":false}]'",
+                ..HUB
+            },
+            "already has an open pull request: https://github.com/o/r/pull/3",
+        ),
+        (
+            "feat/x",
+            Hub {
+                ahead: "echo '{\"ahead\":0,\"subjects\":[]}'",
+                ..HUB
+            },
+            "feat/x has no commits that main lacks",
+        ),
+        (
+            "feat/x",
+            Hub {
+                ahead: "echo 'HTTP 502' >&2; exit 1",
+                ..HUB
+            },
+            "GitHub did not tell what the pull request would hold",
+        ),
+        (
+            "feat/x",
+            Hub {
+                open: "exit 4",
+                ..HUB
+            },
+            "gh is not logged in",
+        ),
+    ] {
+        let rig = hub.rig(name);
+        let (out, _, asks) = run(&rig, pr(), Decision::Sent).await;
+        assert!(out.is_error && out.text.contains(says), "{says}: {out:?}");
+        assert!(out.text.starts_with("not sent: "), "{}", out.text);
+        assert!(asks.asked().is_empty() && posted(&rig) == 0, "{says}");
+    }
+}
+
+#[tokio::test]
+async fn a_detached_head_or_an_unknown_default_branch_is_refused() {
+    let detached = HUB.rig("feat/x");
+    git(&detached, &["checkout", "-q", "--detach"]);
+    let (out, _, asks) = run(&detached, pr(), Decision::Sent).await;
+    assert!(out.text.contains("detached HEAD"), "{out:?}");
+    assert!(asks.asked().is_empty());
+
+    let rig = rig(&HUB.script(), PUBLIC);
+    git(&rig, &["checkout", "-q", "-b", "feat/x"]);
+    commit(&rig);
+    let (out, _, asks) = run(&rig, pr(), Decision::Sent).await;
+    assert!(
+        out.text.contains("could not read the default branch"),
+        "{out:?}"
+    );
+    assert!(asks.asked().is_empty() && posted(&rig) == 0);
+}
+
+// The commits the user read are the ones that go: a branch that moved, here
+// or on GitHub, while the question was open sends nothing.
+#[tokio::test]
+async fn a_branch_that_moved_while_the_question_was_open_sends_nothing() {
+    struct Moves(Box<dyn Fn() + Send + Sync>);
+    impl Approver for Moves {
+        fn ask(&self, _: CallId, _: &ApprovalAsk) -> BoxFuture<'static, Answer> {
+            (self.0)();
+            async move { Decision::Sent.into() }.boxed()
+        }
+    }
+    let here = Arc::new(HUB.rig("feat/x"));
+    let both = Arc::new(HUB.rig("feat/x"));
+    let (a, b) = (here.clone(), both.clone());
+    let local: Box<dyn Fn() + Send + Sync> = Box::new(move || {
+        git(&a, &["commit", "-q", "--allow-empty", "-m", "late"]);
+    });
+    let pushed: Box<dyn Fn() + Send + Sync> = Box::new(move || {
+        git(&b, &["commit", "-q", "--allow-empty", "-m", "late"]);
+        fs::write(b.dir.join("sha"), head(&b)).unwrap();
+    });
+    for (rig, change, says) in [
+        (here, local, "not at your last commit"),
+        (both, pushed, "changed while the question was open"),
+    ] {
+        let (dispatch, _rx) = turn(&rig, Arc::new(Moves(change)), |_| {});
+        let out = dispatch.call(pr()).await;
+        assert!(out.is_error && out.text.contains(says), "{out:?}");
+        assert_eq!(posted(&rig), 0);
+    }
+}
+
+#[tokio::test]
+async fn a_pull_request_that_ends_badly_says_what_is_known() {
+    for (post, says) in [
+        (
+            "cat >/dev/null; echo 'gh: Validation Failed (HTTP 422)' >&2; exit 1",
+            "not sent: GitHub refused it",
+        ),
+        (
+            "cat >/dev/null; echo 'gh: Bad Gateway (HTTP 502)' >&2; exit 1",
+            "the new draft pull request may have been sent; check https://github.com/o/r/pulls",
+        ),
+    ] {
+        let rig = Hub { post, ..HUB }.rig("feat/x");
+        let (out, events, _) = run(&rig, pr(), Decision::Sent).await;
+        assert!(out.is_error && out.text.contains(says), "{out:?}");
+        assert!(!notices(&events).is_empty());
+        assert_eq!(posted(&rig), 1);
+    }
 }

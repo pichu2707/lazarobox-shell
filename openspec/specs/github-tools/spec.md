@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Read-only tools, `gh_issue_list`, `gh_issue_view`, `gh_pr_view` and `gh_project_list`, let the chat read the issues and pull requests of the repository of its folder. They are off by default. Two things turn them on: a menu toggle, or a grant the user gives in one chat with `/github` (the command and the dialog are in chat-pane). `gh_issue_comment` writes, one approved text at a time (see The writes). Part of Goal #543. Tags: [auto] = `cargo test` (fake `gh`, fake clock, `TestBackend`); [manual] = real machine with a real `gh`.
+Read-only tools, `gh_issue_list`, `gh_issue_view`, `gh_pr_view` and `gh_project_list`, let the chat read the issues and pull requests of the repository of its folder. They are off by default. Two things turn them on: a menu toggle, or a grant the user gives in one chat with `/github` (the command and the dialog are in chat-pane). `gh_issue_comment` and `gh_pr_create` write, one approved text at a time (see The writes). Part of Goal #543. Tags: [auto] = `cargo test` (fake `gh`, fake clock, `TestBackend`); [manual] = real machine with a real `gh`.
 
 Terms: "GitHub read" = a call of one of the read tools after the arguments passed validation. "Origin" = the git remote named `origin` of the chat's folder. "Local engine" and "cloud engine" are as in agent-tools, with one difference: in these tools an Ollama model whose name ends in `-cloud` counts as a cloud engine. "Turn" = one user message and everything until the final answer.
 
@@ -310,13 +310,20 @@ The status of each is `error`, except a declined consent, which is `denied`.
 - THEN no dialog opens, no grant exists and the tool list is unchanged
 
 ### Requirement: The writes
-`gh_issue_comment` (`number`, `body`) comments on an issue or a pull request of the repository of `origin`. It MUST be offered, parsed and executed only while the GitHub family and the Write family are both on, never to a worker or the coordinator, and MUST be refused in local-only mode, at the call and again after the user's `y`.
+`gh_issue_comment` (`number`, `body`) comments on an issue or a pull request of the repository of `origin`; `gh_pr_create` (`title`, `body`, optional `draft`) opens a pull request in it. They MUST be offered, parsed and executed only while the GitHub family and the Write family are both on, never to a worker or the coordinator, and MUST be refused in local-only mode, at the call and again after the user's `y`.
 
 Every call MUST ask, on every engine and in every mode. Only an unmodified lowercase `y` MUST accept, after every row was drawn and the review delay passed; no mode, standing consent or earlier answer MUST stand for it. The question MUST show the repository, whether it is public or that this is unknown, whether GitHub text was read in the chat, the logins and teams the text mentions, the personal data restored for the call, and the whole text with hidden characters written as their code. The bytes sent MUST be the ones of the question, on the stdin of a fixed `gh` command.
 
-A body that is empty or over 16 KiB MUST be an error for the model. A text with a secret MUST be refused before the question, naming its kind and never the secret. A repository that has another name now MUST be refused.
+A title or body that is empty, a body over 16 KiB and a title over 256 characters or with a control character MUST be an error for the model. A text with a secret MUST be refused before the question, naming its kind and never the secret. A repository that has another name now MUST be refused.
 
 A result MUST give the link only when it is one of this repository and number. Any other end MUST say either that nothing was sent, only on an answer that proves it, or that it may have been sent and where to look. A write MUST NOT be tried again by lazarobox. What `gh` printed is shown to the user only.
+
+The head of a pull request MUST be the current branch and the base the default branch GitHub reports; neither is an argument. It MUST be refused before the question on a detached HEAD, the default or a protected branch, a branch GitHub does not have at the local commit (the refusal names `git_push`), no commits ahead, or an open pull request of that branch (the refusal gives its link). The question MUST show head, commit, base, the number of commits and their subjects. After the `y` the same reads MUST be made again, and any difference MUST send nothing.
+
+#### Scenario: The branch moves while the question is open [auto]
+- GIVEN the question of a pull request
+- WHEN a commit is added or pushed to the branch and then the user presses `y`
+- THEN nothing is sent and the user is told that it changed
 
 #### Scenario: What is shown is what is sent [auto]
 - GIVEN a body with a carriage return, a zero-width space and blanks at the end

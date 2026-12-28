@@ -28,6 +28,7 @@ fn ask(body: &str) -> ApprovalAsk {
         visibility: Visibility::Public,
         github_read: true,
         restored: Vec::new(),
+        pull: None,
     };
     let write = GhWrite::Comment {
         number: 7,

@@ -197,7 +197,7 @@ pub enum ApprovalAsk {
         what: String,
         ollama_cloud: bool,
     },
-    /// Send a comment to GitHub as the user (#543). The host builds it, with
+    /// Send a comment or open a pull request on GitHub as the user (#543). The host builds it, with
     /// the text as it will be sent; the review view shows all of it. Asked on
     /// every call, engine and mode, and no earlier answer stands for it.
     GithubWrite(Arc<GithubWriteReview>),
@@ -1384,7 +1384,7 @@ pub const OUTSIDE_KEYS: &str = "y keep · n or Esc decline";
 /// The keys of the `/github` dialog. ASCII: it must read on a Linux console.
 pub const GITHUB_GRANT_KEYS: &str = "y allow | n or Esc decline";
 /// What the `/github` dialog adds under the repository. ASCII.
-pub const GITHUB_GRANT_NOTE: &str = "the model may read this repo's issues and PRs, for this chat only\nwith Write on it may ask to comment: you read and approve each one\na cloud engine still asks before each turn's first read\nafter the first read, commands are typed until you resume auto-run";
+pub const GITHUB_GRANT_NOTE: &str = "the model may read this repo's issues and PRs, for this chat only\nwith Write on it may ask to comment or open a PR: you read and approve each\na cloud engine still asks before each turn's first read\nafter the first read, commands are typed until you resume auto-run";
 /// The system line of a grant: tools on from the next message, a cloud engine
 /// still asks, commands are typed after the first read. ASCII, 80 columns.
 pub const GITHUB_GRANTED_LINE: &str =
