@@ -314,7 +314,12 @@ fn a_passive_raise_is_refused_because_the_tier_only_goes_up() {
 #[test]
 fn the_same_model_as_author_and_reviewer_warns() {
     let opus = ("claude", Some("opus"));
-    let got = notices(WorkerId(2), opus, opus);
+    let got = notices(
+        WorkerId(2),
+        opus,
+        opus,
+        &crate::core::ai::orchestra::run::cheap,
+    );
     assert_eq!(
         got,
         ["review of worker 2: author and reviewer are the same model (claude>opus)"]
@@ -323,7 +328,12 @@ fn the_same_model_as_author_and_reviewer_warns() {
         ("ollama", Some("llama3")),
         ("ollama", Some("llama3:latest")),
     );
-    let got = notices(WorkerId(1), bare, tagged);
+    let got = notices(
+        WorkerId(1),
+        bare,
+        tagged,
+        &crate::core::ai::orchestra::run::cheap,
+    );
     assert!(
         got.iter()
             .any(|l| l.contains("same model (ollama>llama3:latest)")),
@@ -331,9 +341,19 @@ fn the_same_model_as_author_and_reviewer_warns() {
     );
     // GUARD: a different model is quiet; the same name on another engine is
     // not the same model, and only says where the diff goes.
-    let got = notices(WorkerId(1), opus, ("claude", Some("sonnet")));
+    let got = notices(
+        WorkerId(1),
+        opus,
+        ("claude", Some("sonnet")),
+        &crate::core::ai::orchestra::run::cheap,
+    );
     assert!(got.is_empty(), "{got:?}");
-    let got = notices(WorkerId(1), opus, ("codex", Some("opus")));
+    let got = notices(
+        WorkerId(1),
+        opus,
+        ("codex", Some("opus")),
+        &crate::core::ai::orchestra::run::cheap,
+    );
     assert_eq!(
         got,
         ["review of worker 1: the staged diff goes to codex>opus"]
@@ -346,20 +366,40 @@ fn the_same_model_as_author_and_reviewer_warns() {
 #[test]
 fn a_local_reviewer_states_its_limits_and_a_cloud_one_says_where_the_diff_goes() {
     let local = ("ollama", Some("llama3:8b"));
-    let got = notices(WorkerId(3), ("claude", Some("opus")), local);
+    let got = notices(
+        WorkerId(3),
+        ("claude", Some("opus")),
+        local,
+        &crate::core::ai::orchestra::run::cheap,
+    );
     assert_eq!(got.len(), 1, "{got:?}");
     assert!(got[0].starts_with("review of worker 3: "), "{got:?}");
     assert!(got[0].contains("local model"), "{got:?}");
     // A local author on another local model: the limits only.
-    let got = notices(WorkerId(3), ("llamacpp", None), local);
+    let got = notices(
+        WorkerId(3),
+        ("llamacpp", None),
+        local,
+        &crate::core::ai::orchestra::run::cheap,
+    );
     assert_eq!(got.len(), 1, "{got:?}");
-    let got = notices(WorkerId(4), local, ("claude", Some("opus")));
+    let got = notices(
+        WorkerId(4),
+        local,
+        ("claude", Some("opus")),
+        &crate::core::ai::orchestra::run::cheap,
+    );
     assert_eq!(
         got,
         ["review of worker 4: the staged diff goes to claude>opus"]
     );
     // An Ollama cloud tag is a cloud reviewer, not a local one.
-    let got = notices(WorkerId(4), local, ("ollama", Some("gpt-oss:120b-cloud")));
+    let got = notices(
+        WorkerId(4),
+        local,
+        ("ollama", Some("gpt-oss:120b-cloud")),
+        &crate::core::ai::orchestra::run::cheap,
+    );
     assert_eq!(
         got,
         ["review of worker 4: the staged diff goes to ollama>gpt-oss:120b-cloud"]
@@ -370,6 +410,7 @@ fn a_local_reviewer_states_its_limits_and_a_cloud_one_says_where_the_diff_goes()
         WorkerId(4),
         ("claude", Some("opus")),
         ("gemini", Some("pro")),
+        &crate::core::ai::orchestra::run::cheap,
     );
     assert_eq!(
         got,
@@ -380,6 +421,7 @@ fn a_local_reviewer_states_its_limits_and_a_cloud_one_says_where_the_diff_goes()
         WorkerId(4),
         ("claude", Some("opus")),
         ("claude", Some("sonnet")),
+        &crate::core::ai::orchestra::run::cheap,
     );
     assert!(got.is_empty(), "{got:?}");
 }
@@ -391,17 +433,40 @@ fn a_judge_gets_the_reviewer_notices_worded_for_a_judge() {
     use super::review::judge_notices;
     let opus = ("claude", Some("opus"));
     assert_eq!(
-        judge_notices(WorkerId(2), opus, opus),
+        judge_notices(
+            WorkerId(2),
+            opus,
+            opus,
+            &crate::core::ai::orchestra::run::cheap
+        ),
         ["judge of worker 2: author and judge are the same model (claude>opus)"]
     );
     let local = ("ollama", Some("llama3:8b"));
-    let got = judge_notices(WorkerId(3), opus, local);
+    let got = judge_notices(
+        WorkerId(3),
+        opus,
+        local,
+        &crate::core::ai::orchestra::run::cheap,
+    );
     assert_eq!(got.len(), 1, "{got:?}");
     assert!(got[0].starts_with("judge of worker 3: "), "{got:?}");
     assert!(got[0].contains("unreliable as judges"), "{got:?}");
     assert_eq!(
-        judge_notices(WorkerId(4), local, opus),
+        judge_notices(
+            WorkerId(4),
+            local,
+            opus,
+            &crate::core::ai::orchestra::run::cheap
+        ),
         ["judge of worker 4: the staged diff goes to claude>opus"]
     );
-    assert!(judge_notices(WorkerId(4), opus, ("claude", Some("sonnet"))).is_empty());
+    assert!(
+        judge_notices(
+            WorkerId(4),
+            opus,
+            ("claude", Some("sonnet")),
+            &crate::core::ai::orchestra::run::cheap
+        )
+        .is_empty()
+    );
 }

@@ -12,7 +12,7 @@ baseline.
 
 ### Added
 
-- **A model for each orchestrator role.** The **ODD + RDD roles** section of the Models tab now has `coordinator`, `implement-code`, `implement-simple`, one row per review lens, `refuter` and `corrector` next to the judges, and `Set all ODD + RDD roles` sets all of them. They are new optional `[ai.tasks.<role>]` tables: without one, a role runs as before. A role whose model cannot run, or that local only forbids, says so and runs on its task's model, but never from a local model to a cloud one or from one cloud provider to another: then it stops and names both models. The Models tab now scrolls. An earlier build reports the new tables as unknown keys and ignores them.
+- **A model for each orchestrator role.** The **ODD + RDD roles** section of the Models tab now has `coordinator`, `implement-code`, `implement-simple`, one row per review lens, `refuter` and `corrector` next to the judges, and `Set all ODD + RDD roles` sets all of them. They are new optional `[ai.tasks.<role>]` tables: without one, a role runs as before. A role whose model cannot run, or that local only forbids, says so and runs on its task's model, but never from a local model to a cloud one (an Ollama cloud model under any name is one) or from one cloud provider to another: then it stops and names both models. The Models tab now scrolls. An earlier build reports the new tables as unknown keys and ignores them.
 
 ### Changed
 

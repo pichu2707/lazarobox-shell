@@ -1925,14 +1925,17 @@ impl App {
         let focus = self.tab().focus;
         let (assignment, _) = self.ai.resolve(Task::Chat);
         let (mut engine, mut model) = (assignment.engine, assignment.model);
-        if self.orchestrating(focus)
-            && self.ai.get(Task::Coordinator).engine.is_some()
-            && let crate::core::ai::chat::engine::Availability::Ready {
-                engine: used,
-                model: named,
-            } = self.turn_availability(focus).adopted()
-        {
-            (engine, model) = (Some(used), named);
+        if self.orchestrating(focus) && self.ai.get(Task::Coordinator).engine.is_some() {
+            use crate::core::ai::chat::engine::Availability;
+            match self.turn_availability(focus).adopted() {
+                Availability::Ready {
+                    engine: used,
+                    model: named,
+                } => (engine, model) = (Some(used), named),
+                // Its role stopped: no model would answer.
+                Availability::NoFallback { .. } => (engine, model) = (None, None),
+                _ => {}
+            }
         }
         match (engine, model) {
             (None, _) => "no engine".to_owned(),

@@ -94,6 +94,8 @@ fn a_local_coordinator_that_is_gone_never_sends_the_turn_to_the_cloud() {
     let effects = ask(&mut a, "go on");
     assert!(!sent_anything(&effects), "{effects:?}");
     names_both_models(&a.chat_guidance(chat_id()).unwrap_or_default());
+    // Never the chat's model for a turn that cannot go.
+    assert_eq!(a.status_right(), "no engine");
 }
 
 #[test]

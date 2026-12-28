@@ -222,3 +222,13 @@ async fn a_role_row_on_another_engine_says_where_the_diff_goes() {
         assert_eq!(said, ["claude>own"], "{}", role.id());
     }
 }
+
+// The reviewers, the refuter and the correction share one engine: said once.
+#[tokio::test]
+async fn the_diff_line_is_said_once_for_an_engine() {
+    let mut assigned = base("claude", "claude");
+    assigned.push((Task::ImplementCode, "codex", "default"));
+    assigned.push((Task::Refuter, "claude", "own"));
+    let said = diff_goes_to(&assigned).await;
+    assert_eq!(said, ["claude>default"]);
+}

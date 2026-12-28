@@ -16,10 +16,11 @@ use super::{
     worker::ErrorClass,
 };
 use crate::core::ai::{
-    Detection, EngineState, Status,
+    Detection, EngineState, ModelFacts, Status,
     chat::{engine::Availability, guidance::guidance},
     config::{AiConfig, Assignment, LocalOnlySource, Task},
     jail::{Backend, JailSupport},
+    marks::Tools,
 };
 
 const JAIL: JailSupport = JailSupport::Available {
@@ -55,7 +56,11 @@ fn config(assigned: &[(Task, &str, &str)]) -> AiConfig {
     cfg
 }
 
-/// Claude and a local ollama with one model.
+/// The models ollama lists as running on a remote host: one named like a
+/// cloud model and one copied to another name.
+const REMOTE: [&str; 2] = ["big:120b-cloud", "mycopy:7b"];
+
+/// Claude and ollama with one local model and two cloud ones.
 fn detection() -> Detection {
     let state = |id, models: &[&str]| EngineState {
         id,
@@ -67,7 +72,21 @@ fn detection() -> Detection {
         binary: None,
     };
     Detection {
-        engines: vec![state("claude", &[]), state("ollama", &["llama3:8b"])],
+        engines: vec![
+            state("claude", &[]),
+            state("ollama", &["llama3:8b", REMOTE[0], REMOTE[1]]),
+        ],
+        model_facts: REMOTE
+            .map(|name| ModelFacts {
+                engine: "ollama",
+                name: name.to_owned(),
+                params: None,
+                digest: None,
+                tools: Tools::Unknown,
+                window: None,
+                cloud: true,
+            })
+            .into(),
         ..Default::default()
     }
 }
@@ -217,7 +236,13 @@ fn a_role_never_falls_back_to_more_exposure() {
             let cfg = config(&[(Task::General, "claude", "sonnet"), (role, engine, model)]);
             let roster = build(&cfg);
             let why = guidance(roster.get(role)).expect("stopped");
-            assert!(why.starts_with(&format!("{id}: ")), "{why}");
+            // What to do comes first: a small pane cuts the end.
+            let first = match engine {
+                "ollama" => format!("download it (ollama pull {model})"),
+                _ => format!("start {engine}"),
+            };
+            let action = format!("{id}: {first} or pick claude \u{203a} sonnet for it");
+            assert!(why.starts_with(&action), "{why}");
             assert!(why.contains(&format!("{engine} \u{203a} {model}")), "{why}");
             assert!(why.contains("claude \u{203a} sonnet"), "{why}");
             assert!(why.contains("Ctrl+Space m"), "{why}");
@@ -303,4 +328,62 @@ fn a_relaunch_resolves_again_the_queued_workers_of_the_same_row() {
     let model = |id| run.spec(id).unwrap().model.clone().unwrap_or_default();
     assert_eq!(model(same_row), "fable");
     assert_eq!(model(same_kind), "sonnet");
+}
+
+// Ollama's listing says which models are remote, whatever they are called.
+#[test]
+fn a_local_model_never_falls_back_to_an_ollama_cloud_model() {
+    for remote in REMOTE {
+        for (role, id, _) in ROLES {
+            let cfg = config(&[
+                (Task::General, "ollama", remote),
+                (role, "ollama", "absent:1b"),
+            ]);
+            let why = guidance(build(&cfg).get(role)).expect("stopped");
+            assert!(why.contains(remote), "{id}: {why}");
+        }
+    }
+}
+
+#[test]
+fn an_author_on_a_renamed_cloud_model_is_not_cheap_and_a_reviewer_on_one_is_said() {
+    let mut run = run_on(&[
+        (Task::General, "ollama", "mycopy:7b"),
+        (Task::Review, "ollama", "llama3:8b"),
+    ]);
+    let id = run.spawn(Instant::now(), Task::Code, "a").unwrap();
+    assert!(!run.cheap(id));
+    let mut run = run_on(&[
+        (Task::General, "ollama", "llama3:8b"),
+        (Task::Review, "ollama", "mycopy:7b"),
+    ]);
+    let id = run.spawn(Instant::now(), Task::Code, "a").unwrap();
+    assert!(run.cheap(id));
+    let (_, line) = run.diff_line(id, Task::Review).expect("said");
+    assert!(line.ends_with("ollama>mycopy:7b"), "{line}");
+}
+
+#[test]
+fn the_roster_of_a_run_adopts_the_coordinator_local_gguf() {
+    let mut found = detection();
+    found.engines.push(EngineState {
+        id: "llamacpp",
+        status: Status::NotRunning,
+        models: Vec::new(),
+        version: None,
+        model_labels: Vec::new(),
+        diagnostics: Default::default(),
+        binary: None,
+    });
+    found.local_models = vec!["/m/q.gguf".into()];
+    let cfg = config(&[
+        (Task::General, "claude", "sonnet"),
+        (Task::Coordinator, "llamacpp", "q"),
+    ]);
+    let rule = crate::core::ai::chat::engine::global_rule(&cfg);
+    let roster = Roster::build(&cfg, &rule, Some(&found), JAIL);
+    assert!(matches!(
+        roster.get(Task::Coordinator),
+        Availability::Adoptable { .. }
+    ));
 }

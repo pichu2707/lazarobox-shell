@@ -11,7 +11,7 @@ use super::{
     budget, opencode,
     usage::TurnUsage,
 };
-use crate::core::ai::orchestra::run::cheap;
+use crate::core::ai::orchestra::run::cheap_listed;
 use crate::core::ai::{
     CATALOG, Detection, Kind, Status,
     cloud::is_ollama_cloud_model,
@@ -691,7 +691,14 @@ pub fn role_choice(
             let (used, _) = cfg.resolve(parent);
             let mine = cfg.resolve(role).0;
             let task = availability_under(parent, cfg, rule, detection, jail).adopted();
-            if let Some(reason) = no_fallback(role, parent, &mine, &task, &why) {
+            let way = match &other {
+                Availability::ModelMissing { engine, model } if engine == "ollama" => {
+                    format!("download it (ollama pull {model})")
+                }
+                Availability::ModelMissing { model, .. } => format!("download {model}"),
+                _ => format!("start {}", mine.engine.as_deref().unwrap_or_default()),
+            };
+            if let Some(reason) = no_fallback(role, parent, &mine, &task, detection, (&way, &why)) {
                 return RoleChoice::Own(Availability::NoFallback { reason });
             }
             let model = match used.engine {
@@ -718,14 +725,15 @@ fn no_fallback(
     parent: Task,
     mine: &Assignment,
     task: &Availability,
-    why: &str,
+    detection: Option<&Detection>,
+    (way, why): (&str, &str),
 ) -> Option<String> {
     let Availability::Ready { engine, model } = task else {
         return None;
     };
     let own = mine.engine.as_deref()?;
-    let local = cheap(own, mine.model.as_deref());
-    if cheap(engine, model.as_deref()) || (!local && own == engine) {
+    let local = cheap_listed(detection, own, mine.model.as_deref());
+    if cheap_listed(detection, engine, model.as_deref()) || (!local && own == engine) {
         return None;
     }
     let other = format!(
@@ -738,12 +746,11 @@ fn no_fallback(
         "a cloud model never falls back to another provider"
     };
     Some(format!(
-        "{}: {own} \u{203a} {} cannot run ({why}). Not moving it to {other} ({}): {never}. \
-         Start {own} again, or pick {other} for {} (Ctrl+Space m)",
+        "{}: {way} or pick {other} for it (Ctrl+Space m). Not moved from \
+         {own} \u{203a} {} to {}: {never}. {why}",
         role.id(),
         mine.model.as_deref().unwrap_or("default"),
         parent.id(),
-        role.id(),
     ))
 }
 

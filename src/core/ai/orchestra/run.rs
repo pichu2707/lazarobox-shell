@@ -3,6 +3,7 @@
 
 use std::collections::VecDeque;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::brief::{Brief, BriefError};
@@ -30,6 +31,7 @@ use crate::core::ai::chat::engine::{
     Availability, RoleChoice, Usage, availability_under, locality, role_choice,
 };
 use crate::core::ai::chat::guidance::guidance;
+use crate::core::ai::cloud::is_ollama_cloud_model;
 use crate::core::ai::config::{AiConfig, LocalRule, Task};
 use crate::core::ai::jail::JailSupport;
 use crate::core::ai::sanitize::clean;
@@ -43,6 +45,14 @@ use crate::core::ai::tools::registry::{Family, FamilySet};
 /// model is not, nor is a CLI engine, an unknown engine or an empty one.
 pub fn cheap(engine: &str, model: Option<&str>) -> bool {
     locality(engine) == Some(Locality::Local) && !forwards_off_machine(engine, model)
+}
+
+/// [`cheap`] with the daemon's listing, which also knows a cloud model copied
+/// to another name. Without a listing the name is all there is: no Ollama turn
+/// starts before one, so a plain local model is never held up by that.
+pub fn cheap_listed(detection: Option<&Detection>, engine: &str, model: Option<&str>) -> bool {
+    let remote = engine == "ollama" && model.is_some_and(|m| is_ollama_cloud_model(detection, m));
+    cheap(engine, model) && !remote
 }
 
 /// What bounds a run: the workers that run at once, the workers it may spawn
@@ -77,6 +87,8 @@ pub struct Roster {
     entries: Vec<(Task, Availability)>,
     /// The roles whose own model cannot run, each with the line that says so.
     notes: Vec<(Task, String)>,
+    /// What was detected when the roster was resolved.
+    detection: Option<Arc<Detection>>,
 }
 
 impl Roster {
@@ -84,6 +96,7 @@ impl Roster {
         Self {
             entries,
             notes: Vec::new(),
+            detection: None,
         }
     }
 
@@ -96,6 +109,7 @@ impl Roster {
         jail: JailSupport,
     ) -> Self {
         let mut roster = Self::new(Vec::new());
+        roster.detection = detection.cloned().map(Arc::new);
         for task in Task::ALL {
             if task.parent().is_none() {
                 let ready = availability_under(task, cfg, rule, detection, jail);
@@ -120,6 +134,11 @@ impl Roster {
         let entry = |task: Task| self.entries.iter().find(|(known, _)| *known == task);
         let found = entry(task).or_else(|| task.parent().and_then(entry));
         found.map_or(NONE, |(_, availability)| availability)
+    }
+
+    /// Whether `engine` and `model` keep the content on this machine.
+    pub fn cheap(&self, engine: &str, model: Option<&str>) -> bool {
+        cheap_listed(self.detection.as_deref(), engine, model)
     }
 
     /// Whether `role` runs on a row of its own.
@@ -631,7 +650,9 @@ impl Run {
         let local = |slot: &Slot| {
             slot.status == WorkerStatus::Running
                 && !slot.parked
-                && cheap(&slot.spec.engine, slot.spec.model.as_deref())
+                && self
+                    .roster
+                    .cheap(&slot.spec.engine, slot.spec.model.as_deref())
         };
         let mine = self.slot(id).filter(|slot| local(slot))?;
         let other = |(n, slot): &(usize, &Slot)| {
@@ -646,7 +667,7 @@ impl Run {
     /// staged change is always reviewed, with no consent ask (D21).
     pub fn cheap(&self, id: WorkerId) -> bool {
         self.spec(id)
-            .is_some_and(|spec| cheap(&spec.engine, spec.model.as_deref()))
+            .is_some_and(|spec| self.roster.cheap(&spec.engine, spec.model.as_deref()))
     }
 
     /// The notices a review of worker `id`'s change says as it starts (D22):
@@ -661,9 +682,10 @@ impl Run {
         };
         let author = (author.engine.as_str(), author.model.as_deref());
         let row = (engine.as_str(), model.as_deref());
+        let cheap = |engine: &str, model: Option<&str>| self.roster.cheap(engine, model);
         match task {
-            Task::JudgeA | Task::JudgeB => review::judge_notices(id, author, row),
-            _ => review::notices(id, author, row),
+            Task::JudgeA | Task::JudgeB => review::judge_notices(id, author, row, &cheap),
+            _ => review::notices(id, author, row, &cheap),
         }
     }
 
