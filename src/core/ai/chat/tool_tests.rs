@@ -344,8 +344,15 @@ fn a_running_command_shows_its_last_lines_until_its_result() {
     assert_eq!(state.running_command(), Some("cargo test"));
     state.apply(turn, result(1, ToolStatus::Ok, "exit code 0 after 3.0s"));
     let done = texts_of(&state, 60);
-    assert!(!done.iter().any(|(k, _)| matches!(k, LineKind::Running | LineKind::Live)));
-    assert!(done.iter().any(|(_, t)| t == "  ok: exit code 0 after 3.0s"));
+    assert!(
+        !done
+            .iter()
+            .any(|(k, _)| matches!(k, LineKind::Running | LineKind::Live))
+    );
+    assert!(
+        done.iter()
+            .any(|(_, t)| t == "  ok: exit code 0 after 3.0s")
+    );
     assert_eq!((state.live_since(), state.running_command()), (None, None));
 }
 
@@ -363,7 +370,10 @@ fn a_live_line_is_cut_to_a_narrow_pane_with_wide_characters() {
         }
     }
     let shown = texts_of(&state, 9);
-    assert_eq!(shown.iter().filter(|(k, _)| *k == LineKind::Live).count(), 2);
+    assert_eq!(
+        shown.iter().filter(|(k, _)| *k == LineKind::Live).count(),
+        2
+    );
 }
 
 #[test]

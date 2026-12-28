@@ -1050,11 +1050,7 @@ async fn attempt(
     // worker's lines are not told. A full channel drops a telling; the next
     // one holds the last lines anyway.
     let events = scope.events.clone();
-    let live = move |lines| {
-        events
-            .try_send(StreamEvent::ToolLive { id, lines })
-            .is_ok()
-    };
+    let live = move |lines| events.try_send(StreamEvent::ToolLive { id, lines }).is_ok();
     let live: Option<&LiveSink> = match scope.read_scope {
         None => Some(&live),
         Some(_) => None,

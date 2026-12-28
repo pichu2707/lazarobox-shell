@@ -150,7 +150,11 @@ impl ChatState {
         let out = change(self);
         if let Some((top, (width, before))) = pinned {
             let after = transcript::build(self, width);
-            let same = before.iter().zip(&after).take_while(|(a, b)| a == b).count();
+            let same = before
+                .iter()
+                .zip(&after)
+                .take_while(|(a, b)| a == b)
+                .count();
             if top > same {
                 let top = (top + after.len()).saturating_sub(before.len()).max(same);
                 self.scroll = Scroll::Pinned(top);

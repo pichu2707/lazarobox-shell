@@ -221,7 +221,9 @@ fn a_running_command_shows_how_long_it_has_run() {
         .render(area, &mut buf);
     let shown = text(&buf);
     assert!(
-        shown.contains("» run_command cargo test\n  running 12s\n  ┊ Compiling one\n  ┊ Compiling two"),
+        shown.contains(
+            "» run_command cargo test\n  running 12s\n  ┊ Compiling one\n  ┊ Compiling two"
+        ),
         "{shown}"
     );
 }

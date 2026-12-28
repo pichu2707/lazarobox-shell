@@ -855,7 +855,9 @@ async fn a_worker_command_tells_no_live_lines() {
     assert!(out.text.starts_with("exit code 0 "), "{}", out.text);
     let events = super::tests::events(&mut rx);
     assert!(
-        !events.iter().any(|e| matches!(e, StreamEvent::ToolLive { .. })),
+        !events
+            .iter()
+            .any(|e| matches!(e, StreamEvent::ToolLive { .. })),
         "{events:?}"
     );
 }
