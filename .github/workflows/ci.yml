@@ -125,6 +125,27 @@ jobs:
           LAZAROBOX_REQUIRE_PRIVATE_PROC: "1"
         run: cargo test --locked --test jail
 
+  # Code that builds only on Linux: macOS itself runs in macos.yml, at night
+  # and before a release.
+  macos-types:
+    name: macOS types (checked on Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@d86e0fa8f147d6539442c26a61ebba8becc19489 # 1.96.0
+        with:
+          targets: aarch64-apple-darwin
+          components: clippy
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Clippy for macOS
+        run: .github/scripts/check-macos-types.sh
+
   # `rust-version` in Cargo.toml is 1.88 (edition 2024): the oldest compiler
   # the crate promises to build with, which the pinned toolchain above cannot
   # prove on its own.
