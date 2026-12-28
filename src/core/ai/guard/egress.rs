@@ -110,6 +110,7 @@ mod tests {
             families: FamilySet::LEGACY,
             github_read: false,
             shell_blocked: false,
+            typed: Vec::new(),
             cloud: None,
             local_only: None,
             connectors: None,

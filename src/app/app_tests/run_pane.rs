@@ -406,10 +406,73 @@ fn what_a_dropped_command_changed_is_a_line_of_its_chat() {
     let mut a = super::github_grant::tools_app();
     let line = "files changed while the command ran: created \"made\"".to_owned();
     for _ in 0..2 {
-        a.update(AppEvent::FilesLeft(id2(), vec![line.clone()]));
+        a.update(AppEvent::FilesLeft(id2(), 0, vec![line.clone()]));
     }
     let chat = super::tool_run::chat_of(&a);
     let said = |e: &&crate::core::ai::chat::Entry| matches!(e, crate::core::ai::chat::Entry::System(text) if *text == line);
     assert_eq!(chat.entries().iter().filter(said).count(), 2);
-    a.update(AppEvent::FilesLeft(PaneId::for_test(9), vec![line]));
+    a.update(AppEvent::FilesLeft(PaneId::for_test(9), 0, vec![line]));
+}
+
+// A `run_shell` command killed by the quit has no list of what it changed.
+#[test]
+fn the_quit_prompt_says_what_a_shell_command_changed_will_not_be_listed() {
+    use crate::core::ai::chat::engine::CallId;
+    let mut a = super::github_grant::tools_app();
+    let (turn, _) = super::github_grant::send(&mut a);
+    for event in [
+        StreamEvent::ToolCall {
+            id: CallId(9),
+            name: "run_shell".into(),
+            summary: "cargo test".into(),
+            approval: None,
+            restored: Vec::new(),
+            server: None,
+        },
+        StreamEvent::ToolLive {
+            id: CallId(9),
+            lines: Vec::new(),
+        },
+    ] {
+        a.update(AppEvent::Chat(id2(), turn, event));
+    }
+    press(&mut a, "q");
+    assert_eq!(
+        a.status_label(200).as_deref(),
+        Some("Quit? still running: cargo test; what it changed will not be listed (y/n)")
+    );
+    // The names matter more than the warning on a narrow screen.
+    assert_eq!(
+        a.status_label(50).as_deref(),
+        Some("Quit? still running: cargo test (y/n)")
+    );
+}
+
+// Closing the pane loses the list, and the question says it first.
+#[test]
+fn closing_a_pane_with_a_shell_command_says_its_changes_will_not_be_listed() {
+    use crate::core::ai::chat::engine::CallId;
+    let mut a = super::github_grant::tools_app();
+    let (turn, _) = super::github_grant::send(&mut a);
+    for event in [
+        StreamEvent::ToolCall {
+            id: CallId(9),
+            name: "run_shell".into(),
+            summary: "make".into(),
+            approval: None,
+            restored: Vec::new(),
+            server: None,
+        },
+        StreamEvent::ToolLive {
+            id: CallId(9),
+            lines: Vec::new(),
+        },
+    ] {
+        a.update(AppEvent::Chat(id2(), turn, event));
+    }
+    a.input = InputMode::Confirm(Confirm::ClosePane);
+    assert_eq!(
+        a.status_label(200).as_deref(),
+        Some("Close pane? what its command changed will not be listed (y/n)")
+    );
 }

@@ -804,3 +804,22 @@ fn requests_for_files_tests_and_commits_are_as_on_main() {
         assert_eq!(asks(request), *now, "{request}");
     }
 }
+
+#[test]
+fn a_test_run_by_run_shell_counts_and_another_line_does_not() {
+    let ran = |command: &str| {
+        let e = exchange(
+            "run_shell",
+            json!({"command": command}),
+            "exit code 0 after 0.4s\n2 passed",
+        );
+        let offered = ["write_file".to_owned(), "run_shell".to_owned()];
+        check_offered("x", "I ran the tests.", [&e], &offered)
+    };
+    for line in ["cargo test", "cd a && npm test 2>&1 | tail -5"] {
+        assert_eq!(ran(line), None, "{line}");
+    }
+    for line in ["echo test", "ls tests", "cat unittest.py"] {
+        assert_eq!(ran(line), missing(Step::TestRun, Why::Claimed), "{line}");
+    }
+}

@@ -291,6 +291,7 @@ mod tests {
             ollama: OllamaWire::default(),
             github_read: false,
             shell_blocked: false,
+            typed: Vec::new(),
             cloud: None,
             cache: CacheOptions::default(),
         }

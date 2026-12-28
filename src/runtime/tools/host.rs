@@ -969,6 +969,8 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
     // How an answer of the approval mode is taken: only as the facts this
     // ask carried allow.
     let mut unprompted = Unprompted::Never;
+    // A `run_shell` line, from its own judging to its run.
+    let mut shell = None;
     // Where the call may lead once it runs.
     let mut within = Within::Anywhere;
     // A GitHub read: what the checks before the prompt found and the keys
@@ -1099,6 +1101,28 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
             // A command is judged before it asks: a refusal never opens a prompt.
             // A worker's ask names its session and label (D19): only the scope
             // knows them, not the plan.
+            (
+                Call::RunShell {
+                    command,
+                    cwd,
+                    timeout_secs,
+                },
+                _,
+                _,
+            ) => {
+                let line = exec::shell::ShellCall {
+                    command: command.clone(),
+                    cwd: cwd.clone(),
+                    timeout_secs: *timeout_secs,
+                };
+                match exec::shell::prepare(&host, &scope, &line).await {
+                    Ok((prepared, its_ask)) => {
+                        ask = Some(its_ask);
+                        shell = Some((line, prepared));
+                    }
+                    Err(why) => checked = Err(why.into()),
+                }
+            }
             (Call::RunCommand { .. }, locality, read_scope) => {
                 match exec::plan(&host, &scope, valid).await {
                     Ok(plan) => {
@@ -1654,6 +1678,26 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                 }
                 // Read-only metadata of the panes: it never asked.
                 (Decision::Sent, Call::ListPanes) => list_panes(listed.take().unwrap_or_default()),
+                // After `y`, or unasked where this host's own ask said so: the
+                // line is judged again before it starts.
+                (decision @ (Decision::Sent | Decision::Unprompted), Call::RunShell { .. }) => {
+                    match shell.take() {
+                        Some((line, prepared)) => {
+                            let answer = Answer::Decided(decision);
+                            let (done, work) =
+                                exec::shell::finish(&host, &scope, id, &line, prepared, answer)
+                                    .await;
+                            owed.work = work;
+                            done
+                        }
+                        None => ended(ToolStatus::Error, CANCELLED.to_owned(), CANCELLED),
+                    }
+                }
+                (_, Call::RunShell { .. }) => ended(
+                    ToolStatus::Denied,
+                    format!("denied: {NOT_APPROVED}"),
+                    NOT_APPROVED,
+                ),
                 // Only after `y`: the sandbox starts here and nowhere else.
                 (Decision::Sent, call @ Call::RunCommand { .. }) => {
                     denied_command = None;

@@ -341,6 +341,7 @@ pub fn execute_within(
         | Call::WriteFile { .. }
         | Call::EditFile { .. }
         | Call::RunCommand { .. }
+        | Call::RunShell { .. }
         | Call::GitStatus
         | Call::ListPanes
         | Call::ReadPane { .. }

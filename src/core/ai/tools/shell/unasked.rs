@@ -123,10 +123,34 @@ fn cargo(verb: &str, args: &[&str]) -> bool {
 }
 
 fn pytest(args: &[&str]) -> bool {
-    args.iter().all(|w| {
-        !w.starts_with('-')
-            || PYTEST_FLAGS.contains(w)
-            || w.starts_with("--tb=")
-            || w.starts_with("--maxfail=")
-    })
+    let mut words = args.iter();
+    while let Some(&word) = words.next() {
+        let accepted = match word {
+            // Their value names tests and marks, not a file.
+            "-k" | "-m" => words
+                .next()
+                .is_none_or(|value| !value.starts_with(['-', '@'])),
+            _ if word.starts_with('-') => {
+                PYTEST_FLAGS.contains(&word)
+                    || word.starts_with("--tb=")
+                    || word.starts_with("--maxfail=")
+            }
+            _ => collected(word),
+        };
+        if !accepted {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether pytest, given this path, runs nothing it would not collect by
+/// itself: a file named by hand is imported whatever it is called, and
+/// `@file` reads more arguments from it.
+fn collected(word: &str) -> bool {
+    let path = word.split('[').next().unwrap_or(word);
+    let path = path.split("::").next().unwrap_or(path);
+    let name = path.rsplit('/').next().unwrap_or(path);
+    !word.starts_with('@')
+        && (!name.ends_with(".py") || name.starts_with("test_") || name.ends_with("_test.py"))
 }

@@ -534,8 +534,8 @@ pub async fn run(start_args: crate::core::start::StartArgs) -> io::Result<()> {
     );
     // What a dropped command changed is said when it is known, turn or none.
     let files_tx = hub_tx.clone();
-    tool_host.tell_files(Arc::new(move |pane, lines| {
-        let _ = files_tx.blocking_send(AppEvent::FilesLeft(pane, lines));
+    tool_host.tell_files(Arc::new(move |pane, epoch, lines| {
+        let _ = files_tx.blocking_send(AppEvent::FilesLeft(pane, epoch, lines));
     }));
     // The runs of orchestrating panes (D1): worker turns go through the chat's
     // runner, prompt overrides and socket folders. Their events go to the app
@@ -1422,6 +1422,12 @@ async fn run_loop(
             }
             // `panes` keeps the worker, and so a sender, for the whole loop.
             Some(event) = hub_rx.recv() => {
+                // Told late, about a conversation that is gone.
+                if let AppEvent::FilesLeft(pane, epoch, _) = &event
+                    && (panes.chats.as_ref()).is_some_and(|c| c.files_stale(*pane, *epoch))
+                {
+                    continue;
+                }
                 if step(&mut app, event, panes) {
                     return Ok(());
                 }
@@ -4924,6 +4930,7 @@ mod tests {
             ollama: Default::default(),
             github_read: false,
             shell_blocked: false,
+            typed: Vec::new(),
             cloud: None,
         };
         let effects = vec![
@@ -6273,6 +6280,7 @@ mod tests {
             ollama: Default::default(),
             github_read: false,
             shell_blocked: false,
+            typed: Vec::new(),
             cloud: None,
         }
     }

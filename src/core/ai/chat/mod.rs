@@ -175,6 +175,8 @@ pub const GH_FAILED_NOTICE: &str = "gh failed (exit ";
 pub const FILES_NOTICE: &str = "files changed while the command ran: ";
 /// What a line about what was not compared starts with.
 pub const FILES_SKIPPED: &str = "files not compared: ";
+/// The start of the line that says why a command ran with no prompt.
+pub const RAN_UNASKED: &str = "ran without asking: ";
 /// System line for a send while an answer is still streaming.
 pub const BUSY: &str = "still answering: wait for it or press Esc to cancel";
 /// System line for a send into a full conversation.
@@ -598,6 +600,8 @@ pub struct ChatState {
     approval_mode: ApprovalMode,
     /// Commands typed or run without a prompt in the turn in flight.
     auto_typed: u8,
+    /// `run_shell` commands that went alone this turn.
+    auto_shelled: u8,
     /// The pane of the last command of this turn typed and not run.
     typed_not_run: Option<usize>,
     /// The pane whose typed line the app follows after the user's Enter.
@@ -617,6 +621,8 @@ pub struct ChatState {
     /// The user lifted the block of this conversation (`lift_block`). Memory
     /// only: never stored, never sent to an engine.
     block_lifted: bool,
+    /// The folders left out of a file comparison that the user was told of.
+    skipped_told: std::collections::BTreeSet<String>,
     /// The conversation holds rows of a newer version, so its block can never
     /// be lifted, whatever it reads later.
     unknown_rows: bool,
@@ -802,6 +808,7 @@ impl ChatState {
             armed_at: None,
             approval_mode: ApprovalMode::default(),
             auto_typed: 0,
+            auto_shelled: 0,
             typed_not_run: None,
             followed: None,
             expected_typed: None,
@@ -811,6 +818,7 @@ impl ChatState {
             github_read: false,
             block_why: BlockWhy::Marker,
             block_lifted: false,
+            skipped_told: Default::default(),
             unknown_rows: false,
             github_unmarked: false,
             github_granted: false,
@@ -1486,6 +1494,14 @@ impl ChatState {
     }
 
     /// One more command was typed without a prompt in this turn.
+    pub fn auto_shelled(&self) -> u8 {
+        self.auto_shelled
+    }
+
+    pub fn note_auto_shelled(&mut self) {
+        self.auto_shelled = self.auto_shelled.saturating_add(1);
+    }
+
     pub fn note_auto_typed(&mut self) {
         self.auto_typed = self.auto_typed.saturating_add(1);
     }
@@ -1721,6 +1737,29 @@ impl ChatState {
 
     /// Adds a transient system line: shown in the transcript, never stored
     /// and never sent to the model (like every `Entry::System`).
+    /// A line about what a command changed, or about what was not compared.
+    pub fn files_line(&mut self, line: String) {
+        // What stays as it was is said once: the folders left out, and one that
+        // was closed already. One a run closed is said each time.
+        if let Some(rest) = line.strip_prefix(FILES_SKIPPED)
+            && !rest.starts_with("could not")
+        {
+            let names: Vec<&str> = if rest.starts_with("could still not") {
+                vec![rest]
+            } else {
+                rest.split(", ").collect()
+            };
+            let mut new = false;
+            for name in names {
+                new |= self.skipped_told.insert(name.to_owned());
+            }
+            if !new {
+                return;
+            }
+        }
+        self.entries.push(Entry::System(line));
+    }
+
     pub fn push_system_line(&mut self, line: String) {
         self.entries.push(Entry::System(line));
         self.generation += 1;
@@ -2436,6 +2475,7 @@ impl ChatState {
         self.note_servers(&[]);
         self.clean_end = false;
         self.auto_typed = 0;
+        self.auto_shelled = 0;
         self.typed_not_run = None;
         self.followed = None;
         self.expected_typed = None;
@@ -2470,6 +2510,7 @@ impl ChatState {
                 ollama: Default::default(),
                 github_read: false,
                 shell_blocked: false,
+                typed: Vec::new(),
                 cloud: None,
             }),
         }
@@ -2559,12 +2600,15 @@ impl ChatState {
                 self.push_collapsing_line(line.clone(), line);
                 Follow::Nothing
             }
-            // The same files may change again: every run says its own.
+            // The same files may change again, and the same reason apply:
+            // every run says its own.
             StreamEvent::Notice(line)
-                if line.starts_with(FILES_NOTICE) || line.starts_with(FILES_SKIPPED) =>
+                if [FILES_NOTICE, FILES_SKIPPED, RAN_UNASKED]
+                    .iter()
+                    .any(|start| line.starts_with(start)) =>
             {
                 self.notice_since_tool = true;
-                self.entries.push(Entry::System(line));
+                self.files_line(line);
                 Follow::Nothing
             }
             StreamEvent::Notice(line) => {

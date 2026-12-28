@@ -134,6 +134,7 @@ async fn worker_turn(cloud: bool, guard: &SessionGuard, goal: &str) -> (String, 
         ollama: Default::default(),
         github_read: false,
         shell_blocked: false,
+        typed: Vec::new(),
         cloud: None,
     };
     let turn = Turn {

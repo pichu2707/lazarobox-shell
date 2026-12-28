@@ -807,6 +807,25 @@ async fn an_ollama_cloud_model_asks_for_a_github_read_and_the_start_blocks_its_r
     assert!(!refused.github_read.load(Ordering::Relaxed));
 }
 
+// What `run_shell` goes by: a read that started `gh` blocks the rest of the
+// turn, and one that was refused does not.
+#[tokio::test]
+async fn a_github_read_blocks_the_shell_lines_of_the_same_turn() {
+    use std::sync::atomic::Ordering;
+    for (origin, blocks) in [(Some(ORIGIN), true), (None, false)] {
+        let rig = rig_with(origin, LIST, "true", Duration::from_secs(30));
+        let (tx, _rx) = mpsc::channel(64);
+        let mut scope = TurnScope::new(tx, Locality::Local, rig.proj.clone());
+        scope.approver = Asks::new(Decision::Sent);
+        scope.families = FamilySet::LEGACY.with(Family::Github);
+        let scope = Arc::new(scope);
+        assert!(!scope.shell_blocked.load(Ordering::Relaxed));
+        let out = execute(rig.host.clone(), scope.clone(), list()).await;
+        assert_eq!(out.is_error, !blocks, "{out:?}");
+        assert_eq!(scope.shell_blocked.load(Ordering::Relaxed), blocks);
+    }
+}
+
 // A failed `gh` names its cause with a fixed sentence picked by known
 // substrings of its stderr; gh's own words never reach the output.
 #[test]

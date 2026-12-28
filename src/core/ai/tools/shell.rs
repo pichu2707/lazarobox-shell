@@ -228,17 +228,17 @@ pub struct Place<'a> {
     pub cwd: &'a Path,
 }
 
-/// Checks the text of a command and classifies it. `local` is the engine's
-/// locality, as for the pane; `scripts` are the names of the `package.json`
+/// Checks the text of a command and classifies it. `scripts` are the names of the `package.json`
 /// scripts.
-pub fn classify(
-    command: &str,
-    place: &Place,
-    local: bool,
-    scripts: &[String],
-) -> Result<Classified, Refusal> {
+pub fn classify(command: &str, place: &Place, scripts: &[String]) -> Result<Classified, Refusal> {
     let line = read(command)?;
-    let class = match read_only(command, place, local)? {
+    let read_only = read_only(command, place)?;
+    let parts = read_parts(command).unwrap_or_default();
+    let prints = prints_history(&parts);
+    let names: Vec<String> = (parts.iter().flat_map(|part| part.rev_names()))
+        .map(str::to_owned)
+        .collect();
+    let class = match read_only {
         Some(read) => read,
         None => listed(command, scripts).unwrap_or(Class::Free),
     };
@@ -254,6 +254,8 @@ pub fn classify(
         Class::ReadOnly { verb, targets } => Some(Work::Read {
             verb: *verb,
             targets: targets.clone(),
+            prints_history: prints,
+            names: names.clone(),
         }),
         _ => (command.split(" && ").map(declared))
             .collect::<Option<Vec<_>>>()
@@ -285,30 +287,101 @@ pub fn classify(
     })
 }
 
+/// The commands of a line that only reads: one, or a pipe of them. `None`
+/// when any part is not on the tables.
+pub fn read_parts(command: &str) -> Option<Vec<exec::SafeCommand<'_>>> {
+    let (mut parts, mut quote, mut from) = (Vec::new(), None, 0);
+    for (at, c) in command.char_indices() {
+        match (quote, c) {
+            (None, '\'' | '"') => quote = Some(c),
+            (Some(open), c) if c == open => quote = None,
+            (None, '|') => {
+                parts.push(&command[from..at]);
+                from = at + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&command[from..]);
+    let last = parts.len() - 1;
+    (parts.into_iter().enumerate())
+        .map(|(n, mut part)| {
+            // One space beside each `|`, and no other.
+            if n > 0 {
+                part = part.strip_prefix(' ')?;
+            }
+            if n < last {
+                part = part.strip_suffix(' ')?;
+            }
+            let safe = exec::parse_shell(part, n > 0).ok()?;
+            // A filter of jq can read the environment or another file, and
+            // its `@` formats rewrite a value so that it is not masked.
+            let reaches = safe.as_str().starts_with("jq ")
+                && ["env", "ENV", "import", "include", "@"]
+                    .iter()
+                    .any(|name| safe.as_str().contains(name));
+            // A `cd` moves a shell that ends with the call.
+            // `-o` cuts a value from the name that says it is a secret.
+            let cuts = matches!(safe.verb(), Verb::Grep | Verb::Rg)
+                && safe.flags().any(|flag| {
+                    let short = flag.starts_with('-') && !flag.starts_with("--");
+                    flag == "--only-matching" || short && flag.contains('o')
+                });
+            (safe.verb() != Verb::Cd && !reaches && !cuts).then_some(safe)
+        })
+        .collect()
+}
+
+/// Whether a part prints what files held. `diff` and `show` do unless a
+/// summary flag was taken and no patch one, `log` when a patch one was.
+fn prints_history(parts: &[exec::SafeCommand<'_>]) -> bool {
+    parts.iter().any(|part| {
+        let mut words = part.as_str().split(' ');
+        if words.next() != Some("git") {
+            return false;
+        }
+        let sub = words.find(|word| *word != "--no-pager");
+        let short = |flag: &str, letter: char| {
+            flag.starts_with('-') && !flag.starts_with("--") && flag.contains(letter)
+        };
+        let patch = (part.flags()).any(|f| f == "--patch" || short(f, 'p'));
+        let summary = (part.flags()).any(|f| {
+            matches!(f, "--stat" | "--name-only" | "--name-status" | "--no-patch") || short(f, 's')
+        });
+        match sub {
+            Some("diff" | "show") => patch || !summary,
+            Some("log") => patch,
+            _ => false,
+        }
+    })
+}
+
 /// The class of a command that only reads inside the project; `None` when it
 /// is not one, and an error when it would be but reads outside.
-fn read_only(command: &str, place: &Place, local: bool) -> Result<Option<Class>, Refusal> {
-    let Ok(safe) = exec::parse_for(command, local) else {
+fn read_only(command: &str, place: &Place) -> Result<Option<Class>, Refusal> {
+    let Some(parts) = read_parts(command) else {
         return Ok(None);
     };
-    // A `cd` moves a shell that ends with the call.
-    if safe.verb() == Verb::Cd {
-        return Ok(None);
-    }
     let dir = place.root.join(place.cwd);
     let root = normalize(place.root);
     let mut secret = false;
     let mut targets = Vec::new();
-    for target in safe.targets() {
+    for target in parts.iter().flat_map(|part| part.targets()) {
         let path = match target.input.strip_prefix('~') {
             Some(rest) => place.home.join(rest.trim_start_matches('/')),
             None => dir.join(target.input),
         };
         let real = normalize(&path);
         let Ok(inside) = real.strip_prefix(&root) else {
-            return Err(Refusal::OutsideRead);
+            // A whole line that reads outside has its own tool to use.
+            return match parts.len() {
+                1 => Err(Refusal::OutsideRead),
+                _ => Ok(None),
+            };
         };
-        secret |= is_git_secret(&real) || is_secret(inside);
+        // What is under `.git` holds ids of commits that are gone.
+        let under_git = inside.components().any(|part| part.as_os_str() == ".git");
+        secret |= under_git || is_git_secret(&real) || is_secret(inside);
         targets.push(ReadTarget {
             input: target.input.to_owned(),
             want: target.want,
@@ -316,8 +389,27 @@ fn read_only(command: &str, place: &Place, local: bool) -> Result<Option<Class>,
             searched: target.searched,
         });
     }
-    let verb = safe.verb();
+    // `rev:path`, `:0:path` and `@` name an object, not a file.
+    let names_object = |part: &exec::SafeCommand| {
+        part.as_str().starts_with("git ")
+            && part
+                .targets()
+                .any(|t| t.input.contains(':') || t.input.starts_with('@'))
+    };
+    if parts.iter().any(names_object) {
+        return Ok(None);
+    }
+    // The repository's settings are asked about for git, where there is one.
+    let git = |verb| matches!(verb, Verb::GitStatus | Verb::GitLog | Verb::GitDiff);
+    let verb = (parts.iter().map(|part| part.verb()))
+        .find(|verb| git(*verb))
+        .unwrap_or_else(|| parts[0].verb());
     Ok((!secret).then_some(Class::ReadOnly { verb, targets }))
+}
+
+/// [`is_secret`] for a path as git names it, from the top of the repository.
+pub fn is_secret_path(path: &Path) -> bool {
+    is_git_secret(path) || is_secret(path)
 }
 
 /// Whether a path inside the project names a secret: the read tools' rules,

@@ -31,7 +31,7 @@ use std::ops::Range;
 mod specs;
 #[cfg(test)]
 use specs::BASE;
-use specs::{SPECS, Spec, Tier, Value};
+use specs::{SHELL_SPECS, SPECS, Spec, Tier, Value};
 
 use super::command::{MAX_COMMAND_BYTES, is_invisible};
 use super::paths::Want;
@@ -107,6 +107,8 @@ enum Role {
     Value,
     Pattern,
     Path,
+    /// A revision or a range of them.
+    Rev,
 }
 
 /// Why a command is not run directly: the byte span of the offending token
@@ -126,6 +128,8 @@ pub struct SafeCommand<'a> {
     words: [&'a str; MAX_WORDS],
     roles: [Role; MAX_WORDS],
     len: usize,
+    /// It reads the output of the command before it in a pipe.
+    stdin: bool,
 }
 
 impl<'a> SafeCommand<'a> {
@@ -137,6 +141,36 @@ impl<'a> SafeCommand<'a> {
         self.verb
     }
 
+    /// Only grep reads `-r` (walk the folders): other verbs give the letter
+    /// another meaning (`ls -r` reverses, `jq -r` prints raw), and rg always
+    /// walks.
+    fn recursive(&self) -> bool {
+        self.words[0] == "grep"
+            && (1..self.len).any(|k| {
+                self.roles[k] == Role::Flag
+                    && !self.words[k].starts_with("--")
+                    && self.words[k].contains('r')
+            })
+    }
+
+    /// The flags the grammar took as flags, so never a word of a quote.
+    pub fn flags(&self) -> impl Iterator<Item = &'a str> + use<'a> {
+        let (roles, words) = (self.roles, self.words);
+        (0..self.len)
+            .filter(move |&k| roles[k] == Role::Flag)
+            .map(move |k| words[k])
+    }
+
+    /// What each revision names, `HEAD` apart: only a ref may be one.
+    pub fn rev_names(&self) -> impl Iterator<Item = &'a str> + use<'a> {
+        let (roles, words) = (self.roles, self.words);
+        (0..self.len)
+            .filter(move |&k| roles[k] == Role::Rev)
+            .flat_map(move |k| words[k].split(".."))
+            .filter_map(|end| end.trim_start_matches('.').split(['^', '~']).next())
+            .filter(|name| !name.is_empty() && *name != "HEAD")
+    }
+
     /// Every path the command touches and how: the shell's cwd first (every
     /// verb but `cd` resolves against it), then the path arguments, or `~`
     /// for a bare `cd`. The pattern of a search and the values of flags are
@@ -145,14 +179,7 @@ impl<'a> SafeCommand<'a> {
         let (roles, words) = (self.roles, self.words);
         let paths = (0..self.len).filter(move |&k| roles[k] == Role::Path);
         let none = paths.clone().next().is_none();
-        // Only grep reads `-r` (walk the folders): other verbs give the letter
-        // another meaning (`ls -r` reverses), and rg always walks.
-        let recursive = self.verb == Verb::Grep
-            && (1..self.len).any(|k| {
-                self.roles[k] == Role::Flag
-                    && !self.words[k].starts_with("--")
-                    && self.words[k].contains('r')
-            });
+        let recursive = self.recursive();
         // What the arguments are for: names only, or the text of files. find
         // walks too: it lists the names below what it is given.
         let (want, searched) = match self.verb {
@@ -171,7 +198,7 @@ impl<'a> SafeCommand<'a> {
         };
         // The pane's directory: what a command with no path acts on. `pwd`
         // reads no file and goes nowhere, so it runs wherever the pane is.
-        let acts = none && self.verb != Verb::Pwd;
+        let acts = none && self.verb != Verb::Pwd && !self.stdin;
         let cwd = match (self.verb, none) {
             (Verb::Cd, true) => Some(Target::new("~", want, true, false)),
             (Verb::Cd, false) => None,
@@ -220,10 +247,37 @@ pub fn parse(text: &str) -> Result<SafeCommand<'_>, Fallback> {
 /// that is `local` or not: a local engine runs only the `Tier::Base`
 /// entries, and every other command is a [`Fallback`].
 pub fn parse_for(text: &str, local: bool) -> Result<SafeCommand<'_>, Fallback> {
-    parse_in(text, &SPECS, local)
+    parse_in(text, &SPECS, local, false)
 }
 
-fn parse_in<'a>(text: &'a str, specs: &[Spec], local: bool) -> Result<SafeCommand<'a>, Fallback> {
+/// One command of a line of `run_shell`: the table of every engine and the
+/// rows of its own. `piped` is one that reads the command before it, which
+/// needs no path.
+pub fn parse_shell(text: &str, piped: bool) -> Result<SafeCommand<'_>, Fallback> {
+    let mut all = [&SPECS[..], &SHELL_SPECS].concat();
+    if piped {
+        for spec in &mut all {
+            spec.paths.start = 0;
+        }
+    }
+    let mut safe = parse_in(text, &all, false, true)?;
+    // The others read the disk whatever is piped into them, `grep -r` too.
+    let filter = matches!(
+        safe.verb,
+        Verb::Cat | Verb::Head | Verb::Tail | Verb::Wc | Verb::Grep | Verb::Rg
+    );
+    safe.stdin = piped && filter && !safe.recursive();
+    Ok(safe)
+}
+
+/// `shell` is a line of `run_shell`, which also takes the characters of a
+/// revision and a `|` in a quoted filter: bash does nothing with them there.
+fn parse_in<'a>(
+    text: &'a str,
+    specs: &[Spec],
+    local: bool,
+    shell: bool,
+) -> Result<SafeCommand<'a>, Fallback> {
     let bytes = text.as_bytes();
     if bytes.len() > MAX_COMMAND_BYTES {
         return Err(fallback(MAX_COMMAND_BYTES..bytes.len(), "command too long"));
@@ -259,6 +313,14 @@ fn parse_in<'a>(text: &'a str, specs: &[Spec], local: bool) -> Result<SafeComman
             if c == if quoted { quote } else { b' ' } {
                 break;
             }
+            // Judged whole below, or inert inside single quotes.
+            let inert = shell
+                && (c == b'^' && !quoted && words[0] == "git"
+                    || c == b'|' && quote == b'\'' && words[0] == "jq");
+            if inert {
+                i += 1;
+                continue;
+            }
             i += step(text, i, quoted)
                 .map_err(|why| fallback(start..token_end(bytes, start), why))?;
         }
@@ -271,7 +333,13 @@ fn parse_in<'a>(text: &'a str, specs: &[Spec], local: bool) -> Result<SafeComman
                 after.map(|_| "text after a quote")
             })
         } else {
-            check_word(words[len])
+            let word = words[len];
+            let marked = word.contains('^') || word.get(1..).is_some_and(|w| w.contains('~'));
+            match shell && marked && words[0] == "git" {
+                true if is_rev(word) => None,
+                true => Some("not a revision"),
+                false => check_word(word),
+            }
         };
         if let Some(why) = why {
             let end = if quoted {
@@ -460,6 +528,8 @@ fn finish<'a>(
             if !count && !flags.bytes().all(|b| spec.flags.contains(&b)) {
                 return Err(fallback(at(word), "flag not allowed"));
             }
+        } else if spec.revs && is_rev(word) {
+            roles[k - 1] = Role::Rev;
         } else if spec.pattern && !pattern {
             roles[k - 1] = Role::Pattern;
             pattern = true;
@@ -482,8 +552,36 @@ fn finish<'a>(
             words,
             roles,
             len,
+            stdin: false,
         }),
     }
+}
+
+/// A revision or a range of two that cannot be taken for a path or for shell
+/// syntax: `HEAD`, a commit's id, or a name with `..`, `^` or `~` after it.
+fn is_rev(word: &str) -> bool {
+    let marked = word.contains("..") || word.contains(['^', '~']);
+    let (ends, range) = match word.split_once("...") {
+        Some((from, to)) => (vec![from, to], true),
+        None => match word.split_once("..") {
+            Some((from, to)) => (vec![from, to], true),
+            None => (vec![word], false),
+        },
+    };
+    ends.iter().all(|end| {
+        let mut parts = end.split(['^', '~']);
+        let name = parts.next().unwrap_or_default();
+        let id = (4..=40).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_hexdigit());
+        // After each mark, a count or nothing.
+        let counts = parts.all(|n| n.bytes().all(|b| b.is_ascii_digit()));
+        let plain = |b: u8| b.is_ascii_alphanumeric() || b"_./-".contains(&b);
+        let named = !name.starts_with(['-', '.', '/'])
+            && !name.ends_with(['.', '/'])
+            && !name.contains("..")
+            && !name.is_empty()
+            && name.bytes().all(plain);
+        named && counts && (name == "HEAD" || id || range || marked)
+    })
 }
 
 /// Why the word after a valued flag is not what it takes; `None` when it is.

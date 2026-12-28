@@ -1402,6 +1402,7 @@ async fn a_codex_worker_command_equals_the_chat_command_apart_from_the_prompt() 
         ollama: Default::default(),
         github_read: false,
         shell_blocked: false,
+        typed: Vec::new(),
         cloud: None,
     };
     let job = |request: &ChatRequest| -> Job {
@@ -2619,6 +2620,7 @@ async fn ctrl_c_cancels_the_orchestrator_turn_and_every_worker() {
         ollama: Default::default(),
         github_read: false,
         shell_blocked: false,
+        typed: Vec::new(),
         cloud: None,
     };
     chats.send(pane(), 1, request);

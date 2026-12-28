@@ -14,11 +14,12 @@ use crate::core::ai::{
         approval::{
             Approval, ApprovalAsk, ApprovalPrompt, BUSY, CONSENT_KEYS, EXEC_TARGET, EXTERNAL_KEYS,
             FOLDER_CHECKING_KEYS, FOLDER_KEYS, FULL_SCREEN, HALF_TYPED, HELD_ALONE_KEYS, HELD_KEYS,
-            ISSUE_DRAFT_KEYS, JUDGE_KEYS, LIMIT_KEYS, LimitFile, MULTI_LINE, NO_CWD, NON_UTF8,
-            NOTE_MARK, OUTSIDE_KEYS, Origin, PANES_KEYS, Press, READ_KEYS, RUN_CANCELLED, RUN_KEYS,
-            RUNNING, Reply, SEARCH_KEYS, SHELL_TARGET, TYPE_KEYS, YOURS, drive_grant_prompt,
-            exec_notice, grant_prompt, may_run_on_y, resume_prompt, run_sent_line, shell_notice,
-            tool_grant_prompt, with_line, without_pane_state,
+            ISSUE_DRAFT_KEYS, JUDGE_KEYS, LIMIT_KEYS, LimitFile, MAX_SHELL_PER_TURN, MULTI_LINE,
+            NO_CWD, NON_UTF8, NOTE_MARK, OUTSIDE_KEYS, Origin, PANES_KEYS, Press, READ_KEYS,
+            RUN_CANCELLED, RUN_KEYS, RUNNING, Reply, SEARCH_KEYS, SHELL_KEYS, SHELL_LIMIT_WHY,
+            SHELL_TARGET, TYPE_KEYS, YOURS, drive_grant_prompt, exec_notice, grant_prompt,
+            may_run_on_y, resume_prompt, run_sent_line, shell_notice, tool_grant_prompt, with_line,
+            without_pane_state,
         },
         approval_rows::fits,
         engine::{CallId, Decision},
@@ -1116,14 +1117,21 @@ impl App {
                 unprotected,
                 effects,
                 non_latin,
-                unasked: _,
+                unasked,
             } => {
+                // It would have gone alone but for the limit of the turn.
+                if unasked.is_some()
+                    && chat.approval_mode() == crate::core::ai::config::ApprovalMode::Run
+                    && chat.auto_shelled() >= MAX_SHELL_PER_TURN
+                {
+                    why = Some(SHELL_LIMIT_WHY.to_owned());
+                }
                 let folder = display_word(cwd);
                 Some(ApprovalPrompt {
                     whole_command: true,
                     target: SHELL_TARGET.to_owned(),
                     command: script_block(format!("{command}\nin {folder}"), script.as_deref()),
-                    keys: EXTERNAL_KEYS,
+                    keys: SHELL_KEYS,
                     armed,
                     why,
                     notice: Some(with_line(

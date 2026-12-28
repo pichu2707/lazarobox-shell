@@ -1825,6 +1825,7 @@ fn a_shell_command_is_shown_as_it_is_with_its_folder_scripts_and_notices() {
         unasked: None,
     };
     let prompt = shown(ask);
+    assert_eq!(prompt.keys, "y run it · n deny");
     assert_eq!(
         prompt.command,
         format!("{line}\nin 'my dir'\nscript test: vitest\npackage caches are this project's own")
@@ -1842,8 +1843,7 @@ fn a_shell_command_is_shown_as_it_is_with_its_folder_scripts_and_notices() {
 }
 
 // Spec (background-commands 6.1, 6.2): a command the host marked goes by
-// itself in `run` only, within the limit shared with the pane, and not once
-// the conversation is blocked.
+// itself in `run` only, and not once the conversation is blocked.
 #[test]
 fn a_marked_shell_command_is_answered_alone_in_run_mode_only() {
     use crate::core::ai::config::ApprovalMode;
@@ -1861,17 +1861,10 @@ fn a_marked_shell_command_is_answered_alone_in_run_mode_only() {
     };
     let (mut a, turn) = live();
     super::tool_run::chat_mut(&mut a).set_approval_mode(ApprovalMode::Run);
-    for call in 1..=u64::from(crate::core::ai::chat::approval::MAX_AUTO_PER_TURN) {
-        assert_eq!(
-            announce(&mut a, turn, call, marked(Some("it only reads"))),
-            vec![decision(turn, call, Decision::Unprompted)]
-        );
-    }
     assert_eq!(
-        announce(&mut a, turn, 20, marked(Some("it only reads"))),
-        Vec::new()
+        announce(&mut a, turn, 1, marked(Some("it only reads"))),
+        vec![decision(turn, 1, Decision::Unprompted)]
     );
-    assert!(pending(&a).is_some(), "the limit asks");
 
     for (mode, unasked) in [
         (ApprovalMode::Ask, Some("it only reads")),
@@ -1889,6 +1882,50 @@ fn a_marked_shell_command_is_answered_alone_in_run_mode_only() {
     let asked = announce(&mut a, turn, 1, marked(Some("it only reads")));
     assert_eq!(asked, Vec::new());
     assert!(pending(&a).is_some(), "a block asks");
+}
+
+// `run_shell` has a limit of its own, a stop for a loop, and says so.
+#[test]
+fn shell_commands_go_alone_a_hundred_times_a_turn_and_then_ask_why() {
+    use crate::core::ai::config::ApprovalMode;
+    let free = || ApprovalAsk::Shell {
+        command: "ls".into(),
+        cwd: ".".into(),
+        script: None,
+        timeout_secs: 30,
+        cloud: false,
+        earlier: None,
+        unprotected: None,
+        effects: Default::default(),
+        non_latin: false,
+        unasked: Some("it only reads"),
+    };
+    let (mut a, turn) = live();
+    super::tool_run::chat_mut(&mut a).set_approval_mode(ApprovalMode::Run);
+    for call in 1..=100 {
+        assert_eq!(
+            announce(&mut a, turn, call, free()),
+            vec![decision(turn, call, Decision::Unprompted)],
+            "{call}"
+        );
+    }
+    // None of them used up what `run_command` and the pane may do alone.
+    assert_eq!(super::tool_run::chat_mut(&mut a).auto_typed(), 0);
+    assert_eq!(announce(&mut a, turn, 101, free()), Vec::new());
+    let prompt = a.approval_prompt(id2()).unwrap();
+    assert_eq!(
+        prompt.why.as_deref(),
+        Some("100 commands ran without asking in this turn; this one asks")
+    );
+    // The next turn counts from nothing.
+    a.update(key('n'));
+    a.update(AppEvent::Chat(id2(), turn, StreamEvent::Done(Finish::Stop)));
+    a.update(key('q'));
+    let next = super::run_pane::enter_turn(&mut a);
+    assert_eq!(
+        announce(&mut a, next, 1, free()),
+        vec![decision(next, 1, Decision::Unprompted)]
+    );
 }
 
 // What is shown is what the program receives: an argument that is empty or has

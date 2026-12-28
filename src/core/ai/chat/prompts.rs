@@ -190,6 +190,13 @@ const ABILITIES: [(Family, &str); 3] = [
     ),
 ];
 
+/// Where [`TOOLS`] starts to speak of commands.
+const CALL_THE_TOOL: &str = "Call the tool for every command:";
+
+/// What a turn that offers `run_shell` is told first, before the rest about
+/// commands, which then speaks of the pane.
+const SHELL_FIRST: &str = "Call run_shell for a command: it runs in the project folder, in the background, has no terminal and takes no input. Use the user's shell pane only for what needs a real terminal: sudo, a password, an interactive program, docker or ssh, or moving their pane to a folder.";
+
 /// What a turn that offers `gh_issue_draft` is told about it, after the rest
 /// of the tools block (openspec `chat-issue-draft` D5): the three cases, and
 /// that the tool's own y/n is the permission. One sentence, ASCII.
@@ -238,6 +245,11 @@ pub fn with_tools(system: &str, families: FamilySet) -> String {
     };
     let block = if families.contains(Family::Memory) {
         format!("{block} {MEMORY_OFFER}")
+    } else {
+        block
+    };
+    let block = if families.contains(Family::Shell) {
+        block.replacen(CALL_THE_TOOL, &format!("{SHELL_FIRST} {CALL_THE_TOOL}"), 1)
     } else {
         block
     };

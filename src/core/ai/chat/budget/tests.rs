@@ -293,6 +293,7 @@ fn worker_request(system_chars: usize, prompt_chars: usize, num_ctx: Option<usiz
         cache: Default::default(),
         github_read: false,
         shell_blocked: false,
+        typed: Vec::new(),
         cloud: None,
         families: FamilySet::EMPTY,
         engine: "ollama".into(),

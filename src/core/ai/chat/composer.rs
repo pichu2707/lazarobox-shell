@@ -25,6 +25,8 @@ pub struct Composer {
     cursor: usize,
     /// The most characters it holds.
     cap: usize,
+    /// Some of it did not come from the user's own keys.
+    foreign: bool,
 }
 
 impl Default for Composer {
@@ -45,6 +47,7 @@ impl Composer {
             chars: Vec::new(),
             cursor: 0,
             cap,
+            foreign: false,
         }
     }
 
@@ -96,6 +99,7 @@ impl Composer {
     /// control or format character is dropped, and what does not fit under the cap is
     /// cut off.
     pub fn paste(&mut self, text: &str) {
+        self.foreign |= !text.is_empty();
         for c in text.chars() {
             if c == '\n' {
                 self.newline();
@@ -142,6 +146,8 @@ impl Composer {
             self.chars.drain(r.clone());
             self.cursor = r.start;
         }
+        // An emptied box starts over.
+        self.foreign &= !self.chars.is_empty();
     }
 
     /// Removes the whole cluster at the cursor.
@@ -149,6 +155,8 @@ impl Composer {
         if let Some(r) = self.cluster_after() {
             self.chars.drain(r);
         }
+        // An emptied box starts over.
+        self.foreign &= !self.chars.is_empty();
     }
 
     /// One cluster left, never into the middle of one.
@@ -233,7 +241,18 @@ impl Composer {
             .map_or(self.chars.len(), |i| self.cursor + i)
     }
 
+    /// Whether all it holds was typed by key.
+    pub fn typed(&self) -> bool {
+        !self.foreign
+    }
+
+    /// What it holds now does not count as typed.
+    pub fn taint(&mut self) {
+        self.foreign = true;
+    }
+
     pub fn clear(&mut self) {
+        self.foreign = false;
         self.chars.clear();
         self.cursor = 0;
     }

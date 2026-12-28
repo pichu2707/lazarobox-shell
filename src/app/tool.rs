@@ -12,7 +12,7 @@
 use super::auto_run::local_tier;
 use super::*;
 use crate::core::ai::chat::{
-    approval::MAX_AUTO_PER_TURN,
+    approval::MAX_SHELL_PER_TURN,
     approval::{
         Approval, ApprovalAsk, AutoCtx, DRIVE_GRANT_DENIED, EXEC_GRANT_DENIED, GITHUB_GRANT_DENIED,
         Origin, QUEUE_FULL, RESUME_DENIED, RESUME_LATER, Route, TOOL_GRANT_DENIED, answers_itself,
@@ -591,11 +591,11 @@ impl App {
             || chat.approvals().pending().is_some()
             || chat.run_block().is_some()
             || chat.run_paused()
-            || chat.auto_typed() >= MAX_AUTO_PER_TURN
+            || chat.auto_shelled() >= MAX_SHELL_PER_TURN
         {
             return None;
         }
-        chat.note_auto_typed();
+        chat.note_auto_shelled();
         self.dirty = true;
         Some(vec![Effect::ToolDecision {
             pane: id,

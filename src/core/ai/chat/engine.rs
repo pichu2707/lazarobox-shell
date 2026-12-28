@@ -71,6 +71,10 @@ pub struct ChatRequest {
     /// The GitHub block still holds: read and not lifted. `run_shell` goes by
     /// it.
     pub shell_blocked: bool,
+    /// The messages of this turn that the user typed by key, for `run_shell`:
+    /// nothing pasted, queued, restored or written by a model, and nothing
+    /// while the block holds. No adapter reads it.
+    pub typed: Vec<String>,
     /// Local-only mode was on when the app built the turn. Only the runtime
     /// reads it, to start just the `local = true` MCP servers; no adapter
     /// does, so the bytes an engine receives do not depend on it.

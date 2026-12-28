@@ -105,7 +105,10 @@ fn shorten(name: &str, body: &str, keep: usize) -> String {
         total - keep
     );
     let at = |n: usize| body.char_indices().nth(n).map_or(body.len(), |(i, _)| i);
-    if matches!(name, "read_pane" | "run_in_pane" | "run_command") {
+    if matches!(
+        name,
+        "read_pane" | "run_in_pane" | "run_command" | "run_shell"
+    ) {
         let from = at(total - keep);
         // Start on a whole line when one begins soon.
         let skip = body[from..]

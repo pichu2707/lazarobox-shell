@@ -1217,6 +1217,22 @@ fn a_worker_with_remote_git_hears_how_it_works() {
     }
 }
 
+#[test]
+fn a_turn_with_run_shell_is_told_which_command_goes_where() {
+    let set = FamilySet::LEGACY.with(Family::Exec);
+    let without = with_tools("", set);
+    assert!(!without.contains("run_shell"), "{without}");
+    let beside = with_tools("", set.with(Family::Shell));
+    for said in [
+        "Call run_shell for a command: it runs in the project folder, in the background",
+        "Use the user's shell pane only for what needs a real terminal",
+        "never print a command for the user to copy or run",
+        "the user types it in the pane",
+    ] {
+        assert!(beside.contains(said), "{said}: {beside}");
+    }
+}
+
 // Spec (chat-board-tools): only a turn with `board_read` hears of it, and
 // that it changes nothing.
 #[test]

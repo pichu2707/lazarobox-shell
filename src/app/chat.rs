@@ -122,6 +122,9 @@ impl UsageRead {
 /// Alt and Ctrl together.
 const ALT_CONTROL: KeyModifiers = KeyModifiers::ALT.union(KeyModifiers::CONTROL);
 
+/// Two keys closer together than this were not both pressed by hand.
+const PASTE_GAP: std::time::Duration = std::time::Duration::from_millis(10);
+
 impl App {
     /// `Prefix c`: a chat pane as a right split of the focused pane, opened
     /// from that pane's cwd. A split the layout refuses opens nothing. An
@@ -436,7 +439,13 @@ impl App {
             if repeat { Vec::new() } else { effects(app, id) }
         };
         match (key.code, mods) {
-            (KeyCode::Enter, KeyModifiers::NONE) => one_shot(App::chat_submit, self),
+            (KeyCode::Enter, KeyModifiers::NONE) => {
+                let rushed = self.key_rushed();
+                if rushed && let Some(chat) = self.focused_state_mut().chat_mut() {
+                    chat.composer_mut().taint();
+                }
+                one_shot(App::chat_submit, self)
+            }
             (KeyCode::Char('c'), KeyModifiers::CONTROL) => one_shot(App::chat_ctrl_c, self),
             (KeyCode::Esc, KeyModifiers::NONE) => one_shot(App::chat_cancel_key, self),
             (KeyCode::Down, KeyModifiers::ALT) => {
@@ -463,10 +472,26 @@ impl App {
             // Alt+Enter once modifyOtherKeys is off.
             (KeyCode::Enter, KeyModifiers::ALT)
             | (KeyCode::Char('j'), KeyModifiers::CONTROL)
-            | (KeyCode::Char('j'), ALT_CONTROL) => self.edit_composer(|c| c.newline()),
+            | (KeyCode::Char('j'), ALT_CONTROL) => {
+                let rushed = self.key_rushed();
+                self.edit_composer(|c| {
+                    c.newline();
+                    if rushed {
+                        c.taint();
+                    }
+                })
+            }
             (KeyCode::Tab, KeyModifiers::NONE) => one_shot(App::cd_complete, self),
             (KeyCode::Char('u'), KeyModifiers::CONTROL) => self.edit_composer(|c| c.clear()),
-            (KeyCode::Char(ch), _) if plain => self.edit_composer(|c| c.insert(ch)),
+            (KeyCode::Char(ch), _) if plain => {
+                let rushed = self.key_rushed();
+                self.edit_composer(|c| {
+                    c.insert(ch);
+                    if rushed {
+                        c.taint();
+                    }
+                })
+            }
             (KeyCode::Backspace, _) if plain => self.edit_composer(|c| c.backspace()),
             (KeyCode::Delete, _) if plain => self.edit_composer(|c| c.delete()),
             (KeyCode::Left, _) if plain => self.edit_composer(|c| c.left()),
@@ -531,6 +556,14 @@ impl App {
     /// afterwards, or cancelling, drops it. The text stays in the composer.
     pub(super) fn drop_parked_send(&mut self, id: PaneId) {
         self.waiting_sends.retain(|(pane, _)| *pane != id);
+    }
+
+    /// Whether this key came too soon after the one before to be a hand's:
+    /// a terminal that does not mark a paste sends it as keys.
+    pub(super) fn key_rushed(&mut self) -> bool {
+        let now = (self.clock)();
+        let last = self.last_text_key.replace(now);
+        last.is_some_and(|last| now.duration_since(last) < PASTE_GAP)
     }
 
     fn edit_composer(
@@ -827,6 +860,9 @@ impl App {
             chat.forget_external_tools();
             chat.set_tools_reserve(0);
         }
+        // Read before the box is cleared: what was queued or restored is not
+        // the box's own text, or was put back there.
+        let by_key = chat.composer().typed() && chat.composer().text() == text;
         match chat.send_at(text, availability, &system, now) {
             SendOutcome::Sent { turn, mut request } => {
                 // Whatever started this turn, no `y` lifts the block in it.
@@ -844,6 +880,10 @@ impl App {
                     self.announce_unknown_window(model);
                 }
                 self.offer_tools(id, &mut request);
+                // Never a coordinator's, nor while the block holds.
+                if by_key && !request.shell_blocked && !self.orchestrating(id) {
+                    request.typed = vec![text.to_owned()];
+                }
                 self.hide_server_offer(id);
                 // A selected model that names one local GGUF: the config
                 // keeps it and the server starts, before the engine is asked.

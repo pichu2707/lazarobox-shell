@@ -221,6 +221,9 @@ pub struct Ran {
     pub not_enforced: Option<String>,
     /// Not every folder was searched for git dirs the run may have changed.
     pub partial: bool,
+    /// A lock another program keeps was not waited for: a folder made for
+    /// the run may stay.
+    pub waited_out: bool,
 }
 
 /// The two settings every toolchain run gets, whatever the spec says: TCP
@@ -437,13 +440,22 @@ pub async fn run_jailed_live(
     // locked: only a place that cannot be made is left out.
     let mut reserved = Vec::new();
     let mut no_repository = false;
+    let mut waited_out = false;
+    let until = crate::runtime::tools::scratch::patience_ends();
     for name in [locked::LZR, ".git"] {
         let place = job.root.join(name);
         if job.spec.locked.contains(&place) {
-            match Reserved::new(&place) {
+            // It may wait for a lock: not on the async thread.
+            let at = place.clone();
+            let made = tokio::task::spawn_blocking(move || Reserved::new_by(&at, until))
+                .await
+                .map_err(io::Error::other)
+                .and_then(|made| made);
+            match made {
                 // Held until the run ends.
                 Ok(made) => {
                     no_repository |= name == ".git" && made.ours();
+                    waited_out |= made.waited_out();
                     reserved.push(made);
                 }
                 Err(_) => job.spec.locked.retain(|path| *path != place),
@@ -522,6 +534,15 @@ pub async fn run_jailed_live(
     );
     // The helper's own channel: the program is started with it closed.
     let (status, report) = io::pipe()?;
+    // The helper stays until the program has ended: it holds the locks too,
+    // for when lazarobox is killed. It closes them before the program starts,
+    // which only a contained command's helper does.
+    let mut keep = Vec::new();
+    if args.spec.contain {
+        for fd in reserved.iter().filter_map(Reserved::lock_fd) {
+            keep.push(high(fd)?);
+        }
+    }
     let started = spawn_with(
         Run {
             program: job.helper,
@@ -534,6 +555,7 @@ pub async fn run_jailed_live(
         None,
         Some(job.dir.as_fd()),
         live,
+        &keep,
     )
     .await;
     let done = match started {
@@ -563,6 +585,7 @@ pub async fn run_jailed_live(
         leftovers,
         not_enforced,
         partial,
+        waited_out,
     })
 }
 
@@ -619,10 +642,21 @@ pub struct Done {
 /// Bytes read from the pipe at a time.
 const CHUNK: usize = 16 * 1024;
 
+/// A copy of `fd`, on the same lock, out of the way of the descriptors a child
+/// is handed by number.
+fn high(fd: BorrowedFd<'_>) -> io::Result<OwnedFd> {
+    let low = fd.try_clone_to_owned()?;
+    if low.as_raw_fd() > STATUS_FD {
+        return Ok(low);
+    }
+    // `low` still has the number, so the next copy gets a higher one.
+    fd.try_clone_to_owned()
+}
+
 /// Starts `run`, reads its output until it ends and reaps it. Dropping the
 /// future kills the whole process group.
 pub async fn spawn_core(run: Run) -> io::Result<Done> {
-    spawn_with(run, None, None, None, None).await
+    spawn_with(run, None, None, None, None, &[]).await
 }
 
 /// [`spawn_core`] for the network step of remote git (#973), which runs
@@ -634,7 +668,7 @@ pub async fn spawn_core(run: Run) -> io::Result<Done> {
 /// past the cap fails with EFBIG and the program can say so. By the signal,
 /// git's parent would only report that its `index-pack` failed.
 pub async fn spawn_net(run: Run, fsize: u64, data: Option<u64>) -> io::Result<Done> {
-    spawn_with(run, None, Some((fsize, data)), None, None).await
+    spawn_with(run, None, Some((fsize, data)), None, None, &[]).await
 }
 
 /// [`spawn_core`], handing the program `status` as descriptor [`STATUS_FD`]
@@ -645,6 +679,7 @@ async fn spawn_with(
     caps: Option<(u64, Option<u64>)>,
     dir: Option<BorrowedFd<'_>>,
     live: Option<&LiveSink>,
+    keep: &[OwnedFd],
 ) -> io::Result<Done> {
     let started = Instant::now();
     let (reader, writer) = io::pipe()?;
@@ -674,6 +709,9 @@ async fn spawn_with(
     if let Some(status) = &status {
         command.env(STATUS_FD_VAR, STATUS_FD.to_string());
         crate::runtime::proc::hand_over(&mut command, status.as_raw_fd(), STATUS_FD);
+    }
+    for fd in keep {
+        crate::runtime::proc::hand_over(&mut command, fd.as_raw_fd(), fd.as_raw_fd());
     }
     let mut child = spawn(&mut command).await?;
     // The command holds the write ends: until it is gone the pipe never ends.
