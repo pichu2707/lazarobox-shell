@@ -918,6 +918,23 @@ impl App {
                 why: None,
                 notice: None,
             }),
+            // The host made the folder and the branch one clean line each.
+            ApprovalAsk::GitInit {
+                folder,
+                branch,
+                worker,
+            } => Some(ApprovalPrompt {
+                whole_command: false,
+                target: worker_target(
+                    worker.as_ref().map(|(_, label)| label.as_str()),
+                    "create a git repository (no hooks)",
+                ),
+                command: format!("git init {folder} (branch {branch})"),
+                keys: EXTERNAL_KEYS,
+                armed,
+                why: None,
+                notice: None,
+            }),
             // Name and email are one clean line each (checked before the ask), shown
             // as labelled values: two `git config --local` writes run, no shell.
             ApprovalAsk::GitIdentity { name, email } => Some(ApprovalPrompt {

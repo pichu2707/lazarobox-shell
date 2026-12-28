@@ -1657,6 +1657,8 @@ mod files_tests;
 #[cfg(test)]
 mod gate_tests;
 #[cfg(test)]
+mod git_init_tests;
+#[cfg(test)]
 mod git_remote_tests;
 #[cfg(test)]
 mod git_tests;

@@ -21,14 +21,15 @@ use super::{
 use crate::{
     core::ai::{
         chat::{
-            approval::{ApprovalAsk, add_line},
+            approval::{ApprovalAsk, add_line, flat},
             review::CommitReview,
         },
+        memory::local::gitignore,
         memory::redact::redact,
         orchestra::WorkerKey,
         toolchain::{SYSTEM_RX, env::scrub},
         tools::{
-            Call, ToolError,
+            Call, GIT_INIT_DONE, ToolError,
             git::{self as pure, GitError, remote::RemoteOp},
             hint::{Cond, Hint},
             label,
@@ -46,6 +47,11 @@ use crate::{
 
 pub(super) const COULD_NOT: &str = "could not run git";
 pub(super) const NOT_A_REPO: &str = "the project is not a git repository";
+/// [`NOT_A_REPO`] for a turn that can create one.
+const NOT_A_REPO_INIT: &str = "the project is not a git repository; call git_init to create one";
+/// How much of the folder and of the branch an init ask shows.
+const INIT_SHOWN: usize = 200;
+const INIT_NOT_ASKED: &str = "the repository was not the one the user approved; ask again";
 pub(super) const NO_GIT: &str =
     "git was not found in a place the sandbox can grant (such as /usr/bin)";
 pub(super) const TOO_OLD: &str = "git is too old (2.32 is needed) or its environment is not usable";
@@ -208,6 +214,7 @@ pub(super) async fn plan(
         });
     }
     match call {
+        Call::GitInit => plan_init(host, scope).await.map(Some),
         Call::GitFetch => super::git_remote::plan_remote(host, scope, RemoteOp::Fetch)
             .await
             .map(Some),
@@ -217,10 +224,15 @@ pub(super) async fn plan(
         Call::GitPush => super::git_remote::plan_remote(host, scope, RemoteOp::Push)
             .await
             .map(Some),
-        Call::GitAdd { paths } => plan_add(host, scope, paths).await.map(Some),
+        Call::GitAdd { paths } => (plan_add(host, scope, paths).await)
+            .map(Some)
+            .map_err(|why| {
+                let known = [NOT_A_REPO, REPO_REFUSED].into_iter().find(|k| *k == why);
+                known.map_or(why, |known| or_init(host, scope, known).to_owned())
+            }),
         Call::GitCommit { message } => (plan_commit(host, scope, message).await)
             .map(Some)
-            .map_err(String::from),
+            .map_err(|why| or_init(host, scope, why).to_owned()),
         Call::GitCommitReauthor => plan_reauthor(host, scope)
             .await
             .map(Some)
@@ -230,6 +242,131 @@ pub(super) async fn plan(
             .map_err(String::from),
         _ => Ok(None),
     }
+}
+
+/// `why`, naming `git_init` when the chat's folder can take a repository and
+/// the turn can create one.
+fn or_init(host: &ToolHost, scope: &TurnScope, why: &'static str) -> &'static str {
+    // A plain folder reads as one of these two, by what git finds above it.
+    let no_repo = why == NOT_A_REPO || why == REPO_REFUSED;
+    if !no_repo || !scope.families.contains(Family::GitStage) {
+        return why;
+    }
+    let env = host.scope_env(scope);
+    let free =
+        root_of(&env, &scope.origin).is_ok_and(|(_, root)| init_refusal(&env, &root).is_ok());
+    match free {
+        true => NOT_A_REPO_INIT,
+        false => why,
+    }
+}
+
+/// Why no repository can be created in `root`, the chat's real folder, and
+/// what to do. An empty `.git` folder is not a repository.
+fn init_refusal(env: &crate::runtime::tools::ToolEnv, root: &Path) -> Result<(), String> {
+    let here = super::files::chat_folder(env);
+    let concrete = crate::runtime::folder::probe(env, root)
+        .is_ok_and(|p| p.verdict == crate::core::ai::chat::folder::Verdict::Concrete);
+    if !concrete {
+        return Err(format!(
+            "{here} is too broad to hold a repository: ask the user to run /cd <project folder>, then call git_init"
+        ));
+    }
+    // The home folder and what is above it are never a project: a dotfiles
+    // repository there does not take this folder.
+    let home = env.home.as_ref().and_then(|h| fs::canonicalize(h).ok());
+    let below_home = |dir: &&Path| home.as_deref() != Some(*dir);
+    for dir in root.ancestors().take_while(below_home) {
+        let dot_git = dir.join(".git");
+        let Ok(meta) = fs::symlink_metadata(&dot_git) else {
+            continue;
+        };
+        if meta.is_dir() && fs::read_dir(&dot_git).is_ok_and(|mut e| e.next().is_none()) {
+            continue;
+        }
+        let linked =
+            meta.is_file() && crate::runtime::workspace::verified_common(dir, 4096).is_some();
+        let at = match linked {
+            true => format!("a linked worktree of a repository, at {}", dir.display()),
+            false => format!("already in a git repository at {}", dir.display()),
+        };
+        return Err(format!(
+            "{here} is {at}; nothing was created: use git_add and git_commit there"
+        ));
+    }
+    Ok(())
+}
+
+/// The run context of a `git_init`, once its folder can take a repository.
+async fn init_context(host: &ToolHost, scope: &TurnScope) -> Result<Ctx, String> {
+    let key = scope.git_key().ok_or(COULD_NOT)?;
+    let helper = host.exec.helper.clone().ok_or(COULD_NOT)?;
+    let parent = scratch_parent(host).ok_or(COULD_NOT)?;
+    let read = host.exec.read.clone();
+    let unreported = host.exec.sink(key);
+    let (env, origin, home) = (
+        host.scope_env(scope),
+        scope.origin.clone(),
+        host.home.clone(),
+    );
+    tokio::task::spawn_blocking(move || {
+        let ctx = context(&*read, &env, &origin, home, parent, helper, unreported)?;
+        init_refusal(&env, &ctx.root)?;
+        Ok(ctx)
+    })
+    .await
+    .map_err(|_| COULD_NOT)?
+}
+
+/// The ask of a `git_init`: the folder and the branch it would start on.
+async fn plan_init(host: &ToolHost, scope: &TurnScope) -> Result<ApprovalAsk, String> {
+    let ctx = init_context(host, scope).await?;
+    let branch = runtime::default_branch(&ctx, &*host.exec.read)
+        .await
+        .map_err(fault_text)?;
+    Ok(ApprovalAsk::GitInit {
+        folder: flat(&ctx.root.to_string_lossy(), INIT_SHOWN).0,
+        branch: flat(&branch, INIT_SHOWN).0,
+        worker: worker_of(scope),
+    })
+}
+
+/// The approved `git_init`: everything is checked again, then lazarobox runs
+/// it itself, and keeps its own `.lzr/` out of the new repository.
+async fn init(
+    host: &ToolHost,
+    scope: &TurnScope,
+    reviewed: Option<ApprovalAsk>,
+) -> Result<(Outcome, ToolStatus, String), String> {
+    let Some(ApprovalAsk::GitInit { branch, .. }) = reviewed else {
+        return Err(INIT_NOT_ASKED.to_owned());
+    };
+    let ctx = init_context(host, scope).await?;
+    let read = &*host.exec.read;
+    let now = runtime::default_branch(&ctx, read)
+        .await
+        .map_err(fault_text)?;
+    if flat(&now, INIT_SHOWN).0 != branch {
+        return Err(INIT_NOT_ASKED.to_owned());
+    }
+    let done = runtime::init(&ctx, read, &now).await.map_err(fault_text)?;
+    if done.ended.exit != Some(0) || done.ended.timed_out {
+        return Err(failed_with(&done.capture.text(), FAILED));
+    }
+    let root = ctx.root.clone();
+    let ignored = tokio::task::spawn_blocking(move || {
+        (root.join(".lzr").is_dir()).then(|| gitignore::ensure(&root).line())
+    })
+    .await
+    .map_err(|_| COULD_NOT)?;
+    let mut text = format!(
+        "created a git repository on branch {now}, with no hooks; git_add and git_commit work now"
+    );
+    if let Some(line) = ignored.flatten() {
+        text.push('\n');
+        text.push_str(&line);
+    }
+    Ok(ended(ToolStatus::Ok, text, GIT_INIT_DONE))
 }
 
 /// The files an add of `paths` stages: modified, deleted and new files, the
@@ -377,7 +514,9 @@ pub(super) async fn run(
     // An add or a commit holds the lock from here: a commit's recheck of the
     // index and its `git commit` never interleave with an add (#986).
     let _writing = match call {
-        Call::GitAdd { .. } | Call::GitCommit { .. } => Some(host.git_write.lock().await),
+        Call::GitAdd { .. } | Call::GitCommit { .. } | Call::GitInit => {
+            Some(host.git_write.lock().await)
+        }
         _ => None,
     };
     if let Err(why) = ready(host, scope).await {
@@ -394,7 +533,11 @@ pub(super) async fn run(
         Call::GitBranchDelete { branch, force } => {
             branch_delete(host, scope, (branch, *force), reviewed, &nonce).await
         }
-        _ => go(host, scope, call, &nonce).await,
+        Call::GitInit => match init(host, scope, reviewed).await {
+            Ok(done) => Ok(done),
+            Err(why) => Ok(fail(&why)),
+        },
+        _ => (go(host, scope, call, &nonce).await).map_err(|why| or_init(host, scope, why)),
     };
     result.unwrap_or_else(fail)
 }

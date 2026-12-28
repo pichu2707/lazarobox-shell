@@ -345,6 +345,7 @@ impl App {
             | ApprovalAsk::ToolGrant { .. }
             | ApprovalAsk::DriveGrant { .. }
             | ApprovalAsk::GitAdd { .. }
+            | ApprovalAsk::GitInit { .. }
             | ApprovalAsk::GitIdentity { .. }
             | ApprovalAsk::Reauthor { .. }
             | ApprovalAsk::GitBranchDelete { .. }

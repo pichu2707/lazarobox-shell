@@ -240,6 +240,13 @@ pub enum ApprovalAsk {
     /// `user.email`. Both passed `Identity::new` (one clean line each) before
     /// the ask. Never routed by the approval mode: every mode asks.
     GitIdentity { name: String, email: String },
+    /// A repository to create in the chat's folder: the folder and the first
+    /// branch, made one clean line each by the host.
+    GitInit {
+        folder: String,
+        branch: String,
+        worker: Option<(WorkerKey, String)>,
+    },
     /// Rewrite the author of HEAD. The host builds it after its checks:
     /// `commit` is HEAD's full id (the run refuses if HEAD moved), `subject`
     /// and `from` are one clean line each, `to` the repo identity. Never
@@ -395,7 +402,8 @@ impl ApprovalAsk {
             | Self::Limit { .. } => true,
             Self::Exec { worker, .. }
             | Self::GitBranchDelete { worker, .. }
-            | Self::GitAdd { worker, .. } => worker.is_some(),
+            | Self::GitAdd { worker, .. }
+            | Self::GitInit { worker, .. } => worker.is_some(),
             Self::Batch(review) => review.label().is_some(),
             Self::Commit(commit) => commit.review().label().is_some(),
             Self::GitRemote(remote) => remote.worker.is_some(),
@@ -417,6 +425,10 @@ impl ApprovalAsk {
                     ..
                 }
                 | Self::GitBranchDelete {
+                    worker: Some(_),
+                    ..
+                }
+                | Self::GitInit {
                     worker: Some(_),
                     ..
                 }
@@ -443,7 +455,8 @@ impl ApprovalAsk {
             | Self::Limit { worker, .. } => Some(*worker),
             Self::Exec { worker, .. }
             | Self::GitBranchDelete { worker, .. }
-            | Self::GitAdd { worker, .. } => worker.as_ref().map(|(key, _)| *key),
+            | Self::GitAdd { worker, .. }
+            | Self::GitInit { worker, .. } => worker.as_ref().map(|(key, _)| *key),
             Self::Batch(review) => review.worker(),
             Self::Commit(commit) => commit.review().worker(),
             Self::GitRemote(remote) => remote.worker.as_ref().map(|(key, _)| *key),
@@ -584,6 +597,8 @@ pub fn ask_for(call: &Call, locality: Locality) -> Option<ApprovalAsk> {
         // The host reads the index and builds the commit review itself; it
         // reads HEAD and builds the re-author ask the same way.
         | Call::GitCommit { .. }
+        // The host reads the folder and builds the question itself.
+        | Call::GitInit
         | Call::GitCommitReauthor
         // The host reads the branch and builds the delete ask itself.
         | Call::GitBranchDelete { .. }
@@ -657,7 +672,7 @@ const SHOWN_NAME: usize = 64;
 ///
 /// What is shown goes through [`visible`], so nothing is taken out, and runs
 /// of spaces become one, so it can differ from the exact bytes sent on `y`.
-fn flat(text: &str, cap: usize) -> (String, usize) {
+pub(crate) fn flat(text: &str, cap: usize) -> (String, usize) {
     let line = visible(text)
         .split_whitespace()
         .collect::<Vec<_>>()

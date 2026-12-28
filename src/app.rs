@@ -39,7 +39,7 @@ use crate::core::{
         ollama_lib::{self, Pull},
         orchestra::{RunId, WorkerKey, event::OrchestraEvent, run::UserChoice},
         picker::{DeleteAsk, InstallAsk, InstallReply},
-        tools::{github::GhRepo, report::RunReport, stage::BatchId},
+        tools::{GIT_INIT_DONE, github::GhRepo, report::RunReport, stage::BatchId},
     },
     build_jobs,
     clipboard::{self, Tool},
@@ -4022,6 +4022,11 @@ impl App {
                 StreamEvent::ToolCall { .. } | StreamEvent::ToolResult { .. }
             ))
         .then(|| event.clone());
+        // `git_init` made a repository: the next send looks at the folder.
+        if live && matches!(&tool, Some(ToolEvent::Over(_, _, summary)) if summary == GIT_INIT_DONE)
+        {
+            chat.repo_created();
+        }
         let follow = chat.apply_at(turn, event, now);
         let finished = live && chat.phase() == Phase::Idle;
         if finished {

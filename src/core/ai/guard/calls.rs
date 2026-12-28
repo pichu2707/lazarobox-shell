@@ -57,6 +57,7 @@ pub fn reaches_network(call: &Call) -> bool {
         | Call::GitDiff { .. }
         | Call::GitLog { .. }
         | Call::GitAdd { .. }
+        | Call::GitInit
         | Call::GitCommit { .. }
         | Call::GitIdentitySet { .. }
         | Call::GitCommitReauthor

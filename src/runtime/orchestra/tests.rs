@@ -1460,6 +1460,7 @@ async fn a_worker_session_lists_only_the_read_tools_and_refuses_the_rest() {
             "git_status",
             "git_diff",
             "git_log",
+            "git_init",
             "git_add",
             "git_commit",
             "git_branch_delete"
@@ -3151,6 +3152,7 @@ async fn a_code_worker_is_offered_the_write_tools_and_no_more() {
             "git_status",
             "git_diff",
             "git_log",
+            "git_init",
             "git_add",
             "git_commit",
             "git_branch_delete",
