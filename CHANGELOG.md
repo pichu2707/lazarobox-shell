@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Added
+
+- **A running command shows what it is doing.** Under the `run_command` call the chat shows how long the command has run and its last 5 lines, cleaned and redacted like the result, without a pane. The quit question names a command that is running, and a cancelled one says it was stopped. What the model receives does not change.
+
 ### Fixed
 
 - **`run_command` runs the programs of Homebrew on Linux.** `npm`, `pnpm`, `yarn`, `go`, `pytest` and `python3` installed with it were refused as "not in a place the sandbox can grant" (or, `python3`, as outside the system paths). The command now gets the formula or global package of the program and of its interpreter, and reads the libraries it names; the prefix is never granted whole and nothing in it is writable. The refusal that remains names the program and says what to do.
