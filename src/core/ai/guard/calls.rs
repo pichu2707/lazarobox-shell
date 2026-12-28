@@ -127,6 +127,13 @@ mod tests {
                     body: f("b"),
                 })
             }),
+            both(&|f| {
+                Call::GithubWrite(GhWrite::PrCreate {
+                    title: f("t"),
+                    body: f("b"),
+                    draft: true,
+                })
+            }),
             both(&|f| Call::FindDir { query: f("q") }),
             both(&|f| Call::ListDir { path: f("p") }),
             both(&|f| Call::ReadFile {

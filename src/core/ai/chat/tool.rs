@@ -63,7 +63,7 @@ impl ToolRow {
 
 /// Whether the tool `name` writes to GitHub.
 fn is_github_write(name: &str) -> bool {
-    matches!(name, "gh_issue_comment")
+    crate::core::ai::tools::github_write::NAMES.contains(&name)
 }
 
 impl ChatState {
