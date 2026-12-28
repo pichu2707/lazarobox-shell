@@ -1310,8 +1310,10 @@ fn an_ephemeral_bind_can_listen_after_binding_port_zero() {
 fn term_the_helper(trap: bool) -> Option<(Option<i32>, String, std::time::Duration)> {
     let python = fs::canonicalize("/usr/bin/python3").ok()?;
     let python = python.to_str().unwrap();
+    // Written with `os.write`: the signal can land while `print` still holds
+    // stdout's buffer, and a handler that prints then dies of a reentrant call.
     let body = if trap {
-        "import signal,sys,time\ndef h(*a):\n print('TERM',flush=True); sys.exit(0)\nsignal.signal(signal.SIGTERM,h)\nprint('READY',flush=True)\ntime.sleep(30)\n"
+        "import os,signal,time\ndef h(*a):\n os.write(1,b'TERM\\n'); os._exit(0)\nsignal.signal(signal.SIGTERM,h)\nos.write(1,b'READY\\n')\ntime.sleep(30)\n"
     } else {
         "import sys,time\nprint('READY',flush=True)\ntime.sleep(30)\n"
     };
@@ -1320,7 +1322,7 @@ fn term_the_helper(trap: bool) -> Option<(Option<i32>, String, std::time::Durati
         .args(spec.render())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .expect("the helper starts");
     let mut ready = String::new();
@@ -1333,7 +1335,11 @@ fn term_the_helper(trap: bool) -> Option<(Option<i32>, String, std::time::Durati
     // SAFETY: a plain signal to the helper this test just started.
     unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
     let out = child.wait_with_output().unwrap();
-    Some((out.status.code(), stdout(&out), started.elapsed()))
+    Some((
+        out.status.code(),
+        stdout(&out) + &String::from_utf8_lossy(&out.stderr),
+        started.elapsed(),
+    ))
 }
 
 #[test]
@@ -1360,6 +1366,129 @@ fn a_sigterm_the_program_ignores_ends_it_with_a_kill_after_a_short_grace() {
     };
     assert_ne!(code, Some(0));
     assert!(took < std::time::Duration::from_secs(6), "{took:?}");
+}
+
+/// The bits of one signal set of `/proc/<pid>/status`, by its field name.
+fn signal_set(pid: libc::pid_t, field: &str) -> u64 {
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+    let line = status.lines().find_map(|line| line.strip_prefix(field));
+    u64::from_str_radix(line.expect(field).trim(), 16).unwrap()
+}
+
+fn wait_for_stop(pid: libc::pid_t) -> libc::c_int {
+    let mut status = 0;
+    // SAFETY: `status` is a valid int that outlives the call.
+    let got = unsafe { libc::waitpid(pid, &mut status, libc::__WALL) };
+    assert_eq!(got, pid, "{}", std::io::Error::last_os_error());
+    assert!(libc::WIFSTOPPED(status), "not stopped: {status:#x}");
+    status
+}
+
+fn trace(request: libc::c_uint, pid: libc::pid_t, data: usize) {
+    // SAFETY: these requests take no address and a plain value as data.
+    let done = unsafe { libc::ptrace(request, pid, 0usize, data) };
+    assert_eq!(
+        done,
+        0,
+        "ptrace {request}: {}",
+        std::io::Error::last_os_error()
+    );
+}
+
+// The signal is sent while the helper is held right after its fork, the moment
+// a loaded machine may leave it in: it must not arrive before it is caught.
+#[test]
+fn a_sigterm_right_after_the_fork_waits_for_the_helpers_handler() {
+    use std::os::unix::process::CommandExt;
+
+    if !private_proc_available() {
+        return;
+    }
+    let spec = job("/bin/true", &[], |spec| spec.private_proc = true);
+    let mut command = Command::new(env!("CARGO_BIN_EXE_lazarobox-shell"));
+    command
+        .args(spec.render())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // SAFETY: `ptrace` is a plain system call.
+    unsafe {
+        command.pre_exec(|| match libc::ptrace(libc::PTRACE_TRACEME) {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        });
+    }
+    let mut helper = command.spawn().expect("the helper starts");
+    let pid = helper.id() as libc::pid_t;
+    // It stops at its exec.
+    wait_for_stop(pid);
+    let options = libc::PTRACE_O_TRACEFORK | libc::PTRACE_O_EXITKILL;
+    trace(libc::PTRACE_SETOPTIONS, pid, options as usize);
+    trace(libc::PTRACE_CONT, pid, 0);
+    let status = wait_for_stop(pid);
+    assert_eq!(status >> 16, libc::PTRACE_EVENT_FORK, "{status:#x}");
+    let mut child: libc::c_ulong = 0;
+    // SAFETY: the data points to an integer that outlives the call.
+    let done = unsafe { libc::ptrace(libc::PTRACE_GETEVENTMSG, pid, 0usize, &mut child) };
+    assert_eq!(done, 0);
+    let child = child as libc::pid_t;
+    wait_for_stop(child);
+    // SAFETY: a plain signal to the helper this test started.
+    unsafe { libc::kill(pid, libc::SIGTERM) };
+    trace(libc::PTRACE_DETACH, child, 0);
+    trace(libc::PTRACE_CONT, pid, 0);
+    // The next stops are the signals about to be delivered to it.
+    loop {
+        let sig = libc::WSTOPSIG(wait_for_stop(pid));
+        if sig == libc::SIGTERM {
+            break;
+        }
+        trace(libc::PTRACE_CONT, pid, sig as usize);
+    }
+    let caught = signal_set(pid, "SigCgt:") & (1 << (libc::SIGTERM - 1)) != 0;
+    trace(libc::PTRACE_DETACH, pid, libc::SIGTERM as usize);
+    helper.wait().unwrap();
+    assert!(caught, "SIGTERM reaches the helper before its handler");
+}
+
+// What the helper does to its own signals is not handed to the program.
+#[test]
+fn the_program_in_the_namespace_gets_the_signals_the_helper_was_given() {
+    use std::os::unix::process::CommandExt;
+
+    if !private_proc_available() {
+        return;
+    }
+    let Some(python) = fs::canonicalize("/usr/bin/python3").ok() else {
+        eprintln!("skipped: /usr/bin/python3 is not installed");
+        return;
+    };
+    let body = "import signal\n\
+        print(sorted(int(s) for s in signal.pthread_sigmask(signal.SIG_BLOCK, [])))\n\
+        print([signal.getsignal(s) == signal.SIG_DFL for s in (signal.SIGTERM, signal.SIGHUP)])\n";
+    let spec = job(python.to_str().unwrap(), &["-S", "-c", body], |spec| {
+        spec.private_proc = true;
+    });
+    let mut command = Command::new(env!("CARGO_BIN_EXE_lazarobox-shell"));
+    command.args(spec.render()).stdin(Stdio::null());
+    // SAFETY: the set is initialized before it is used; only async-signal-safe
+    // calls run.
+    unsafe {
+        command.pre_exec(|| {
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            libc::sigaddset(&mut set, libc::SIGUSR2);
+            libc::pthread_sigmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
+            Ok(())
+        });
+    }
+    let out = command.output().expect("the helper starts");
+    assert_eq!(
+        stdout(&out),
+        format!("[{}]\n[True, True]\n", libc::SIGUSR2),
+        "{}",
+        stderr(&out)
+    );
 }
 
 // `run_command` starts the helper with `fchdir` on the folder it holds open:
@@ -2405,6 +2534,105 @@ async fn a_shared_go_cache_takes_modules_and_no_toolchain() {
     assert!(said.contains("module\n"), "{said}");
     assert!(said.ends_with("no-toolchain\n"), "{said}");
     assert!(!download.join("golang.org").exists(), "{said}");
+}
+
+/// #1142: since Go 1.24 a second `go run` on unchanged code runs the program
+/// out of the build cache, which the jail lets be written and never executed.
+#[test]
+fn go_run_works_again_on_unchanged_code() {
+    use lazarobox_shell::{
+        core::ai::{
+            toolchain::{Layout, Vars, env::scrub, toolchain_spec_listed},
+            tools::allow::Program,
+        },
+        runtime::{
+            jail::{list, resolve},
+            tools::{
+                runner::{Job, Unreported, containment, run_jailed},
+                scratch::Scratch,
+            },
+        },
+    };
+
+    if !jail_available() {
+        return;
+    }
+    let Some(go) = std::env::var_os("PATH").and_then(|path| {
+        std::env::split_paths(&path)
+            .map(|d| d.join("go"))
+            .find_map(|c| fs::canonicalize(c).ok())
+    }) else {
+        eprintln!("skipped: go is not installed");
+        return;
+    };
+    // Not in `/tmp`: the sandbox refuses a project there.
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let home = fs::canonicalize(dir.path()).unwrap().join("home");
+    let root = home.join("proj");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(home.join(".cache/go-build")).unwrap();
+    fs::write(root.join("go.mod"), "module lbx\n\ngo 1.21\n").unwrap();
+    fs::write(
+        root.join("main.go"),
+        "package main\n\nfunc main() { println(\"ran\") }\n",
+    )
+    .unwrap();
+    let read = |name: &str| match name {
+        "HOME" => Some(home.clone().into_os_string()),
+        "PATH" => std::env::var_os("PATH"),
+        _ => None,
+    };
+    let helper = canon(env!("CARGO_BIN_EXE_lazarobox-shell"));
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let go_run = |contain: bool| {
+        let scratch = Scratch::unique(&home.join("run"), "run").unwrap();
+        let layout = Layout {
+            tool: Program::Go,
+            home: home.clone(),
+            root: root.clone(),
+            program: go.clone(),
+            tmp: scratch.path().to_path_buf(),
+            vars: Vars::default(),
+            started: Vec::new(),
+        };
+        let mut spec = toolchain_spec_listed(&layout, &resolve, &list).expect("a spec for go");
+        if contain {
+            spec.contain = true;
+            spec.home = Some(home.clone());
+            let env = scrub(&read, &root, scratch.path());
+            if let Some(why) = containment(&helper, &spec, &env, &root) {
+                eprintln!("skipped the contained run: {why:?}");
+                return;
+            }
+        }
+        let job = Job {
+            helper: helper.clone(),
+            spec,
+            tool: Some(Program::Go),
+            program: go.clone(),
+            argv: vec!["run".into(), ".".into()],
+            root: root.clone(),
+            cwd: root.clone(),
+            dir: Arc::new(fs::File::open(&root).unwrap().into()),
+            scratch,
+            timeout: std::time::Duration::from_secs(120),
+            build_env: Vec::new(),
+            unreported: Unreported::default(),
+        };
+        let ran = rt.block_on(run_jailed(job, &read)).unwrap();
+        assert_eq!(ran.not_enforced, None);
+        assert_eq!(
+            ran.done.ended.exit,
+            Some(0),
+            "contain={contain}: {}",
+            ran.done.capture.text()
+        );
+        assert!(ran.done.capture.text().contains("ran"));
+    };
+    // The first run fills the cache; the later ones find the program in it.
+    for contain in [false, false, true, true] {
+        go_run(contain);
+    }
 }
 
 // `run_shell`: bash runs a whole line under the command containment, with no
