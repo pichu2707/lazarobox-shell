@@ -10,13 +10,26 @@ baseline.
 
 ## [Unreleased]
 
-### Changed
-
-- **The board's footer names `h hand off` at 80 columns.** `y approve · n deny` is now `y/n answer`.
-
 ### Added
 
 - **`M` on the task board merges a finished task's branch.** It asks first, with the branches, the folder and the number of commits, checks everything again on that commit, and refuses with the next step on uncommitted changes, an operation in progress, the wrong branch or a running agent. A conflict leaves the checkout as it was and names the files. The task then moves to `done` as with `R`.
+
+### Changed
+
+- **The board's footer names `h hand off` at 80 columns.** `y approve · n deny` is now `y/n answer`.
+- **Limits of a contained command.** On Linux 5.14 or later it has at most 4096 processes and threads at once.
+- **An empty `.git` folder is removed.** In the project's root it is no repository: it goes after a command, and Go then gets `-buildvcs=false` (your `GOFLAGS` stay).
+- **More files count as build files.** Lockfiles, the settings of the Rust, Node, Python and Go tools and of the test runners, `.npmrc`, `.yarnrc`, `binding.gyp`, `GNUmakefile`, `*.config.*`, `.*rc` files and `tsconfig*.json` now carry the warning in the batch review, and a batch with one of them always opens it.
+
+### Fixed
+
+- **A command stopped just as it starts is stopped cleanly.** A SIGTERM, SIGINT or SIGHUP that reached the Linux sandbox helper before it was ready to pass it on ended the helper instead of the program; it now waits until the helper can.
+- **`go run` works a second time on unchanged code (#1142).** Since Go 1.24 the second run started the program from the build cache, which a command may write and never execute, and failed with `permission denied`. Each `go run` now links the program again into its own temporary folder, reusing the compiled packages.
+
+## [1.68.0] - 2026-12-28
+
+### Added
+
 - **A running command shows what it is doing.** Under the `run_command` call the chat shows how long the command has run and its last 5 lines, cleaned and redacted like the result, without a pane. The quit question names a command that is running, and a cancelled one says it was stopped. What the model receives does not change.
 
 ### Fixed
@@ -3746,7 +3759,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.67.0...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.68.0...HEAD
+[1.68.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.67.0...v1.68.0
 [1.67.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.66.0...v1.67.0
 [1.66.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.65.2...v1.66.0
 [1.65.2]: https://github.com/pichu2707/lazarobox-shell/compare/v1.65.1...v1.65.2
