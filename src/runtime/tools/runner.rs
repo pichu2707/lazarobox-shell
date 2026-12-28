@@ -459,6 +459,12 @@ pub async fn run_jailed_live(
     if job.tool == Program::Go {
         let gotmp = Scratch::unique(&job.root, ".lbx-gotmp")?;
         env.push((OsString::from("GOTMPDIR"), gotmp.path().into()));
+        // Since Go 1.24 `go run` keeps the program in the build cache and runs
+        // it from there, which the cache never allows. The linker's cache key
+        // holds this variable's text, so a value of the run's own links again,
+        // into GOTMPDIR, and the compiled packages are still reused. Any value
+        // but "0" and "1" leaves the choice of linker as it is.
+        env.push((OsString::from("GO_EXTLINK_ENABLED"), gotmp.path().into()));
         cleanup.0.push(gotmp);
     }
     let args = JailArgs {

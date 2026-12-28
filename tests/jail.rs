@@ -2406,3 +2406,102 @@ async fn a_shared_go_cache_takes_modules_and_no_toolchain() {
     assert!(said.ends_with("no-toolchain\n"), "{said}");
     assert!(!download.join("golang.org").exists(), "{said}");
 }
+
+/// #1142: since Go 1.24 a second `go run` on unchanged code runs the program
+/// out of the build cache, which the jail lets be written and never executed.
+#[test]
+fn go_run_works_again_on_unchanged_code() {
+    use lazarobox_shell::{
+        core::ai::{
+            toolchain::{Layout, Vars, env::scrub, toolchain_spec_listed},
+            tools::allow::Program,
+        },
+        runtime::{
+            jail::{list, resolve},
+            tools::{
+                runner::{Job, Unreported, containment, run_jailed},
+                scratch::Scratch,
+            },
+        },
+    };
+
+    if !jail_available() {
+        return;
+    }
+    let Some(go) = std::env::var_os("PATH").and_then(|path| {
+        std::env::split_paths(&path)
+            .map(|d| d.join("go"))
+            .find_map(|c| fs::canonicalize(c).ok())
+    }) else {
+        eprintln!("skipped: go is not installed");
+        return;
+    };
+    // Not in `/tmp`: the sandbox refuses a project there.
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let home = fs::canonicalize(dir.path()).unwrap().join("home");
+    let root = home.join("proj");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(home.join(".cache/go-build")).unwrap();
+    fs::write(root.join("go.mod"), "module lbx\n\ngo 1.21\n").unwrap();
+    fs::write(
+        root.join("main.go"),
+        "package main\n\nfunc main() { println(\"ran\") }\n",
+    )
+    .unwrap();
+    let read = |name: &str| match name {
+        "HOME" => Some(home.clone().into_os_string()),
+        "PATH" => std::env::var_os("PATH"),
+        _ => None,
+    };
+    let helper = canon(env!("CARGO_BIN_EXE_lazarobox-shell"));
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let go_run = |contain: bool| {
+        let scratch = Scratch::unique(&home.join("run"), "run").unwrap();
+        let layout = Layout {
+            tool: Program::Go,
+            home: home.clone(),
+            root: root.clone(),
+            program: go.clone(),
+            tmp: scratch.path().to_path_buf(),
+            vars: Vars::default(),
+            started: Vec::new(),
+        };
+        let mut spec = toolchain_spec_listed(&layout, &resolve, &list).expect("a spec for go");
+        if contain {
+            spec.contain = true;
+            spec.home = Some(home.clone());
+            let env = scrub(&read, &root, scratch.path());
+            if let Some(why) = containment(&helper, &spec, &env, &root) {
+                eprintln!("skipped the contained run: {why:?}");
+                return;
+            }
+        }
+        let job = Job {
+            helper: helper.clone(),
+            spec,
+            tool: Program::Go,
+            program: go.clone(),
+            argv: vec!["run".into(), ".".into()],
+            root: root.clone(),
+            cwd: root.clone(),
+            dir: Arc::new(fs::File::open(&root).unwrap().into()),
+            scratch,
+            timeout: std::time::Duration::from_secs(120),
+            build_env: Vec::new(),
+            unreported: Unreported::default(),
+        };
+        let ran = rt.block_on(run_jailed(job, &read)).unwrap();
+        assert_eq!(ran.not_enforced, None);
+        assert_eq!(
+            ran.done.ended.exit,
+            Some(0),
+            "contain={contain}: {}",
+            ran.done.capture.text()
+        );
+        assert!(ran.done.capture.text().contains("ran"));
+    };
+    // The first run fills the cache; the later ones find the program in it.
+    for contain in [false, false, true, true] {
+        go_run(contain);
+    }
+}
