@@ -13,7 +13,7 @@ use crate::core::ai::{
     tools::{
         diff::{code, escape, seen},
         github::Slug,
-        github_write::{GhWrite, Target, Visibility, mentions, secret::Found},
+        github_write::{GhWrite, Pull, Target, Visibility, mentions, secret::Found},
     },
 };
 
@@ -35,6 +35,8 @@ pub struct WriteFacts {
     pub github_read: bool,
     /// The personal data lazarobox put back into the text for this call.
     pub restored: Vec<String>,
+    /// The branches and commits of a new pull request.
+    pub pull: Option<Pull>,
 }
 
 /// The write an [`ApprovalAsk::GithubWrite`](crate::core::ai::chat::approval::ApprovalAsk)
@@ -69,6 +71,15 @@ impl GithubWriteReview {
         push(lines, LineKind::Summary, format!("Send this {what}?"));
         push(lines, LineKind::File, format!("to {}", facts.slug));
         push(lines, LineKind::Note, facts.visibility.told().to_owned());
+        if let Some(pull) = &facts.pull {
+            let sha = pull.sha.get(..7).unwrap_or(&pull.sha);
+            let (head, base) = (escape(&pull.head), escape(&pull.base));
+            push(
+                lines,
+                LineKind::File,
+                format!("from {head} ({sha}) into {base}"),
+            );
+        }
         if let Some(target) = &facts.target {
             push(lines, LineKind::File, format!("on {}:", target.what));
             text_row(lines, &shown(&target.title).0);
@@ -90,18 +101,20 @@ impl GithubWriteReview {
             let who = notified.join(" ");
             push(lines, LineKind::Warning, format!("notifies {who}"));
         }
-        if facts.restored.is_empty() && !pii::spans(text).is_empty() {
+        let sent = [write.title().unwrap_or_default(), text];
+        if facts.restored.is_empty() && sent.iter().any(|t| !pii::spans(t).is_empty()) {
             push(lines, LineKind::Warning, WARN_PERSONAL.to_owned());
         }
         if write.found() != Found::Nothing {
             push(lines, LineKind::Warning, WARN_SECRET.to_owned());
         }
-        if redact_tokens(text) != text {
+        if sent.iter().any(|t| redact_tokens(t) != *t) {
             push(lines, LineKind::Warning, WARN_CODES.to_owned());
         }
         // Not `lines()`: a carriage return and a last line break are sent too.
         let rows: Vec<(String, usize)> = text.split('\n').map(shown).collect();
-        let hidden: usize = rows.iter().map(|(_, hidden)| hidden).sum();
+        let title = write.title().map(shown);
+        let hidden: usize = (title.iter().chain(&rows)).map(|(_, hidden)| hidden).sum();
         if hidden > 0 {
             let s = if hidden == 1 { "" } else { "s" };
             push(
@@ -109,6 +122,21 @@ impl GithubWriteReview {
                 LineKind::Warning,
                 format!("{hidden} hidden character{s}, shown as <U+...>"),
             );
+        }
+        if let Some(pull) = &facts.pull {
+            let s = if pull.commits == 1 { "" } else { "s" };
+            push(lines, LineKind::Hunk, format!("{} commit{s}", pull.commits));
+            for subject in &pull.subjects {
+                text_row(lines, &shown(subject).0);
+            }
+            let more = pull.commits.saturating_sub(pull.subjects.len() as u64);
+            if more > 0 {
+                push(lines, LineKind::Note, format!("and {more} more"));
+            }
+        }
+        if let Some((title, _)) = &title {
+            push(lines, LineKind::Hunk, "title".to_owned());
+            text_row(lines, title);
         }
         let s = if rows.len() == 1 { "" } else { "s" };
         let head = format!("body: {} line{s}, {} bytes", rows.len(), text.len());
@@ -194,6 +222,7 @@ mod tests {
             }),
             github_read: false,
             restored: Vec::new(),
+            pull: None,
         }
     }
 
@@ -267,6 +296,62 @@ mod tests {
         );
         let code = "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6";
         assert_eq!(warnings(&comment(code, facts())), [WARN_CODES]);
+    }
+
+    #[test]
+    fn a_pull_request_shows_its_branches_commits_and_title() {
+        let told = WriteFacts {
+            target: None,
+            pull: Some(Pull {
+                head: "feat/x".to_owned(),
+                sha: "abcdef0123456789abcdef0123456789abcdef01".to_owned(),
+                base: "main".to_owned(),
+                commits: 3,
+                subjects: vec!["feat: one".to_owned(), "fix: \u{202e}two".to_owned()],
+            }),
+            ..facts()
+        };
+        let write = GhWrite::PrCreate {
+            title: "Add \u{200b}x".to_owned(),
+            body: "Closes #7".to_owned(),
+            draft: false,
+        };
+        let review = GithubWriteReview::new(write, told);
+        let text: Vec<String> = rows(&review).into_iter().map(|(_, t)| t).collect();
+        assert_eq!(
+            text,
+            [
+                "Send this new pull request?",
+                "to o/r",
+                "public: anyone can read this",
+                "from feat/x (abcdef0) into main",
+                "1 hidden character, shown as <U+...>",
+                "3 commits",
+                "│ feat: one",
+                "│ fix: <U+202E>two",
+                "and 1 more",
+                "title",
+                "│ Add <U+200B>x",
+                "body: 1 line, 9 bytes",
+                "│ Closes #7",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_warnings_look_at_the_title_too() {
+        let of = |title: &str| {
+            let write = GhWrite::PrCreate {
+                title: title.to_owned(),
+                body: "b".to_owned(),
+                draft: false,
+            };
+            warnings(&GithubWriteReview::new(write, facts()))
+        };
+        assert_eq!(of("a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6"), [WARN_CODES]);
+        assert_eq!(of("the password is hunter2"), [WARN_SECRET]);
+        assert_eq!(of("mail me@example.com"), [WARN_PERSONAL]);
+        assert!(of("Add x").is_empty());
     }
 
     // The text is whole: a hidden character, a carriage return, an odd blank
