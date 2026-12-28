@@ -3,6 +3,7 @@
 //! in `InputMode::Tasks`; in any other mode, with the board open, its chat has.
 
 use super::*;
+use crate::core::ai::tools::registry::Family;
 use crate::core::ai::{agents::AgentKey, chat::approval::ASK_ARM_DELAY, sanitize};
 use crate::core::layout::Tiling;
 use crate::core::prefix::{PrefixAction, Step};
@@ -14,6 +15,7 @@ const CLOSE_FIRST: &str = "tasks: close the board first (Ctrl+Space h, then Esc)
 const BOARD_CLOSED: &str = "tasks: the board closed; Ctrl+Space B opens it again";
 const CHAT_CLOSED: &str = "tasks: the chat beside the board closed";
 const NO_TOOLS_YET: &str = "This chat cannot read or change the tasks yet;";
+const READS_ONLY: &str = "This chat can read the tasks but cannot change them yet;";
 const STILL_OPENING: &str = "tasks: the chat is still opening; type again in a moment";
 
 /// The columns the project of another repository takes in a name.
@@ -501,6 +503,11 @@ impl App {
             true => "h goes to",
             false => "B opens",
         };
-        Some(format!("{NO_TOOLS_YET} Ctrl+Space {way} the board"))
+        let reads = self.ai.tools_enabled()
+            && !self.orchestrating(id)
+            && self.offers_tools(id)
+            && self.offered_families(id).contains(Family::Board);
+        let said = [NO_TOOLS_YET, READS_ONLY][usize::from(reads)];
+        Some(format!("{said} Ctrl+Space {way} the board"))
     }
 }

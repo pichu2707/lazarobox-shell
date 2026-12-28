@@ -358,6 +358,7 @@ pub fn execute_within(
         | Call::Github(_)
         | Call::IssueDraft(_)
         | Call::MemoryNote(_)
+        | Call::BoardRead
         | Call::NeedsSpecification { .. }
         | Call::Orchestra(_) => Err(Failure::NotReadTool),
     }

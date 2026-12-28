@@ -238,10 +238,11 @@ pub enum ToolToggle {
     GitWrite,
     Github,
     IssueDraft,
+    Board,
 }
 
 impl ToolToggle {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Search,
         Self::Write,
         Self::Exec,
@@ -249,6 +250,7 @@ impl ToolToggle {
         Self::GitWrite,
         Self::Github,
         Self::IssueDraft,
+        Self::Board,
     ];
 
     /// The value of the switch when the config says nothing: off, but for
@@ -268,6 +270,7 @@ impl ToolToggle {
             Self::GitWrite => "git_write",
             Self::Github => "github",
             Self::IssueDraft => "issue_draft",
+            Self::Board => "board",
         }
     }
 
@@ -281,6 +284,7 @@ impl ToolToggle {
             Self::GitWrite => Family::GitWrite,
             Self::Github => Family::Github,
             Self::IssueDraft => Family::IssueDraft,
+            Self::Board => Family::Board,
         }
     }
 }
@@ -619,7 +623,7 @@ pub struct AiConfig {
     approval: ApprovalMode,
     review_always: ReviewAlways,
     compaction: CompactionMode,
-    toggles: [bool; 7],
+    toggles: [bool; 8],
     mcp_servers: Vec<McpServer>,
     projects: Vec<ProjectEntry>,
     agent_kits: Vec<AgentKit>,
@@ -1480,7 +1484,7 @@ fn read_compaction(table: &Table, problems: &mut Vec<String>) -> CompactionMode 
 /// Reads the six `[ai.tools]` family switches. A missing key is off; a
 /// value of the wrong type is off with a problem for that key only. A
 /// non-table `ai.tools` was already reported by `read_tools`.
-fn read_toggles(table: &Table, problems: &mut Vec<String>) -> [bool; 7] {
+fn read_toggles(table: &Table, problems: &mut Vec<String>) -> [bool; 8] {
     let section = table
         .get("ai")
         .and_then(Value::as_table)
@@ -3686,7 +3690,8 @@ mod tests {
                 "git",
                 "git_write",
                 "github",
-                "issue_draft"
+                "issue_draft",
+                "board"
             ]
         );
     }

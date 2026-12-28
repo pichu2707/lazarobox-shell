@@ -253,7 +253,8 @@ async fn ask_user(
         )
         | Answer::Ran(_)
         | Answer::Screen(_)
-        | Answer::Noted(_) => Answered::Unanswered("no user answer".to_owned()),
+        | Answer::Noted(_)
+        | Answer::Board(_) => Answered::Unanswered("no user answer".to_owned()),
     };
     match &answered {
         Answered::Granted | Answered::Mandatory | Answered::Judges => {

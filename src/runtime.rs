@@ -528,6 +528,11 @@ pub async fn run(start_args: crate::core::start::StartArgs) -> io::Result<()> {
         env::var_os("XDG_RUNTIME_DIR").as_deref(),
         store_dir.as_deref(),
     );
+    // What a dropped command changed is said when it is known, turn or none.
+    let files_tx = hub_tx.clone();
+    tool_host.tell_files(Arc::new(move |pane, lines| {
+        let _ = files_tx.blocking_send(AppEvent::FilesLeft(pane, lines));
+    }));
     // The runs of orchestrating panes (D1): worker turns go through the chat's
     // runner, prompt overrides and socket folders. Their events go to the app
     // on their own channel, because a worker can outlive a turn.
@@ -909,6 +914,7 @@ pub async fn run(start_args: crate::core::start::StartArgs) -> io::Result<()> {
         Ok(()) => event_loop(&mut terminal, &mut panes, inbox, shutdown, app).await,
         Err(error) => Err(error),
     };
+    let result = hangup::forgive(result);
 
     // The user gets the prompt back first; the children are stopped after.
     // `rx` went away with the loop, so readers stuck on a full channel stopped.
@@ -2283,6 +2289,20 @@ impl Panes {
                         .and_then(|chats| chats.take(pane, turn, call));
                     if let Some(wait) = wait {
                         let _ = wait.send(crate::core::ai::chat::engine::Answer::Screen(text));
+                    }
+                }
+                Effect::ToolBoard {
+                    pane,
+                    turn,
+                    call,
+                    board,
+                } => {
+                    let wait = self
+                        .chats
+                        .as_ref()
+                        .and_then(|chats| chats.take(pane, turn, call));
+                    if let Some(wait) = wait {
+                        let _ = wait.send(crate::core::ai::chat::engine::Answer::Board(board));
                     }
                 }
                 // The model's note was written or refused: the wait is
@@ -6249,7 +6269,7 @@ mod tests {
         waiting_answer(panes, call)
             .map(|answer| match answer {
                 Answer::Decided(decision) => decision,
-                Answer::Ran(_) | Answer::Screen(_) | Answer::Noted(_) => {
+                Answer::Ran(_) | Answer::Screen(_) | Answer::Noted(_) | Answer::Board(_) => {
                     unreachable!("nothing is parked here")
                 }
             })

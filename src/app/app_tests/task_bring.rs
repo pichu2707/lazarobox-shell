@@ -423,6 +423,36 @@ fn a_merge_of_another_repositorys_task_1_moves_nothing_here() {
     assert!(a.notice().unwrap_or_default().contains("merged task/1-a"));
 }
 
+// The answer is of the board that asked, also when another one is shown.
+#[test]
+fn a_late_answer_on_another_projects_board_names_the_project() {
+    let why = "/srv/a/rather/long/path/to/a/checkout/app has uncommitted changes: commit them";
+    for outcome in [
+        Outcome::Refused(why.to_owned()),
+        Outcome::Moved(plan()),
+        Outcome::Conflict(plan(), vec!["a".to_owned()]),
+    ] {
+        let mut a = questioned();
+        let asked_in = a.board().unwrap().repo().file_name().unwrap().to_owned();
+        let named = format!("#1 of {} was not merged", asked_in.to_string_lossy());
+        let seq = asked(&press_key(&mut a, 'y'))[0].0;
+        a.close_board();
+        press(&mut a, "B");
+        let mut there = answer(own(&a), PaneId::FIRST, TasksReply::Loaded(merge_store()));
+        if let AppEvent::LocalMemory(LocalReply::Tasks { repo, .. }) = &mut there {
+            *repo = Some("/other".into());
+        }
+        a.update(there);
+        brought(&mut a, seq, outcome);
+        let screen = screen_at(&a, 80, 25);
+        let last = screen
+            .lines()
+            .rfind(|l| l.contains("merged"))
+            .unwrap_or_default();
+        assert!(last.contains(&named), "{named}: {screen}");
+    }
+}
+
 #[test]
 fn a_merge_that_lands_during_a_save_says_to_press_r() {
     let mut a = questioned();

@@ -66,7 +66,8 @@ pub fn reaches_network(call: &Call) -> bool {
         | Call::GitPush
         | Call::Orchestra(_)
         | Call::Github(_)
-        | Call::MemoryNote(_) => false,
+        | Call::MemoryNote(_)
+        | Call::BoardRead => false,
     }
 }
 

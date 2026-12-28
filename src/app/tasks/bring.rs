@@ -91,6 +91,19 @@ impl Board {
     }
 }
 
+/// The most characters of a project's name in a notice.
+const PROJECT_SHOWN: usize = 24;
+
+/// The name of the project at `repo`, short enough to leave room in a notice.
+fn project(repo: &std::path::Path) -> String {
+    let name = repo.file_name().unwrap_or(repo.as_os_str());
+    let name = sanitize::visible(&name.to_string_lossy());
+    match name.char_indices().nth(PROJECT_SHOWN) {
+        Some((end, _)) => format!("{}…", &name[..end]),
+        None => name,
+    }
+}
+
 impl App {
     /// `M` on a task: the look that fills the question, or why there is none.
     pub(super) fn begin_bring(&mut self, id: TaskId) -> Vec<Effect> {
@@ -153,7 +166,8 @@ impl App {
             Some(_) => Step::Merging(seq),
         };
         board.mode = Mode::Bring(id, step);
-        self.bring_out.push(seq);
+        self.bring_out
+            .push((seq, board.repo().to_path_buf(), board.cwd.clone()));
         vec![Effect::TaskGit(TaskGitCmd::Bring { seq, cwd, ask })]
     }
 
@@ -174,7 +188,7 @@ impl App {
             Step::Merging(_) => self.notice = Some(MERGING.to_owned()),
             Step::Checking(_) if yes => self.notice = Some(STILL_CHECKING.to_owned()),
             Step::Checking(seq) => {
-                self.bring_out.retain(|out| out != seq);
+                self.bring_out.retain(|out| out.0 != *seq);
                 self.notice = Some(CANCELLED.to_owned());
                 return Vec::new();
             }
@@ -211,17 +225,26 @@ impl App {
         let n = id.0;
         // Asked and never cancelled: the user still waits to hear of it, also
         // on a board opened again.
-        let expected = self.bring_out.contains(&seq);
-        self.bring_out.retain(|out| *out != seq);
+        let asked = self.bring_out.iter().position(|out| out.0 == seq);
+        let asked = asked.map(|at| self.bring_out.remove(at));
+        let expected = asked.is_some();
         if !waiting {
+            // The same number is another task on another project's board.
+            let elsewhere = |(_, repo, cwd): &&(u64, std::path::PathBuf, String)| {
+                (self.tasks.as_ref()).is_some_and(|shown| !shown.is_of(repo, cwd))
+            };
+            let task = match asked.as_ref().filter(elsewhere) {
+                Some((_, repo, _)) => format!("#{n} of {}", project(repo)),
+                None => format!("#{n}"),
+            };
             match outcome {
                 Outcome::Refused(why) if expected => {
                     let why = sanitize::visible(why);
-                    self.notice = Some(format!("tasks: #{n} was not merged: {why}"));
+                    self.notice = Some(format!("tasks: {task} was not merged: {why}"));
                 }
                 Outcome::Moved(_) if expected => {
                     self.notice = Some(format!(
-                        "tasks: #{n} was not merged: the branch moved; open /tasks and press M"
+                        "tasks: {task} was not merged: the branch moved; open /tasks and press M"
                     ));
                 }
                 Outcome::Merged(plan) => {
@@ -233,7 +256,7 @@ impl App {
                 }
                 Outcome::Conflict(..) => {
                     self.notice = Some(format!(
-                        "tasks: #{n} was not merged: it conflicts; nothing changed"
+                        "tasks: {task} was not merged: it conflicts; nothing changed"
                     ));
                 }
                 _ => {}

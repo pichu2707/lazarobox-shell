@@ -6,6 +6,7 @@ use serde_json::{Map, Value};
 use crate::core::ai::loadout::{LoadoutRef, Saved};
 use crate::core::ai::sanitize::drop_format;
 
+pub mod board_view;
 pub mod bring;
 pub mod cleanup;
 pub mod context;

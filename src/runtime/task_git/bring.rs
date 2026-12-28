@@ -297,6 +297,8 @@ fn held_at(git: &Git, repo: &Path, suspects: &[(String, bool)]) -> Result<Vec<St
         // A file git neither tracks nor lists under any spelling it can
         // compare (accents stored another way): not surely the merge's.
         let unknown = some.iter().filter(|(path, folder)| {
+            // Only ASCII letters are folded: another case of any other letter
+            // does not match, and the file is held.
             let same = |known: &String| known.eq_ignore_ascii_case(path);
             !folder && !tracked.iter().any(same) && !others.iter().any(same)
         });
