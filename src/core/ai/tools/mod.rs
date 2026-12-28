@@ -28,6 +28,7 @@ pub mod screen;
 pub mod servers;
 pub mod settle;
 pub mod shell;
+pub mod shell_asked;
 pub mod stage;
 pub mod summary;
 pub mod windows;
