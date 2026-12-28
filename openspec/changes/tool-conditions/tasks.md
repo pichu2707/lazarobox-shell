@@ -199,7 +199,7 @@ Tests: `git_tests.rs` (real hooks in tempdir repos), `git_remote_tests.rs`, the 
 
 ### 3C Docs, checks, live
 
-- [ ] 3.18b Review finding 7 (left for here): the rows of a fetch or a pull after the network step are unmarked notices, so `is_hint` does not match them and their `Fix:` is still cut at 120 characters. Give them the same whole row when the unmarked notice gets its typed form (do not add the `refused:` marker to them).
+- [x] 3.18b Review finding 7 (left for here): the rows of a fetch or a pull after the network step are unmarked notices, so `is_hint` does not match them and their `Fix:` is still cut at 120 characters. Give them the same whole row when the unmarked notice gets its typed form (do not add the `refused:` marker to them). Done: `summary::clip_row` keeps an error row that names its fix whole up to `HINT_CAP`; no typed form was added.
 - [x] 3.19 Docs: README lines 1253-1255 (commit) and 1294-1295 (push), both READMEs. CHANGELOG entry.
 - [x] 3.20 Checks: fmt, clippy, `cargo test --locked`, `cargo test --locked --lib -- git::remote git_remote git::net`, `CARGO_INCREMENTAL=0`. Production lines against `origin/main` (additions plus deletions, without tests): PR 3 is over the 400 budget, so it ships as two stacked PRs: 3a the commit half (3.1-3.8, 368, branch `feat/tool-conditions-commit-post`) and 3b the push half (3.9-3.19, branch `feat/tool-conditions-git-post`). 3.18b stays open. After review, the commit half claims a commit only when its parent and message are the approved ones, and the push half counts a network error as before any data only on a connect line.
 - [x] 3.21 [manual] Fresh-context review before the PR. Done: reviewed independently twice, findings fixed.

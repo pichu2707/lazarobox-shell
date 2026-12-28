@@ -1318,3 +1318,23 @@ fn every_adapter_builds_a_cloud_request_without_the_secret_and_a_local_one_untou
     }
     assert_eq!(seen, 7, "one per Adapter variant");
 }
+
+// The filter clips a row a second time: the row of a failed call keeps the fix
+// it names with no marker, and no other row does.
+#[test]
+fn the_row_of_a_failed_call_keeps_its_fix() {
+    let row = format!("{}. Fix: try again", "why ".repeat(60));
+    for (status, whole) in [(ToolStatus::Error, true), (ToolStatus::Ok, false)] {
+        let mut pipe = Pipe::new();
+        let out = pipe.event(StreamEvent::ToolResult {
+            id: CallId(1),
+            status,
+            summary: row.clone(),
+            work: status.into(),
+        });
+        let [StreamEvent::ToolResult { summary, .. }] = &out[..] else {
+            panic!("{out:?}")
+        };
+        assert_eq!(*summary == row, whole, "{status:?}: {summary}");
+    }
+}
