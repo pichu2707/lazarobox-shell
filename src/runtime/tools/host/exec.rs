@@ -1179,7 +1179,7 @@ async fn go(
         unprotected,
         offline,
     };
-    Ok(report(host, launch, nonce, notices).await)
+    Ok(report(host, launch, nonce, notices, live).await)
 }
 
 /// A job ready to start, and what its result is told with.
@@ -1201,7 +1201,13 @@ struct Launch {
 }
 
 /// Runs the job and words its result.
-async fn report(host: &ToolHost, launch: Launch, nonce: &str, notices: &mut Vec<String>) -> Done {
+async fn report(
+    host: &ToolHost,
+    launch: Launch,
+    nonce: &str,
+    notices: &mut Vec<String>,
+    live: Option<&LiveSink>,
+) -> Done {
     let Launch {
         job,
         private,

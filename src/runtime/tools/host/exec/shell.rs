@@ -612,7 +612,7 @@ async fn start(
         unprotected,
         offline: false,
     };
-    let (mut end, ran) = report(host, launch, &nonce, notices).await;
+    let (mut end, ran) = report(host, launch, &nonce, notices, None).await;
     let summary = &end.2;
     if summary.starts_with("exit code 127 ") || summary.starts_with("exit code 126 ") {
         end.0.text.push('\n');
