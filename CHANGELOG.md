@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Fixed
+
+- **The fix of a failed fetch or pull is readable whole.** The row of a network failure of `git_fetch` or `git_pull` was cut at 120 characters, mid-fix.
+
 ## [1.68.0] - 2026-12-28
 
 ### Added

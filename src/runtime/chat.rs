@@ -58,8 +58,8 @@ use crate::core::{
             claude::ClaudeDecoder,
             codex::CodexDecoder,
             engine::{
-                Answer, CallId, ChatError, ChatRequest, Decision, OrchSend, StreamEvent, Tools,
-                locality,
+                Answer, CallId, ChatError, ChatRequest, Decision, OrchSend, StreamEvent,
+                ToolStatus, Tools, locality,
             },
             gemini::GeminiDecoder,
             opencode::OpencodeDecoder,
@@ -75,7 +75,7 @@ use crate::core::{
         tools::{
             report::RunReport,
             stage::{BatchId, StageKey},
-            summary::{clip, clip_result},
+            summary::{clip, clip_row},
             wiring::{McpWire, Secret},
         },
         window,
@@ -242,7 +242,7 @@ impl Pipe {
             } => vec![StreamEvent::ToolResult {
                 id,
                 status,
-                summary: clip_result(&summary),
+                summary: clip_row(status != ToolStatus::Ok, &summary),
                 work,
             }],
             // A fixed event of the host, with no text.
