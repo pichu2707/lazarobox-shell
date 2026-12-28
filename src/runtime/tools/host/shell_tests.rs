@@ -945,3 +945,55 @@ async fn the_limit_kills_the_line_and_what_it_started() {
     assert!(out.text.contains("limit") || out.text.contains("timed out"), "{out:?}");
     assert!(!still_writes(&w.proj.join("beat")).await);
 }
+
+fn notices(events: &[StreamEvent]) -> Vec<String> {
+    (events.iter())
+        .filter_map(|event| match event {
+            StreamEvent::Notice(line) => Some(line.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_run_tells_the_user_and_the_model_what_it_changed() {
+    let w = world();
+    std::fs::write(w.proj.join("old"), "x").unwrap();
+    let command = "echo x > new; rm old; echo 'export A=1' > .envrc";
+    let (out, events) = call(&w, User::yes(), line(command)).await;
+    let said = notices(&events).join("\n");
+    for part in ["created .envrc, new", "deleted old", ".envrc was created"] {
+        assert!(said.contains(part), "{part}: {said}");
+        assert!(out.text.contains(part), "{part}: {}", out.text);
+    }
+}
+
+#[tokio::test]
+async fn a_run_that_reaches_the_limit_still_tells_what_it_changed() {
+    let w = world();
+    let call_it = shell::ShellCall {
+        timeout_secs: Some(1),
+        ..line("echo x > made; sleep 30")
+    };
+    let (out, _) = call(&w, User::yes(), call_it).await;
+    assert!(out.text.contains("created made"), "{}", out.text);
+}
+
+#[tokio::test]
+async fn what_a_dropped_run_changed_is_told_by_the_next_one() {
+    let w = world();
+    let (task, mut rx) = running(&w, "echo x > made; echo up; sleep 30", None);
+    while told(&mut rx).await != ["up"] {}
+    task.abort();
+    let _ = task.await;
+    // The look after a dropped run is taken on its own thread.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let user = User::yes();
+    let (out, events) = call(&w, user.clone(), line("true")).await;
+    let script = shown(&user).1.unwrap_or_default();
+    assert!(script.contains("created made"), "{script}");
+    assert!(out.text.contains("created made"), "{}", out.text);
+    assert!(notices(&events).join("\n").contains("created made"));
+    let (out, _) = call(&w, User::yes(), line("true")).await;
+    assert!(!out.text.contains("created made"), "told once: {}", out.text);
+}

@@ -3,6 +3,7 @@
 
 pub mod apply;
 pub mod approver;
+pub mod changes;
 #[cfg(test)]
 mod audit;
 pub mod fs;
