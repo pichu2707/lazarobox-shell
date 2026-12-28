@@ -41,7 +41,10 @@ use crate::{
         },
         orchestra::commands::{Ran, RanEnd},
         sanitize::visible,
-        toolchain::{Layout, Refusal, SYSTEM_RX, Started, Vars, env::scrub, toolchain_spec},
+        toolchain::{
+            Layout, Refusal, SYSTEM_RX, Started, Vars, cache_target, env::scrub, private_grants,
+            toolchain_spec_listed,
+        },
         tools::{
             Call, ToolError,
             allow::{self, Program, RunError, RunRequest, parse_run},
@@ -54,6 +57,7 @@ use crate::{
             stage::{StageKey, State},
         },
     },
+    runtime::caches::{self, Private},
     runtime::tools::{
         ToolEnv,
         fs::load_roots,
@@ -107,7 +111,7 @@ const REASON_SHOWN: usize = 120;
 /// What the user and the model are told when a run cannot be contained.
 fn uncontained(why: &str) -> String {
     format!(
-        "this system does not allow the extra protections ({}): .git stays writable, this system's services (Docker, D-Bus) stay reachable and a process the command leaves behind may outlive it",
+        "this system does not allow the extra protections ({}): .git stays writable, package caches are shared between projects, this system's services (Docker, D-Bus) stay reachable and a process the command leaves behind may outlive it",
         cut(&visible(why), REASON_SHOWN)
     )
 }
@@ -127,6 +131,31 @@ pub(super) const LOCKED_NOTE: &str = "note: .git and .lzr are read-only inside t
 
 const PARTIAL_NOTE: &str = "note: this project has too many folders to search them all for git folders the command may have changed";
 
+/// A cache is told from this size on, so that none is said to hold 0 MB.
+const SAID_FROM: u64 = 1_000_000;
+/// A cache of more than this is told again.
+const BIG_CACHE: u64 = 1_000_000_000;
+
+const COLD_CACHE_NOTE: &str =
+    "note: this project's own cache does not have these packages yet; run once with network";
+
+/// What a package manager prints when it needs a download it cannot make.
+const OFFLINE_SIGNS: [&str; 11] = [
+    "ENOTCACHED",
+    "ERR_PNPM_NO_OFFLINE",
+    "--offline",
+    "ENOTFOUND",
+    "EAI_AGAIN",
+    "ENETUNREACH",
+    "Could not resolve host",
+    "no such host",
+    "Temporary failure in name resolution",
+    "Network is unreachable",
+    "failed to download",
+];
+
+const GO_DOWNLOAD_NOTE: &str = "note: in the shared module cache a command cannot add a new module host: run `go mod download` in a pane, then run this again";
+
 pub(super) const SERVICES_NOTE: &str = "note: the sandbox hides this system's service sockets (Docker, podman, D-Bus), which may be why this step failed; run it in a pane";
 /// What a tool that found no service prints.
 const SERVICE_SIGNS: [&str; 6] = [
@@ -137,6 +166,9 @@ const SERVICE_SIGNS: [&str; 6] = [
     "system_bus_socket",
     "Could not find a valid Docker environment",
 ];
+
+pub(super) const NO_CACHES: &str =
+    "the private package caches of this project could not be set up: nothing ran";
 
 const PACKAGE_CHANGED: &str = "package.json changed after the question; ask again";
 /// The most bytes of `package.json` read to find its scripts.
@@ -188,6 +220,9 @@ pub(super) struct Exec {
     pub(super) contained: AtomicBool,
     /// The projects already told that their git hooks were not installed.
     pub(super) hooks_told: Mutex<HashSet<PathBuf>>,
+    /// The projects already told where their package caches are, each with
+    /// whether they had grown past [`BIG_CACHE`] when told.
+    pub(super) caches_told: Mutex<HashMap<PathBuf, bool>>,
     pub(super) gate: RunGate,
     /// What the jail probe says now.
     pub(super) jail: Box<dyn Fn() -> JailSupport + Send + Sync>,
@@ -216,6 +251,7 @@ impl Exec {
         Self {
             contained: AtomicBool::new(false),
             hooks_told: Mutex::default(),
+            caches_told: Mutex::default(),
             gate: RunGate::default(),
             jail: Box::new(crate::runtime::jail::probe),
             helper: std::env::current_exe().and_then(fs::canonicalize).ok(),
@@ -1090,12 +1126,26 @@ async fn go(
     let argv_text: Vec<String> = std::iter::once(plan.request.program.name().to_owned())
         .chain(plan.request.args.iter().cloned())
         .collect();
-    let job = {
+    let offline = plan
+        .request
+        .args
+        .iter()
+        .any(|arg| arg == "--offline" || arg == "--frozen");
+    let (job, private) = {
+        let caches = caches_base(host);
         let (read, unreported) = (read.clone(), unreported.clone());
         let home = host.home.clone();
         let build_env = host.exec.build_env();
         tokio::task::spawn_blocking(move || {
-            job(&*read, home, parent, plan, helper, build_env, unreported)
+            job(
+                &*read,
+                home,
+                (parent, caches),
+                plan,
+                helper,
+                build_env,
+                unreported,
+            )
         })
         .await
         .map_err(|_| COULD_NOT.to_owned())??
@@ -1138,6 +1188,16 @@ async fn go(
         text.push_str(SERVICES_NOTE);
         notices.push(SERVICES_NOTE.to_owned());
     }
+    if !contained
+        && program == Program::Go
+        && !summary.starts_with("exit code 0 ")
+        && text.contains("go/pkg/mod")
+        && text.contains("permission denied")
+    {
+        text.push('\n');
+        text.push_str(GO_DOWNLOAD_NOTE);
+        notices.push(GO_DOWNLOAD_NOTE.to_owned());
+    }
     if ran.partial {
         text.push('\n');
         text.push_str(PARTIAL_NOTE);
@@ -1170,6 +1230,51 @@ async fn go(
         for note in &notices[said..] {
             text.push('\n');
             text.push_str(note);
+        }
+    }
+    if let Some((private, cold)) = private {
+        let failed = !summary.starts_with("exit code 0 ");
+        if cold && failed && (offline || OFFLINE_SIGNS.iter().any(|sign| text.contains(sign))) {
+            text.push('\n');
+            text.push_str(COLD_CACHE_NOTE);
+            notices.push(COLD_CACHE_NOTE.to_owned());
+        }
+        let told = host
+            .exec
+            .caches_told
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&private.folder)
+            .copied();
+        // Told twice at most: when there is something, and past the large size.
+        if told != Some(true) {
+            let folder = private.folder.clone();
+            let bytes = tokio::task::spawn_blocking(move || caches::size(&folder))
+                .await
+                .unwrap_or_default();
+            let big = bytes > BIG_CACHE;
+            if bytes >= SAID_FROM && (told.is_none() || big) {
+                host.exec
+                    .caches_told
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(private.folder.clone(), big);
+                // Every project's, walked only when it is going to be said.
+                let every = private.folder.parent().map(Path::to_path_buf);
+                let all =
+                    tokio::task::spawn_blocking(move || every.map_or(0, |all| caches::size(&all)))
+                        .await
+                        .unwrap_or_default();
+                let note = format!(
+                    "note: this project has its own package caches ({} MB, {} MB for all projects) in {:?}: a first run downloads again; delete that folder to free the space",
+                    bytes / 1_000_000,
+                    all / 1_000_000,
+                    private.folder
+                );
+                text.push('\n');
+                text.push_str(&note);
+                notices.push(note);
+            }
         }
     }
     if let Some(line) = unprotected {
@@ -1209,27 +1314,195 @@ pub(super) fn scratch_parent(host: &ToolHost) -> Option<PathBuf> {
     Some(data.join("lazarobox/run"))
 }
 
+/// Where the private package caches of every project are.
+fn caches_base(host: &ToolHost) -> Option<PathBuf> {
+    let data = crate::core::desktop::data_home(host.xdg_data_home.as_deref(), host.home.as_deref());
+    Some(data.ok()?.join("lazarobox/caches"))
+}
+
+/// Gives a contained run the project's own package caches in place of the
+/// user's. `wanted` asks for the project's folder though no cache exists.
+fn private_caches(
+    spec: &mut crate::core::ai::jail::JailSpec,
+    base: Option<PathBuf>,
+    (root, tmp): (&Path, &Path),
+    (home, cargo_home): (&Path, &Path),
+    tool: Program,
+    wanted: bool,
+) -> Result<Option<Private>, String> {
+    if !spec.contain {
+        return Ok(None);
+    }
+    let resolve = |p: &Path| crate::runtime::jail::resolve(p);
+    let mut shared = private_grants(spec, tmp, home, cargo_home, &resolve);
+    // cargo cannot make these in the home: the helper does, in its cover.
+    if tool == Program::Cargo && cargo_home.starts_with(home) {
+        let folders = ["registry", "git"].map(|name| cargo_home.join(name));
+        for folder in folders {
+            if fs::symlink_metadata(&folder)
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            {
+                spec.rw.push(folder.clone());
+                shared.push(folder);
+            }
+        }
+    }
+    if shared.is_empty() && !wanted {
+        return Ok(None);
+    }
+    // Inside the project, a command could change them as files of its own.
+    let base = base.ok_or_else(|| format!("{NO_CACHES}: no data folder"))?;
+    if base.starts_with(root) {
+        return Err(format!("{NO_CACHES}: it is inside the project: {base:?}"));
+    }
+    caches::sweep(&base);
+    let private = caches::prepare(&base, root, &shared)
+        .map_err(|why| format!("{NO_CACHES}: {why}: {base:?}"))?;
+    for (own, cache) in &private.mounts {
+        spec.cache_from.push(own.clone());
+        spec.cache_onto.push(cache.clone());
+    }
+    Ok(Some(private))
+}
+
+/// The caches a tool cannot make in the home: `(variable, place)`. It is given
+/// a folder of the project's, or else of the run's, instead. A contained run
+/// also gets one where the user's cache is a link no private folder stands for.
+fn missing_caches(
+    read: &(dyn Fn(&str) -> Option<OsString> + Sync),
+    home: &Path,
+    tool: Program,
+    contained: bool,
+) -> Vec<(&'static str, &'static str)> {
+    let there = |place: &str| {
+        let resolve = |p: &Path| crate::runtime::jail::resolve(p);
+        if contained {
+            cache_target(&resolve, &home.join(place)).is_some()
+        } else {
+            home.join(place).exists()
+        }
+    };
+    match tool {
+        Program::Go => [("GOCACHE", ".cache/go-build"), ("GOMODCACHE", "go/pkg/mod")]
+            .into_iter()
+            .filter(|(name, place)| {
+                read(name).is_none()
+                    && (*name != "GOMODCACHE" || read("GOPATH").is_none())
+                    && !there(place)
+            })
+            .collect(),
+        // npm makes `_cacache` itself in a private `~/.npm`, not in the user's.
+        Program::Npm => {
+            let needed = if contained { ".npm" } else { ".npm/_cacache" };
+            Vec::from_iter((!there(needed)).then_some(("npm_config_cache", ".npm")))
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The project's folders that would hold what `tool` downloads. bun has none:
+/// its cache lasts one run.
+fn package_folders(tool: Program, private: &Private) -> Vec<PathBuf> {
+    // The end of the cache's path, and where packages go below it.
+    let kept: &[(&str, &str)] = match tool {
+        Program::Cargo => &[("registry", "cache"), ("git", "db")],
+        Program::Npm => &[(".npm", "_cacache")],
+        Program::Pnpm => &[("pnpm/store", "")],
+        Program::Yarn => &[(".cache/yarn", "")],
+        Program::Pytest | Program::Python3 => &[(".cache/pip", "")],
+        Program::Go => &[("pkg/mod", "")],
+        Program::Bun => &[],
+    };
+    let mounted = private.mounts.iter().filter_map(|(own, cache)| {
+        let (_, below) = kept.iter().find(|(end, _)| cache.ends_with(end))?;
+        Some(own.join(below))
+    });
+    // A folder given by a variable, where the user has no cache.
+    let given = kept.iter().filter_map(|(end, below)| {
+        let name = Path::new(end).file_name()?;
+        let own = private.folder.join(name);
+        own.is_dir().then(|| own.join(below))
+    });
+    mounted.chain(given).collect()
+}
+
+/// pnpm falls back to another store when it cannot link from its own across
+/// the mount: the one `node_modules` was installed from is named to it.
+fn pnpm_store(home: &Path, root: &Path, private: &Private) -> Vec<(OsString, OsString)> {
+    let own = home.join(".local/share/pnpm/store");
+    let same_disk = fs::metadata(&own)
+        .and_then(|a| fs::metadata(root).map(|b| a.dev() == b.dev()))
+        .unwrap_or(false);
+    if !same_disk || !private.mounts.iter().any(|(_, cache)| *cache == own) {
+        return Vec::new();
+    }
+    ["npm_config_store_dir", "pnpm_config_store_dir"]
+        .map(|name| (name.into(), own.clone().into_os_string()))
+        .into()
+}
+
 /// Builds the job: the scratch folder, the program found on the scrubbed
 /// `PATH`, and the sandbox rules. Reads and makes folders: blocking.
 fn job(
     read: &(dyn Fn(&str) -> Option<OsString> + Sync),
     home: Option<OsString>,
-    parent: Option<PathBuf>,
+    (parent, caches): (Option<PathBuf>, Option<PathBuf>),
     plan: Plan,
     helper: PathBuf,
-    build_env: Vec<(OsString, OsString)>,
+    mut build_env: Vec<(OsString, OsString)>,
     unreported: Unreported,
-) -> Result<Job, String> {
+) -> Result<(Job, Option<(Private, bool)>), String> {
+    let home = home
+        .and_then(|path| fs::canonicalize(path).ok())
+        .ok_or(REFUSED)?;
     let scratch = Scratch::unique(&parent.ok_or(NO_SANDBOX)?, "run").map_err(|_| COULD_NOT)?;
     let tool = plan.request.program;
     let tmp = scratch.path();
-    let (mut spec, program, _) = sandbox(read, home.clone(), &plan.folder.root, tool, tmp)?;
+    let (mut spec, program, _) = sandbox(
+        read,
+        Some(home.clone().into_os_string()),
+        &plan.folder.root,
+        tool,
+        tmp,
+    )?;
     if let Some(locked) = plan.locked {
         spec.contain = true;
-        spec.home = home.and_then(|home| fs::canonicalize(home).ok());
+        spec.home = Some(home.clone());
         spec.locked = locked;
     }
-    Ok(Job {
+    // Its real path: what is missing in it is made and mounted by that name.
+    let cargo_home = read("CARGO_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".cargo"));
+    let cargo_home = fs::canonicalize(&cargo_home).unwrap_or(cargo_home);
+    let missing = missing_caches(read, &home, tool, spec.contain);
+    let private = private_caches(
+        &mut spec,
+        caches,
+        (&plan.folder.root, scratch.path()),
+        (&home, &cargo_home),
+        tool,
+        !missing.is_empty(),
+    )?;
+    for (name, place) in missing {
+        let under = private.as_ref().map_or(scratch.path(), |p| &p.folder);
+        let last = Path::new(place).file_name().unwrap_or_default();
+        let own =
+            caches::extra(under, last).map_err(|why| format!("{NO_CACHES}: {why}: {under:?}"))?;
+        spec.rw.push(own.clone());
+        build_env.push((name.into(), own.into_os_string()));
+    }
+    if let Some(private) = &private
+        && tool == Program::Pnpm
+    {
+        build_env.extend(pnpm_store(&home, &plan.folder.root, private));
+    }
+    // Asked before the run: a failed one may leave something behind.
+    let cold = private.as_ref().is_some_and(|private| {
+        let holds = package_folders(tool, private);
+        !holds.is_empty() && !holds.iter().any(|folder| caches::holds_files(folder))
+    });
+    let job = Job {
         helper,
         spec,
         tool,
@@ -1242,7 +1515,8 @@ fn job(
         timeout: plan.request.timeout,
         build_env,
         unreported,
-    })
+    };
+    Ok((job, private.map(|private| (private, cold))))
 }
 
 /// The program found on the scrubbed `PATH`, that environment and the rules
@@ -1270,13 +1544,15 @@ fn sandbox(
         program: program.clone(),
         tmp: tmp.to_path_buf(),
         vars: Vars {
-            cargo_home: var("CARGO_HOME"),
+            // By its real path, also when `~/.cargo` is a link.
+            cargo_home: var("CARGO_HOME").or_else(|| fs::canonicalize(home.join(".cargo")).ok()),
             rustup_home: var("RUSTUP_HOME"),
             goroot: var("GOROOT"),
         },
         started,
     };
-    let spec = toolchain_spec(&layout, &|p| crate::runtime::jail::resolve(p))
+    let resolve = |p: &Path| crate::runtime::jail::resolve(p);
+    let spec = toolchain_spec_listed(&layout, &resolve, &crate::runtime::jail::list)
         .map_err(|why| sandbox_text(&why, tool, &program))?;
     // The scrubbed environment has no `HOME` of its own to give the helper.
     let mut env = env;

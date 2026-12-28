@@ -3169,6 +3169,7 @@ async fn where_it_does_not_the_command_runs_as_before_and_both_are_told() {
     assert!(line.contains("may outlive"), "{line}");
     assert!(line.contains("(Docker, D-Bus) stay reachable"), "{line}");
     assert!(line.contains(".git stays writable"), "{line}");
+    assert!(line.contains("caches are shared"), "{line}");
     assert!(!out.is_error, "{}", out.text);
     assert!(!out.text.contains("--contain"), "{}", out.text);
     assert!(out.text.contains(line), "{}", out.text);
@@ -3433,4 +3434,284 @@ async fn a_start_that_fails_after_the_probe_says_why() {
     assert!(out.is_error, "{}", out.text);
     let said = "the Linux sandbox could not be applied: a cover (x)";
     assert!(out.text.contains(said), "{}", out.text);
+}
+
+#[tokio::test]
+async fn a_cache_is_replaced_by_the_project_s_own_and_its_size_said_twice_at_most() {
+    let w = runnable(ECHO_OPTIONS, RunGate::default());
+    std::fs::create_dir_all(w.home.join(".npm/_cacache")).unwrap();
+    let said = "has its own package caches";
+    let (out, _) = w.run(command("cargo", &["test"], None)).await;
+    let onto = format!(
+        "option --cache-onto\noption {}\n",
+        w.home.join(".npm").display()
+    );
+    assert!(out.text.contains(&onto), "{}", out.text);
+    let base = w.home.join(".local/share/lazarobox/caches");
+    let own = format!("option --cache-from\noption {}/", base.display());
+    assert!(out.text.contains(&own), "{}", out.text);
+    assert!(!out.text.contains(said), "empty: {}", out.text);
+
+    let folder = std::fs::read_dir(&base)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let download = std::fs::File::create(folder.join("download")).unwrap();
+    download.set_len(900_000).unwrap();
+    let (out, _) = w.run(command("cargo", &["test"], None)).await;
+    assert!(!out.text.contains(said), "under 1 MB: {}", out.text);
+    download.set_len(2_000_000).unwrap();
+    let (out, events) = w.run(command("cargo", &["test"], None)).await;
+    let shown = events
+        .iter()
+        .any(|event| matches!(event, StreamEvent::Notice(line) if line.contains(said)));
+    assert!(shown && out.text.contains(said), "{events:?}");
+    assert!(
+        out.text.contains("(2 MB, 2 MB for all projects)"),
+        "{}",
+        out.text
+    );
+    let (out, _) = w.run(command("cargo", &["test"], None)).await;
+    assert!(!out.text.contains(said), "{}", out.text);
+    download.set_len(1_500_000_000).unwrap();
+    let (out, _) = w.run(command("cargo", &["test"], None)).await;
+    assert!(out.text.contains("(1500 MB,"), "{}", out.text);
+    let (out, _) = w.run(command("cargo", &["test"], None)).await;
+    assert!(!out.text.contains(said), "{}", out.text);
+}
+
+#[tokio::test]
+async fn caches_that_cannot_be_made_private_run_nothing() {
+    use super::exec::NO_CACHES;
+    let w = runnable(ECHO_OPTIONS, RunGate::default());
+    std::fs::create_dir_all(w.home.join(".npm/_cacache")).unwrap();
+    let data = w.home.join(".local/share/lazarobox");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("caches"), "in the way").unwrap();
+    let (out, _) = w.run(command("cargo", &["test"], None)).await;
+    assert!(out.is_error && out.text.contains(NO_CACHES), "{}", out.text);
+}
+
+// The private folder stands for the whole cache, so nothing is left out of it
+// as it is in the user's.
+#[tokio::test]
+async fn a_private_cache_is_the_whole_cache() {
+    let w = runnable(ECHO_OPTIONS, RunGate::default());
+    for folder in [
+        ".npm/_npx",
+        ".local/share/pnpm/store/v11/links",
+        "go/pkg/mod/github.com",
+    ] {
+        std::fs::create_dir_all(w.home.join(folder)).unwrap();
+    }
+    let (out, _) = w.run(command("cargo", &["test"], None)).await;
+    for cache in [".npm", ".local/share/pnpm/store", "go/pkg/mod"] {
+        let at = w.home.join(cache);
+        let onto = format!("option --cache-onto\noption {}\n", at.display());
+        assert!(out.text.contains(&onto), "{cache}: {}", out.text);
+        let grant = format!("option --rw\noption {}\n", at.display());
+        assert!(out.text.contains(&grant), "{cache}: {}", out.text);
+    }
+}
+
+#[tokio::test]
+async fn go_without_caches_of_the_user_gets_folders_it_can_write() {
+    let script = "#!/bin/sh\necho \"gocache=$GOCACHE\"\necho \"gomod=$GOMODCACHE\"\n";
+    let mut w = runnable(script, RunGate::default());
+    // Its own GOROOT, apart from the cargo home.
+    let go = w.base().join("go/bin");
+    std::fs::create_dir_all(&go).unwrap();
+    std::fs::copy(w.base().join("cargo/bin/cargo"), go.join("go")).unwrap();
+    let (home, path) = (w.home.clone(), format!("{}:/usr/bin:/bin", go.display()));
+    Arc::get_mut(&mut w.host).unwrap().exec.read = Arc::new(move |name| match name {
+        "PATH" => Some(OsString::from(&path)),
+        "HOME" => Some(home.clone().into()),
+        _ => None,
+    });
+    let (out, _) = w.run(command("go", &["test"], None)).await;
+    let ends = |name: &str, folder: &str| {
+        let line = out.text.lines().find(|l| l.starts_with(name));
+        line.is_some_and(|l| l.ends_with(folder))
+    };
+    assert!(ends("gocache=", "/go-build"), "{}", out.text);
+    assert!(ends("gomod=", "/mod"), "{}", out.text);
+}
+
+fn without_namespaces(w: &mut World) {
+    Arc::get_mut(&mut w.host).unwrap().exec.containment =
+        Arc::new(|_, _, _, _| Some(Uncontained::Refused(NO_USERNS.to_owned())));
+}
+
+// npm cannot make its cache in the home: it gets one it can write.
+#[tokio::test]
+async fn npm_without_a_cache_folder_gets_one_it_can_write() {
+    let script = "#!/bin/sh\necho \"cache=$npm_config_cache\"\n";
+    for contained in [true, false] {
+        let mut w = runnable(script, RunGate::default());
+        let bin = w.home.join(".nvm/versions/node/v1/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::copy(w.base().join("cargo/bin/cargo"), bin.join("npm")).unwrap();
+        let (home, path) = (w.home.clone(), format!("{}:/usr/bin:/bin", bin.display()));
+        Arc::get_mut(&mut w.host).unwrap().exec.read = Arc::new(move |name| match name {
+            "PATH" => Some(OsString::from(&path)),
+            "HOME" => Some(home.clone().into()),
+            _ => None,
+        });
+        std::fs::write(w.proj.join("package.json"), "{}").unwrap();
+        if !contained {
+            without_namespaces(&mut w);
+            std::fs::create_dir_all(w.home.join(".npm/_logs")).unwrap();
+        }
+        let (out, _) = w.run(command("npm", &["test"], None)).await;
+        let line = out.text.lines().find(|l| l.starts_with("cache="));
+        assert!(line.is_some_and(|l| l.ends_with("/.npm")), "{}", out.text);
+    }
+}
+
+// Where the caches are shared, a new module host cannot be written: say what to do.
+#[tokio::test]
+async fn a_go_download_refused_in_the_shared_cache_says_what_to_do() {
+    let script = "#!/bin/sh\necho 'mkdir /h/go/pkg/mod/rsc.io: permission denied'\nexit 1\n";
+    let mut w = runnable(script, RunGate::default());
+    let go = w.base().join("go/bin");
+    std::fs::create_dir_all(&go).unwrap();
+    std::fs::copy(w.base().join("cargo/bin/cargo"), go.join("go")).unwrap();
+    let (home, path) = (w.home.clone(), format!("{}:/usr/bin:/bin", go.display()));
+    Arc::get_mut(&mut w.host).unwrap().exec.read = Arc::new(move |name| match name {
+        "PATH" => Some(OsString::from(&path)),
+        "HOME" => Some(home.clone().into()),
+        _ => None,
+    });
+    without_namespaces(&mut w);
+    let (out, _) = w.run(command("go", &["test"], None)).await;
+    assert!(out.text.contains("run `go mod download`"), "{}", out.text);
+}
+
+// ~/.npm and the Go modules kept elsewhere under another name: no private
+// folder can stand for them, so nothing of the user's is granted and the tools
+// get the project's own folders.
+#[tokio::test]
+async fn a_linked_cache_is_never_written_by_a_contained_run() {
+    let script = "#!/bin/sh\necho \"cache=$npm_config_cache\"\n";
+    let mut w = runnable(script, RunGate::default());
+    let bin = w.home.join(".nvm/versions/node/v1/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::copy(w.base().join("cargo/bin/cargo"), bin.join("npm")).unwrap();
+    std::fs::create_dir_all(w.home.join("data/npm/_cacache")).unwrap();
+    std::os::unix::fs::symlink("data/npm", w.home.join(".npm")).unwrap();
+    std::fs::write(w.proj.join("package.json"), "{}").unwrap();
+    let (home, path) = (w.home.clone(), format!("{}:/usr/bin:/bin", bin.display()));
+    Arc::get_mut(&mut w.host).unwrap().exec.read = Arc::new(move |name| match name {
+        "PATH" => Some(OsString::from(&path)),
+        "HOME" => Some(home.clone().into()),
+        _ => None,
+    });
+    let (out, _) = w.run(command("npm", &["test"], None)).await;
+    let line = out.text.lines().find(|l| l.starts_with("cache="));
+    let base = w.home.join(".local/share/lazarobox/caches");
+    let own = format!("cache={}/", base.display());
+    assert!(line.is_some_and(|l| l.starts_with(&own)), "{}", out.text);
+}
+
+#[tokio::test]
+async fn caches_that_cannot_be_made_private_say_why() {
+    let w = runnable(ECHO_OPTIONS, RunGate::default());
+    std::fs::create_dir(w.home.join(".npm")).unwrap();
+    let data = w.home.join(".local/share/lazarobox");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("caches"), "in the way").unwrap();
+    let (out, _) = w.run(command("cargo", &["test"], None)).await;
+    let said = format!("{}: ", super::exec::NO_CACHES);
+    assert!(out.text.contains(&said), "{}", out.text);
+    let at = data.join("caches");
+    assert!(out.text.contains(&at.display().to_string()), "{}", out.text);
+}
+
+// A private cache starts empty: an offline or network failure says what to do,
+// until the tool's cache holds something.
+#[tokio::test]
+async fn a_download_that_fails_in_an_empty_private_cache_says_to_run_once_with_network() {
+    let script = "#!/bin/sh\necho 'error: failed to download'\nexit 1\n";
+    let w = runnable(script, RunGate::default());
+    std::fs::create_dir(w.base().join("cargo/registry")).unwrap();
+    let (out, _) = w.run(command("cargo", &["test"], None)).await;
+    assert!(out.text.contains("run once with network"), "{}", out.text);
+    let base = w.home.join(".local/share/lazarobox/caches");
+    let project = std::fs::read_dir(&base)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let registry = std::fs::read_dir(&project)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.is_dir())
+        .unwrap();
+    std::fs::create_dir_all(registry.join("cache/index")).unwrap();
+    std::fs::write(registry.join("cache/index/a.crate"), "x").unwrap();
+    let (out, _) = w.run(command("cargo", &["test"], None)).await;
+    assert!(!out.text.contains("run once with network"), "{}", out.text);
+}
+
+#[tokio::test]
+async fn any_other_failure_says_nothing_of_the_network() {
+    let script = "#!/bin/sh\necho 'test result: FAILED'\nexit 1\n";
+    let w = runnable(script, RunGate::default());
+    std::fs::create_dir(w.base().join("cargo/registry")).unwrap();
+    let (out, _) = w.run(command("cargo", &["test"], None)).await;
+    assert!(!out.text.contains("run once with network"), "{}", out.text);
+}
+
+#[tokio::test]
+async fn a_cargo_home_without_a_registry_gets_the_project_s() {
+    let mut w = runnable(ECHO_OPTIONS, RunGate::default());
+    let cargo = w.home.join(".cargo");
+    std::fs::create_dir_all(cargo.join("bin")).unwrap();
+    std::fs::copy(w.base().join("cargo/bin/cargo"), cargo.join("bin/cargo")).unwrap();
+    let (home, path) = (
+        w.home.clone(),
+        format!("{}/bin:/usr/bin:/bin", cargo.display()),
+    );
+    Arc::get_mut(&mut w.host).unwrap().exec.read = Arc::new(move |name| match name {
+        "PATH" => Some(OsString::from(&path)),
+        "HOME" => Some(home.clone().into()),
+        _ => None,
+    });
+    let (out, _) = w.run(command("cargo", &["test"], None)).await;
+    for name in ["registry", "git"] {
+        let at = cargo.join(name);
+        let onto = format!("option --cache-onto\noption {}\n", at.display());
+        assert!(out.text.contains(&onto), "{name}: {}", out.text);
+        let grant = format!("option --rw\noption {}\n", at.display());
+        assert!(out.text.contains(&grant), "{name}: {}", out.text);
+        assert!(!at.exists(), "nothing is made in the home");
+    }
+}
+
+// `~/.cargo` kept elsewhere: what is missing in it is made where it really is.
+#[tokio::test]
+async fn a_linked_cargo_home_gets_the_project_s_folders_at_its_real_path() {
+    let mut w = runnable(ECHO_OPTIONS, RunGate::default());
+    let real = w.home.join("data/cargo");
+    std::fs::create_dir_all(real.join("bin")).unwrap();
+    std::fs::copy(w.base().join("cargo/bin/cargo"), real.join("bin/cargo")).unwrap();
+    std::os::unix::fs::symlink("data/cargo", w.home.join(".cargo")).unwrap();
+    let path = format!("{}/.cargo/bin:/usr/bin:/bin", w.home.display());
+    let home = w.home.clone();
+    Arc::get_mut(&mut w.host).unwrap().exec.read = Arc::new(move |name| match name {
+        "PATH" => Some(OsString::from(&path)),
+        "HOME" => Some(home.clone().into()),
+        _ => None,
+    });
+    let (out, _) = w.run(command("cargo", &["test"], None)).await;
+    for name in ["registry", "git"] {
+        let onto = format!(
+            "option --cache-onto\noption {}\n",
+            real.join(name).display()
+        );
+        assert!(out.text.contains(&onto), "{name}: {}", out.text);
+    }
 }
