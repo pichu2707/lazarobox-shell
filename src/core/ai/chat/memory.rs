@@ -617,6 +617,14 @@ impl ChatState {
         self.restore(anchor, width, height);
     }
 
+    /// The chat became local only: what engram said goes to no turn.
+    pub fn drop_engram_block(&mut self) {
+        if self.memory.injected.take().is_some() {
+            self.entries.retain(|e| !matches!(e, Entry::Memory(_)));
+            self.generation += 1;
+        }
+    }
+
     /// Memory was turned off: the chat forgets its block and drops the line,
     /// and a context request still out is given up on (its late reply finds
     /// nobody waiting). `width` and `height` are the transcript's, to keep a

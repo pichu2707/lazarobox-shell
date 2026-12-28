@@ -11,6 +11,9 @@ use crate::core::ai::chat::{
 };
 use crate::core::ai::memory::{port::Reason, reply::ProjectError};
 
+/// What a delete of a conversation says under local-only mode.
+const NOTES_HELD: &str = "the notes stay in engram: local-only mode sends nothing to it";
+
 impl App {
     /// Whether chat `id` has its note editor open.
     pub(super) fn note_editor_open(&self, id: PaneId) -> bool {
@@ -226,6 +229,10 @@ impl App {
                 save_not_done(chat, save.as_ref(), &reason.text());
             }
             // The worker could not even try the notes delete.
+            MemReply::NotesUnavailable {
+                reason: Reason::LocalOnly,
+                ..
+            } => self.say_in(id, NOTES_HELD),
             MemReply::NotesUnavailable { reason, .. } => {
                 self.on_notes_unavailable(id, &reason.text());
             }

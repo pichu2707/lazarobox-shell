@@ -1531,6 +1531,7 @@ fn a_delete_removes_the_conversation_and_everything_that_hangs_from_it() {
             notes: vec![NoteRow {
                 project: "proj".into(),
                 observation_id: 11,
+                topic_key: "decision/a".into(),
             }],
         })
     );

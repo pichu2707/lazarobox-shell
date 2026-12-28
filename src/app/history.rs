@@ -229,7 +229,7 @@ impl App {
 
     /// Shows `line` to the user of chat `id`: on its list while it is open,
     /// else in the transcript.
-    fn say_in(&mut self, id: PaneId, line: &str) {
+    pub(super) fn say_in(&mut self, id: PaneId, line: &str) {
         if self.list_open(id) {
             self.set_list_line(id, line);
         } else if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
@@ -272,7 +272,10 @@ impl App {
             pane: id,
             notes: notes
                 .iter()
-                .map(|note| (note.project.clone(), note.observation_id))
+                .map(|note| {
+                    let key = note.topic_key.clone();
+                    (note.project.clone(), note.observation_id, key)
+                })
                 .collect(),
         })]
     }

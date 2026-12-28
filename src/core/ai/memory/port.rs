@@ -65,10 +65,10 @@ pub enum MemCmd {
         summary: String,
         cwd: Option<String>,
     },
-    /// Delete notes, each `(project, observation id)`, with the user's token.
+    /// Delete notes, each `(project, observation id, topic key)`, with the user's token.
     Delete {
         pane: PaneId,
-        notes: Vec<(String, i64)>,
+        notes: Vec<(String, i64, String)>,
     },
     /// Start `engram serve` after the user confirmed it.
     StartServer,
@@ -76,6 +76,9 @@ pub enum MemCmd {
     /// config has it off: the runtime starts the worker (once) without
     /// touching the config. Never reaches the worker.
     EnableForRun,
+    /// A command local-only mode keeps from engram: the worker makes no
+    /// request and answers that it cannot.
+    Closed(Box<MemCmd>),
     /// Flush pending work and stop.
     Quit,
 }
@@ -88,6 +91,7 @@ impl MemCmd {
             | MemCmd::Context { pane, .. }
             | MemCmd::Save { pane, .. }
             | MemCmd::Delete { pane, .. } => Some(*pane),
+            MemCmd::Closed(cmd) => cmd.pane(),
             MemCmd::End { .. } | MemCmd::StartServer | MemCmd::EnableForRun | MemCmd::Quit => None,
         }
     }
@@ -106,6 +110,7 @@ impl MemCmd {
                 pane: *pane,
                 reason,
             },
+            MemCmd::Closed(cmd) => cmd.unavailable(reason),
             other => MemReply::Unavailable {
                 pane: other.pane(),
                 epoch: match other {
@@ -146,6 +151,8 @@ pub enum Reason {
     /// Memory was turned on while the app runs: the worker is built from the
     /// config at startup, so it applies after a restart.
     RestartNeeded,
+    /// Local-only mode: engram may sync out what it is given.
+    LocalOnly,
 }
 
 impl Reason {
@@ -167,6 +174,7 @@ impl Reason {
             Reason::StartFailed(Some(line)) => format!("could not start engram: {line}"),
             Reason::Changed => "engram on PATH changed; not started".into(),
             Reason::RestartNeeded => "memory applies after a restart".into(),
+            Reason::LocalOnly => "local-only mode: nothing is sent to engram".into(),
         }
     }
 
@@ -298,7 +306,7 @@ mod tests {
         let pane = PaneId::FIRST;
         let delete = MemCmd::Delete {
             pane,
-            notes: vec![("p".into(), 1)],
+            notes: vec![("p".into(), 1, "k".into())],
         };
         let refused = delete.unavailable(Reason::Busy);
         assert_eq!(
@@ -347,7 +355,7 @@ mod tests {
             },
             MemCmd::Delete {
                 pane,
-                notes: vec![("p".into(), 7)],
+                notes: vec![("p".into(), 7, "k".into())],
             },
             MemCmd::StartServer,
             MemCmd::Quit,

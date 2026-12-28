@@ -1426,3 +1426,88 @@ fn a_restart_needed_answer_fails_the_save_it_belongs_to() {
     assert!(!editor.is_saving());
     assert!(chat_of(&a).pending_save_ids().is_empty());
 }
+
+#[test]
+fn local_only_mode_sends_no_note_to_engram_and_says_so() {
+    let mut a = ready("body");
+    a.ai.set_local_only(true);
+    type_text(&mut a, "A");
+    let effects = a.update(ctrl('s'));
+    assert!(open_to_engram(&effects).is_empty(), "{effects:?}");
+    assert!(
+        systems(&a)
+            .iter()
+            .any(|l| l.contains("nothing is sent to engram")),
+        "{:?}",
+        systems(&a)
+    );
+}
+
+#[test]
+fn local_only_mode_ends_the_session_with_nothing_in_it() {
+    let mut a = wrote_two();
+    a.ai.set_local_only(true);
+    press(&mut a, "wq");
+    let effects = a.update(key('y'));
+    let open = open_to_engram(&effects);
+    assert!(open.is_empty(), "{effects:?}");
+}
+
+/// The commands that would reach engram.
+pub(super) fn open_to_engram(effects: &[Effect]) -> Vec<&MemCmd> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Memory(cmd) if !matches!(cmd, MemCmd::Closed(_)) => Some(cmd),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_summary_approved_before_local_only_is_said_to_stay_at_close() {
+    let mut a = wrote_two();
+    a.panes
+        .get_mut(&chat_id())
+        .and_then(PaneState::chat_mut)
+        .expect("a chat")
+        .approve_summary("We chose Axum.");
+    a.update(AppEvent::AnimTick);
+    a.ai.set_local_only(true);
+    press(&mut a, "wq");
+    let effects = a.update(key('y'));
+    assert!(open_to_engram(&effects).is_empty(), "{effects:?}");
+    assert!(
+        a.notice
+            .as_deref()
+            .is_some_and(|n| n.contains("approved summary is not sent")),
+        "{:?}",
+        a.notice
+    );
+}
+
+// The old project was local only: nothing of it goes once the chat leaves.
+#[test]
+fn a_folder_change_out_of_a_local_only_project_sends_no_summary() {
+    let mut a = ready("body");
+    type_text(&mut a, "One");
+    a.update(ctrl('s'));
+    a.update(saved_reply(&a, SESSION, 41, "chat/decision/one", "One"));
+    a.ai.set_local_only(true);
+    a.update(AppEvent::AnimTick);
+    a.update(AppEvent::Resize { cols: 80, rows: 25 });
+    a.ai.set_local_only(false);
+    let mut effects = a.apply_folder(chat_id(), "/srv/other".into());
+    a.seal_engram(&mut effects);
+    let open = open_to_engram(&effects);
+    assert!(
+        !open.iter().any(|c| matches!(c, MemCmd::End { .. })),
+        "{effects:?}"
+    );
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::Memory(MemCmd::Closed(_)))),
+        "{effects:?}"
+    );
+}

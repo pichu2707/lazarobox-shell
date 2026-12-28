@@ -1345,3 +1345,23 @@ fn turning_local_off_sends_no_local_block_and_the_line_drops_its_count() {
     assert_eq!(second.memory, Some(block(3).text));
     assert_eq!(head(&a).as_deref(), Some("▸ memory (3 notes)"));
 }
+
+#[test]
+fn local_only_mode_asks_engram_nothing_and_drops_what_it_read() {
+    let (mut a, _) = opened(true);
+    a.ai.set_local_only(true);
+    let effects = project(&mut a);
+    assert!(
+        super::chat_notes::open_to_engram(&effects).is_empty(),
+        "{effects:?}"
+    );
+    context(
+        &mut a,
+        crate::core::ai::memory::context::context_block(
+            "### Recent Observations\n- [a] **Old**",
+            PROJECT,
+        ),
+    );
+    let memory = send(&mut a, "which port?").memory.unwrap_or_default();
+    assert!(!memory.contains("**Old**"), "{memory}");
+}

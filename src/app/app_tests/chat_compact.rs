@@ -878,3 +878,20 @@ fn a_compaction_on_an_adoptable_llamacpp_never_adopts_nor_runs() {
     }
     assert!(a.ai.managed().is_none());
 }
+
+#[test]
+fn local_only_mode_sends_no_summary_to_engram_and_says_so_once() {
+    let mut a = app(true, Some("tiny")).with_ai(opted_in(true));
+    known_conversation(&mut a);
+    a.ai.set_local_only(true);
+    let first = summarized(&mut a, "- one");
+    let second = summarized(&mut a, "- one\n- two");
+    assert!(saves(&first).is_empty(), "{first:?}");
+    assert!(saves(&second).is_empty(), "{second:?}");
+    let said = chat_of(&a)
+        .entries()
+        .iter()
+        .filter(|e| matches!(e, Entry::System(l) if l.contains("nothing is sent to engram")))
+        .count();
+    assert_eq!(said, 1);
+}

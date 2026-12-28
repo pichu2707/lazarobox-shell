@@ -211,6 +211,7 @@ pub struct ConvRow {
 pub struct NoteRow {
     pub project: String,
     pub observation_id: i64,
+    pub topic_key: String,
 }
 
 /// Which link a [`StoreReply::LinkFailed`] is about.

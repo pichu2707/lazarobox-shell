@@ -185,6 +185,21 @@ pub fn parse_saved(status: u16, body: &[u8]) -> Result<Saved, Failure> {
     Ok(Saved { id, revision })
 }
 
+/// Whether the note `GET /observations/{id}` returned is the one under
+/// `topic` in `project`. A note that is not there is nobody's; `None` when the
+/// reply does not say.
+pub fn parse_owner(status: u16, body: &[u8], topic: &str, project: &str) -> Option<bool> {
+    let map = object(body)?;
+    let field = |name: &str| map.get(name).and_then(|v| v.as_str()).unwrap_or_default();
+    match status {
+        200..=299 if map.contains_key("id") => {
+            Some(field("topic_key") == topic && field("project").eq_ignore_ascii_case(project))
+        }
+        404 if field("error") == "observation not found" => Some(false),
+        _ => None,
+    }
+}
+
 /// `DELETE /observations/{id}`: a 2xx, or a 404 whose `error` is exactly
 /// `observation not found`, is deleted; 401 and 403 are a refusal; anything
 /// else (any other 404 included) a failure.

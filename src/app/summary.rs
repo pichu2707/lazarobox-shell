@@ -1,6 +1,7 @@
 //! The end-of-conversation summary (engram-memory M8): the summary key, the
 //! request it sends and the keys of the draft the user reviews.
 
+use super::local_only::ENGRAM_CLOSED;
 use super::*;
 use crate::core::ai::chat::{
     guidance::guidance,
@@ -140,6 +141,9 @@ impl App {
                 self.notice = Some(KEPT.to_owned());
                 // The local store takes it too, now: it needs no session end.
                 let kept = chat.approved_summary().unwrap_or_default().to_owned();
+                if self.engram_closed(id) {
+                    self.notice = Some(ENGRAM_CLOSED.to_owned());
+                }
                 return self.save_local_summary(id, &kept, true);
             }
         }

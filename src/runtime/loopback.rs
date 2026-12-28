@@ -715,7 +715,7 @@ use Seg::{Id, Word};
 /// The only method and path pairs a request may use. Every other pair is
 /// `Refused`, so a `DELETE` can never reach `/sessions` or `/context`, and a
 /// `POST` can never reach a read route. This table is the whole policy.
-const METHOD_ROUTES: [(Method, &[Seg]); 8] = [
+const METHOD_ROUTES: [(Method, &[Seg]); 9] = [
     (Method::Get, &[Word("health")]),
     (Method::Get, &[Word("project"), Word("current")]),
     (Method::Get, &[Word("context")]),
@@ -723,6 +723,7 @@ const METHOD_ROUTES: [(Method, &[Seg]); 8] = [
     (Method::Post, &[Word("sessions")]),
     (Method::Post, &[Word("sessions"), Id, Word("end")]),
     (Method::Post, &[Word("observations")]),
+    (Method::Get, &[Word("observations"), Id]),
     (Method::Delete, &[Word("observations"), Id]),
 ];
 

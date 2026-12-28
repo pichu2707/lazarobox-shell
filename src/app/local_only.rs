@@ -5,11 +5,27 @@ use super::*;
 use crate::core::ai::config::{
     LocalOnlySource, LocalRule, ProjectEntry, RepoPolicy, local_rule, project_source,
 };
+use crate::core::ai::memory::port::MemCmd;
 use crate::core::ai::{
     chat::engine::{Availability, global_rule, refused_by_local_only},
     menu::ProjectFacts,
     sanitize::clean,
 };
+
+/// What of engram was seen to belong to a local-only chat, until the settings
+/// change.
+#[derive(Default)]
+pub(super) struct EngramHold {
+    sessions: std::collections::HashSet<String>,
+    projects: std::collections::HashSet<String>,
+    /// Projects whose chat holds an approved summary.
+    approved: std::collections::HashSet<String>,
+}
+
+const SUMMARY_HELD: &str = "Local-only mode: the approved summary is not sent to engram";
+
+/// Why nothing went to engram.
+pub(super) const ENGRAM_CLOSED: &str = "Local-only mode: nothing is sent to engram";
 
 impl App {
     /// The local-only rule of chat `id`: the global switch, else the
@@ -18,6 +34,106 @@ impl App {
     /// project (it cannot send anyway).
     pub(super) fn chat_rule(&self, id: PaneId) -> LocalRule {
         self.chat_rule_in(id, self.ai.projects())
+    }
+
+    /// Whether local-only mode keeps chat `id` from sending anything to
+    /// engram, which may sync it out; said once in the chat.
+    pub(super) fn engram_closed(&mut self, id: PaneId) -> bool {
+        if !self.chat_rule(id).required() {
+            return false;
+        }
+        if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
+            chat.say_once(ENGRAM_CLOSED.to_owned());
+            self.dirty = true;
+        }
+        true
+    }
+
+    /// Remembers what of engram belongs to a local-only chat, while its chat
+    /// and session are still there, and takes from it what engram said.
+    pub(super) fn note_engram_closed(&mut self) {
+        let ids: Vec<PaneId> = self.panes.keys().copied().collect();
+        for id in ids {
+            let run = self.run_rule(id).required();
+            let here = self.chat_rule(id).required();
+            let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
+                continue;
+            };
+            let project = chat.project().map(str::to_owned);
+            if let (Some(_), Some(project)) = (chat.approved_summary(), &project) {
+                self.engram_hold.approved.insert(project.clone());
+            }
+            if let Some(session) = chat.session().filter(|_| run) {
+                self.engram_hold.sessions.insert(session.id.clone());
+            }
+            if let Some(project) = project.filter(|_| here) {
+                self.engram_hold.projects.insert(project);
+            }
+            if run || here {
+                chat.drop_engram_block();
+            }
+        }
+    }
+
+    /// Whether local-only mode keeps `cmd` from engram. A pane answers with
+    /// the rule of its run, which may be stricter than its folder's.
+    fn engram_held(&self, cmd: &MemCmd) -> bool {
+        if matches!(
+            cmd,
+            MemCmd::StartServer | MemCmd::EnableForRun | MemCmd::Closed(_) | MemCmd::Quit
+        ) {
+            return false;
+        }
+        if self.ai.local_only() || cmd.pane().is_some_and(|id| self.run_rule(id).required()) {
+            return true;
+        }
+        let hold = &self.engram_hold;
+        match cmd {
+            MemCmd::Context { project, .. } => hold.projects.contains(project),
+            MemCmd::Save {
+                session, project, ..
+            } => {
+                hold.projects.contains(project)
+                    || session.as_ref().is_some_and(|s| hold.sessions.contains(s))
+            }
+            MemCmd::End {
+                session, project, ..
+            } => hold.projects.contains(project) || hold.sessions.contains(session),
+            MemCmd::Delete { notes, .. } => notes
+                .iter()
+                .any(|(project, ..)| hold.projects.contains(project)),
+            _ => false,
+        }
+    }
+
+    /// The one gate of local-only mode towards engram: every command the app
+    /// hands out passes here, so no caller has to remember it.
+    pub(super) fn seal_engram(&mut self, effects: &mut [Effect]) {
+        for effect in effects {
+            let Effect::Memory(cmd) = effect else {
+                continue;
+            };
+            if !self.engram_held(cmd) {
+                continue;
+            }
+            match cmd {
+                MemCmd::Save { pane, .. } => {
+                    let pane = *pane;
+                    if let Some(chat) = self.panes.get_mut(&pane).and_then(PaneState::chat_mut) {
+                        chat.say_once(ENGRAM_CLOSED.to_owned());
+                    }
+                }
+                MemCmd::End { project, cwd, .. }
+                    if cwd.is_some() || self.engram_hold.approved.contains(project) =>
+                {
+                    self.notice = Some(SUMMARY_HELD.to_owned());
+                }
+                _ => {}
+            }
+            let held = std::mem::replace(cmd, MemCmd::Quit);
+            *cmd = MemCmd::Closed(Box::new(held));
+            self.dirty = true;
+        }
     }
 
     /// `chat_rule` judged against `entries` instead of the saved ones (the

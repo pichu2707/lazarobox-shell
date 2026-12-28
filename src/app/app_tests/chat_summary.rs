@@ -844,3 +844,23 @@ fn the_summary_on_several_matching_ggufs_sends_nothing_and_says_what_to_do() {
             .is_some_and(|n| n.contains("llama-server is not running"))
     );
 }
+
+#[test]
+fn local_only_mode_says_at_approval_that_engram_gets_nothing() {
+    let mut a = with_draft("We chose Axum.");
+    a.ai.set_local_only(true);
+    a.update(ctrl('s'));
+    let said = chat_of(&a)
+        .entries()
+        .iter()
+        .any(|e| matches!(e, crate::core::ai::chat::Entry::System(l) if l.contains("nothing is sent to engram")));
+    assert!(said);
+}
+
+#[test]
+fn a_folder_change_forgets_the_approved_summary() {
+    let mut a = ready_chat();
+    approve_summary(&mut a, "We chose Axum.");
+    a.apply_folder(chat_id(), "/srv/other".into());
+    assert_eq!(chat_of(&a).approved_summary(), None);
+}

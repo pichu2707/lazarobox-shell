@@ -173,6 +173,7 @@ mod tests {
             ("POST /sessions/", raw!("session_end_200")),
             ("POST /sessions", raw!("session_created")),
             ("POST /observations", raw!("observation_saved_201")),
+            ("GET /observations/", raw!("observation_get")),
             ("DELETE /observations", raw!("delete_200")),
         ]
     }
@@ -235,7 +236,7 @@ mod tests {
         });
         link.send(MemCmd::Delete {
             pane: pane(),
-            notes: vec![("widget".into(), 7)],
+            notes: vec![("widget".into(), 7, "chat/decision/use-axum".into())],
         });
         // Health, project, saved, context, deleted.
         let got = replies(&mut rx, 5).await;
@@ -275,7 +276,7 @@ mod tests {
             // Every call that works on a project names it.
             match first {
                 "/context" => assert!(request.target.contains("project=widget")),
-                p if p.starts_with("/observations/") => {
+                p if p.starts_with("/observations/") && request.method == "DELETE" => {
                     assert!(request.target.contains("expected_project=widget"));
                 }
                 "/sessions" | "/observations" => {
@@ -284,6 +285,7 @@ mod tests {
                 _ => {}
             }
         }
+        assert!(keys.iter().any(|k| k == "GET /observations/7"), "{keys:?}");
         let end = seen
             .iter()
             .find(|r| r.target == format!("/sessions/{session}/end"))
@@ -374,6 +376,7 @@ mod tests {
                 "POST /observations",
                 raw!("observation_400_session_project_mismatch"),
             ),
+            ("GET /observations/", raw!("observation_get")),
             ("DELETE /observations", raw!("delete_401_wrong_token")),
         ];
         let (_fake, link, mut rx) = start(routes).await;
@@ -388,7 +391,7 @@ mod tests {
         });
         link.send(MemCmd::Delete {
             pane: pane(),
-            notes: vec![("widget".into(), 1)],
+            notes: vec![("widget".into(), 1, "chat/decision/use-axum".into())],
         });
         let got = replies(&mut rx, 3).await;
         assert!(got.iter().any(|r| matches!(r, MemReply::SaveFailed { .. })));

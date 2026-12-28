@@ -194,6 +194,10 @@ fn default_act(mode: &Mode, key: &str) -> Act {
             _ => reply(fx!("health_html")),
         };
     }
+    if let Some(id) = key.strip_prefix("GET /observations/") {
+        let body = format!(r#"{{"id":{id},"project":"widget","topic_key":"k{id}"}}"#);
+        return Act::Reply(200, body.into_bytes());
+    }
     if key.starts_with("GET /project/current") {
         reply(fx!("project_200"))
     } else if key.starts_with("GET /context") {
@@ -552,9 +556,9 @@ async fn deletes_are_counted_one_by_one() {
     rig.link.send(MemCmd::Delete {
         pane: pane(1),
         notes: vec![
-            ("widget".into(), 1),
-            ("widget".into(), 2),
-            ("widget".into(), 3),
+            ("widget".into(), 1, "k1".into()),
+            ("widget".into(), 2, "k2".into()),
+            ("widget".into(), 3, "k3".into()),
         ],
     });
     assert_eq!(
@@ -584,9 +588,9 @@ async fn a_204_a_404_and_a_403_give_two_of_three_with_the_refusal() {
     rig.link.send(MemCmd::Delete {
         pane: pane(1),
         notes: vec![
-            ("widget".into(), 1),
-            ("widget".into(), 2),
-            ("widget".into(), 3),
+            ("widget".into(), 1, "k1".into()),
+            ("widget".into(), 2, "k2".into()),
+            ("widget".into(), 3, "k3".into()),
         ],
     });
     assert_eq!(
@@ -608,7 +612,10 @@ async fn a_refused_delete_is_reported_and_stops_the_rest() {
         .on("DELETE /observations", reply(fx!("delete_401_wrong_token")));
     rig.link.send(MemCmd::Delete {
         pane: pane(1),
-        notes: vec![("widget".into(), 1), ("widget".into(), 2)],
+        notes: vec![
+            ("widget".into(), 1, "k1".into()),
+            ("widget".into(), 2, "k2".into()),
+        ],
     });
     assert_eq!(
         rig.answer().await,
@@ -630,7 +637,7 @@ async fn a_delete_against_a_down_server_answers_notes_unavailable() {
     let mut rig = rig(Mode::Down);
     rig.link.send(MemCmd::Delete {
         pane: pane(1),
-        notes: vec![("widget".into(), 1)],
+        notes: vec![("widget".into(), 1, "k1".into())],
     });
     let mut got = Vec::new();
     for _ in 0..2 {
@@ -819,7 +826,7 @@ async fn each_call_class_has_its_own_limit() {
     rig.link.send(save(1, None));
     rig.link.send(MemCmd::Delete {
         pane: pane(1),
-        notes: vec![("widget".into(), 1)],
+        notes: vec![("widget".into(), 1, "k1".into())],
     });
     for _ in 0..4 {
         rig.answer().await;
@@ -1883,4 +1890,54 @@ async fn an_error_status_is_not_a_folder_without_git_and_is_not_cached() {
         }
     }
     assert_eq!(rig.fake.count("GET /project/current"), 2);
+}
+
+// The one place local-only mode is obeyed: no request of any kind.
+#[tokio::test(start_paused = true)]
+async fn a_closed_command_makes_no_request() {
+    let mut rig = up();
+    rig.link.send(MemCmd::Closed(Box::new(MemCmd::End {
+        session: "s".into(),
+        project: "widget".into(),
+        summary: "x".into(),
+        cwd: Some(CWD.into()),
+    })));
+    rig.link.send(MemCmd::Closed(Box::new(resolve(1, CWD))));
+    assert_eq!(
+        rig.answer().await,
+        MemReply::Unavailable {
+            pane: Some(pane(1)),
+            epoch: Some(0),
+            reason: Reason::LocalOnly,
+        }
+    );
+    assert_eq!(rig.fake.keys(), Vec::<String>::new());
+}
+
+// After a reset database the id may be a note of the user's.
+#[tokio::test(start_paused = true)]
+async fn a_delete_reads_the_note_and_leaves_one_that_is_not_the_chats() {
+    let mut rig = up();
+    let other = br#"{"id":1,"project":"widget","topic_key":"mine"}"#.to_vec();
+    let ours = br#"{"id":2,"project":"widget","topic_key":"k2"}"#.to_vec();
+    rig.fake.on("GET /observations/1", Act::Reply(200, other));
+    rig.fake.on("GET /observations/2", Act::Reply(200, ours));
+    rig.link.send(MemCmd::Delete {
+        pane: pane(1),
+        notes: vec![
+            ("widget".into(), 1, "k1".into()),
+            ("widget".into(), 2, "k2".into()),
+        ],
+    });
+    assert_eq!(
+        rig.answer().await,
+        MemReply::Deleted {
+            pane: pane(1),
+            ok: 1,
+            failed: 1,
+            refused: false
+        }
+    );
+    assert_eq!(rig.fake.count("DELETE /observations/1"), 0);
+    assert_eq!(rig.fake.count("DELETE /observations/2"), 1);
 }

@@ -1210,13 +1210,14 @@ fn delete(conn: &mut Connection, conversation: i64) -> Result<Vec<NoteRow>, rusq
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let notes = tx
         .prepare(
-            "SELECT project, observation_id FROM memory_notes
+            "SELECT project, observation_id, topic_key FROM memory_notes
              WHERE conversation_id = ?1 ORDER BY project, topic_key",
         )?
         .query_map([conversation], |r| {
             Ok(NoteRow {
                 project: r.get(0)?,
                 observation_id: r.get(1)?,
+                topic_key: r.get(2)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;

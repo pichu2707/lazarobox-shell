@@ -139,6 +139,11 @@ pub fn save(
     call(Method::Post, "/observations".into(), Some(body))
 }
 
+/// One note by id, to see whose it is before it is deleted or claimed.
+pub fn observation(id: i64) -> Call {
+    call(Method::Get, format!("/observations/{id}"), None)
+}
+
 pub fn delete(id: i64, project: &str) -> Call {
     let target = format!(
         "/observations/{id}?expected_project={}",
