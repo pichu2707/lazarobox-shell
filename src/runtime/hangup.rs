@@ -11,7 +11,7 @@
 //! `poll` may not report a hangup to a wait that asks for no events.
 
 use std::{
-    io::{self, PipeReader, PipeWriter},
+    io::{self, IsTerminal, PipeReader, PipeWriter},
     os::fd::{AsRawFd, IntoRawFd},
     thread,
     time::Duration,
@@ -55,12 +55,24 @@ pub(super) fn watch() -> io::Result<()> {
     Ok(())
 }
 
+/// Whether stdout is a terminal. Asked at the start: once it hung up it no
+/// longer says so.
+pub(super) fn stdout_is_terminal() -> bool {
+    io::stdout().is_terminal()
+}
+
 /// The loop's result, once the terminal may be gone: a write can meet the
 /// closed terminal before the hangup is noticed, and that error is the hangup,
-/// not a failure. With the terminal still there every error stays.
-pub(super) fn forgive(result: io::Result<()>) -> io::Result<()> {
+/// not a failure. With the terminal still there every error stays, and so it
+/// does when stdout never was one (`on_terminal`): macOS reports a pipe with no
+/// reader as hung up too.
+pub(super) fn forgive(result: io::Result<()>, on_terminal: bool) -> io::Result<()> {
+    forgive_on(libc::STDOUT_FILENO, result, on_terminal)
+}
+
+fn forgive_on(fd: libc::c_int, result: io::Result<()>, on_terminal: bool) -> io::Result<()> {
     match result {
-        Err(_) if hung(libc::STDOUT_FILENO).unwrap_or(false) => Ok(()),
+        Err(_) if on_terminal && hung(fd).unwrap_or(false) => Ok(()),
         other => other,
     }
 }
@@ -107,5 +119,52 @@ fn hung_up() -> bool {
             Some(false) => {}
             found => return found.is_some(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        os::fd::{FromRawFd, OwnedFd},
+        time::Instant,
+    };
+
+    fn pty() -> (OwnedFd, OwnedFd) {
+        let (mut host, mut side) = (-1, -1);
+        let none = std::ptr::null_mut();
+        // SAFETY: both descriptors are valid out pointers; the rest is unset.
+        let made = unsafe { libc::openpty(&mut host, &mut side, none, none.cast(), none.cast()) };
+        assert_eq!(made, 0);
+        for fd in [host, side] {
+            // A child of another test must not keep the terminal open.
+            // SAFETY: a flag on a descriptor just opened.
+            assert_eq!(
+                unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) },
+                0
+            );
+        }
+        // SAFETY: just opened, and owned by nobody else.
+        unsafe { (OwnedFd::from_raw_fd(host), OwnedFd::from_raw_fd(side)) }
+    }
+
+    fn failed() -> io::Result<()> {
+        Err(io::ErrorKind::BrokenPipe.into())
+    }
+
+    #[test]
+    fn an_error_is_the_hangup_only_on_what_was_a_terminal() {
+        let (host, side) = pty();
+        let fd = side.as_raw_fd();
+        assert!(forgive_on(fd, failed(), true).is_err(), "still there");
+        drop(host);
+        // A child that another test is starting holds a copy until it runs.
+        let end = Instant::now() + Duration::from_secs(10);
+        while !hung(fd).unwrap() && Instant::now() < end {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(forgive_on(fd, failed(), true).is_ok(), "hung up");
+        assert!(forgive_on(fd, failed(), false).is_err(), "never a terminal");
+        assert!(forgive_on(fd, Ok(()), false).is_ok());
     }
 }

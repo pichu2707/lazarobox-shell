@@ -318,6 +318,7 @@ pub async fn run(start_args: crate::core::start::StartArgs) -> io::Result<()> {
     let shutdown = Shutdown::new()?;
     // After `Shutdown`, whose SIGHUP handler it relies on.
     hangup::watch()?;
+    let on_terminal = hangup::stdout_is_terminal();
     let (tx, rx) = mpsc::channel(PTY_CHANNEL);
     let (ai_tx, ai_rx) = mpsc::channel(1);
     // One machine for detection and chat turns: the login shell's `PATH`
@@ -914,7 +915,7 @@ pub async fn run(start_args: crate::core::start::StartArgs) -> io::Result<()> {
         Ok(()) => event_loop(&mut terminal, &mut panes, inbox, shutdown, app).await,
         Err(error) => Err(error),
     };
-    let result = hangup::forgive(result);
+    let result = hangup::forgive(result, on_terminal);
 
     // The user gets the prompt back first; the children are stopped after.
     // `rx` went away with the loop, so readers stuck on a full channel stopped.
