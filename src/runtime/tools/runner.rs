@@ -433,6 +433,8 @@ pub async fn run_jailed_live(
     let mut job = job;
     // Lazarobox's folder has to exist to be locked. Where it cannot be made,
     // the command cannot make it either.
+    // What is there already, a linked worktree's `.git` file included, stays
+    // locked: only a place that cannot be made is left out.
     let mut reserved = Vec::new();
     let mut no_repository = false;
     for name in [locked::LZR, ".git"] {
@@ -444,8 +446,6 @@ pub async fn run_jailed_live(
                     no_repository |= name == ".git" && made.ours();
                     reserved.push(made);
                 }
-                // A `.git` file of a linked worktree is there already.
-                Err(_) if place.is_file() => {}
                 Err(_) => job.spec.locked.retain(|path| *path != place),
             }
         }
