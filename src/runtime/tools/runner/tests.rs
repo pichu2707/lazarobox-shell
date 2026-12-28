@@ -292,12 +292,17 @@ async fn a_flood_is_told_a_few_times_a_second_and_kept_as_without_telling() {
     let sink = {
         let told = told.clone();
         move |lines: Vec<String>| {
-            told.lock().unwrap().push((std::time::Instant::now(), lines));
+            told.lock()
+                .unwrap()
+                .push((std::time::Instant::now(), lines));
             true
         }
     };
     let job = fx.job(Program::Cargo, script);
-    let done = run_jailed_live(job, &parent, Some(&sink)).await.unwrap().done;
+    let done = run_jailed_live(job, &parent, Some(&sink))
+        .await
+        .unwrap()
+        .done;
     let quiet = run_jailed(fx.job(Program::Cargo, script), &parent)
         .await
         .unwrap()
@@ -305,8 +310,16 @@ async fn a_flood_is_told_a_few_times_a_second_and_kept_as_without_telling() {
     assert_eq!(done.capture.total(), quiet.capture.total());
     let told = told.lock().unwrap();
     let most = done.duration.as_millis() / LIVE_EVERY.as_millis() + 2;
-    assert!(told.len() as u128 <= most, "{} in {:?}", told.len(), done.duration);
-    assert!(told.iter().all(|(_, lines)| lines.len() <= crate::core::ai::tools::live::LINES));
+    assert!(
+        told.len() as u128 <= most,
+        "{} in {:?}",
+        told.len(),
+        done.duration
+    );
+    assert!(
+        told.iter()
+            .all(|(_, lines)| lines.len() <= crate::core::ai::tools::live::LINES)
+    );
 }
 
 // The path of the folder leads elsewhere by the time the program starts.

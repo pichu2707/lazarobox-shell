@@ -64,7 +64,7 @@ impl LiveTail {
         if plain && !self.escaped {
             self.feed(&text);
         } else {
-            self.escaped |= text.contains(|c: char| c == '\u{1b}');
+            self.escaped |= text.contains('\u{1b}');
             let mut clean = self.sanitizer.push(&text);
             clean.retain(|c| !is_filler(c));
             self.feed(&clean);
