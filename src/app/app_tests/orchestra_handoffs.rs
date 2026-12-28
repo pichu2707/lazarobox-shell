@@ -541,3 +541,37 @@ fn a_run_save_in_flight_over_a_folder_change_still_expires() {
     at(&mut a, 12_000, AppEvent::MemoryTick);
     assert_eq!(count(&a, NOT_PERSISTED), 1, "said once");
 }
+
+#[test]
+fn local_only_mode_sends_no_handoff_to_engram() {
+    let mut a = app(true);
+    with_project(&mut a);
+    a.ai.set_local_only(true);
+    let effects = a.update(handoff_of(2));
+    assert!(saves(&effects).is_empty(), "{effects:?}");
+    let said = systems(&a)
+        .iter()
+        .filter(|s| s.contains("nothing is sent to engram"))
+        .count();
+    assert_eq!(said, 1);
+}
+
+// The run started in a local project keeps its rule after `/cd` out of it.
+#[test]
+fn a_run_started_under_local_only_sends_no_handoff_after_leaving() {
+    let mut a = app(true);
+    with_project(&mut a);
+    let rule = crate::core::ai::config::local_rule(
+        Some(crate::core::ai::config::LocalOnlySource::User),
+        None,
+    );
+    a.run_rules.insert(chat_id(), rule);
+    let chat = a.panes.get_mut(&chat_id()).and_then(PaneState::chat_mut);
+    chat.expect("a chat").set_orch_run(Some(RUN));
+    assert!(!a.chat_rule(chat_id()).required());
+    let effects = a.update(handoff_of(2));
+    assert!(
+        super::chat_notes::open_to_engram(&effects).is_empty(),
+        "{effects:?}"
+    );
+}

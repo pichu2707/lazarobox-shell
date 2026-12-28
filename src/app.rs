@@ -1518,6 +1518,7 @@ pub struct App {
     /// runtime answers them in the order they were asked, so each result
     /// goes to the front owner. A result with none waiting is the menu's.
     saves: std::collections::VecDeque<SaveFor>,
+    engram_hold: local_only::EngramHold,
     /// Why no server can be offered (no usable `engram` on the PATH), as the
     /// worker said once: it names the cause of every `engram is not running`.
     no_server: Option<Reason>,
@@ -1671,6 +1672,7 @@ impl App {
             orch_notice: None,
             orch_stop_told: false,
             saves: std::collections::VecDeque::new(),
+            engram_hold: Default::default(),
             no_server: None,
             history: false,
             download: None,
@@ -2640,6 +2642,10 @@ impl App {
         );
         let by_key = matches!(event, AppEvent::Key(_));
         let beside = self.board_split();
+        // Before the event: it may close the chat or move its folder.
+        if observes {
+            self.note_engram_closed();
+        }
         let mut effects = match event {
             AppEvent::Key(key) => {
                 // Only a click right after the one that showed a URL opens it.
@@ -2894,7 +2900,9 @@ impl App {
         }
         if observes {
             effects.extend(self.observe_agents());
+            self.note_engram_closed();
         }
+        self.seal_engram(&mut effects);
         effects
     }
 
@@ -3075,6 +3083,7 @@ impl App {
                         held = Some(why.replace("not saved", "saved, but not applied"));
                     }
                     self.ai = draft;
+                    self.engram_hold = Default::default();
                     // A saved project entry applies to every open chat now.
                     lowered.extend(self.retighten_runs(rules));
                     // A saved Write or Exec toggle that changed makes its grant

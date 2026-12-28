@@ -75,6 +75,7 @@ fn note_rows(count: i64) -> Vec<NoteRow> {
         .map(|n| NoteRow {
             project: "widget".into(),
             observation_id: 11 + n,
+            topic_key: format!("chat/decision/n{n}"),
         })
         .collect()
 }
@@ -220,9 +221,9 @@ fn a_deletes_the_conversation_and_then_sends_the_notes_to_the_worker() {
         vec![MemCmd::Delete {
             pane: chat_id(),
             notes: vec![
-                ("widget".into(), 11),
-                ("widget".into(), 12),
-                ("widget".into(), 13)
+                ("widget".into(), 11, "chat/decision/n0".into()),
+                ("widget".into(), 12, "chat/decision/n1".into()),
+                ("widget".into(), 13, "chat/decision/n2".into())
             ],
         }]
     );
@@ -529,4 +530,24 @@ fn typing_right_after_the_list_opens_deletes_nothing() {
         assert_eq!(memory_cmds(&effects), Vec::new(), "{word:?}");
         assert!(a.note_choices.is_empty(), "{word:?} chose to delete notes");
     }
+}
+
+#[test]
+fn local_only_mode_deletes_nothing_in_engram_and_says_the_notes_stay() {
+    let mut a = listing(true, token, 3);
+    a.ai.set_local_only(true);
+    let effects = a.update(deleted(7, note_rows(2)));
+    assert!(
+        super::chat_notes::open_to_engram(&effects).is_empty(),
+        "{effects:?}"
+    );
+    a.update(AppEvent::Memory(MemReply::NotesUnavailable {
+        pane: chat_id(),
+        reason: crate::core::ai::memory::port::Reason::LocalOnly,
+    }));
+    assert!(
+        line(&a).is_some_and(|l| l.contains("stay in engram")),
+        "{:?}",
+        line(&a)
+    );
 }

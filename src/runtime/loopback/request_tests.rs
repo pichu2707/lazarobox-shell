@@ -456,6 +456,7 @@ async fn every_engram_route_is_allowed_with_its_own_method() {
         (Method::Post, "/sessions"),
         (Method::Post, "/sessions/lazarobox-ab/end"),
         (Method::Post, "/observations"),
+        (Method::Get, "/observations/7"),
         (Method::Delete, "/observations/7?expected_project=p"),
     ] {
         assert!(
@@ -488,7 +489,7 @@ async fn a_method_on_a_route_it_does_not_belong_to_is_refused_before_connecting(
         (Method::Get, "/sessions"),
         (Method::Get, "/sessions/x/end"),
         (Method::Get, "/observations"),
-        (Method::Get, "/observations/7"),
+        (Method::Get, "/observations/7/extra"),
     ] {
         let got = send(port, method, target).await;
         assert_eq!(got, Err(CallError::Refused), "{method:?} {target}");

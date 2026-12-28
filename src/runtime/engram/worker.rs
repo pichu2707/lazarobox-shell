@@ -30,7 +30,7 @@ use crate::{
                 port::{MemCmd, MemReply, Note, Reason, SaveId, ServerOutcome},
                 reply::{
                     DeleteOutcome, ProjectError, parse_context, parse_delete, parse_end,
-                    parse_project, parse_saved, parse_session, session_missing,
+                    parse_owner, parse_project, parse_saved, parse_session, session_missing,
                 },
                 route::{self, Call, Method},
             },
@@ -262,6 +262,11 @@ impl<T: Transport, L: Launcher> Worker<T, L> {
                 self.say(MemReply::Server(outcome)).await;
             }
             // Answered by `Memory` before the worker exists.
+            // Local-only mode: no request; an end has nothing to answer.
+            MemCmd::Closed(cmd) => match *cmd {
+                MemCmd::End { .. } => {}
+                other => self.say(other.unavailable(Reason::LocalOnly)).await,
+            },
             MemCmd::EnableForRun | MemCmd::Quit => {}
         }
     }
@@ -606,9 +611,26 @@ impl<T: Transport, L: Launcher> Worker<T, L> {
         }
     }
 
-    async fn delete(&mut self, pane: PaneId, notes: &[(String, i64)]) -> MemReply {
+    async fn delete(&mut self, pane: PaneId, notes: &[(String, i64, String)]) -> MemReply {
         let (mut ok, mut failed, mut refused) = (0, 0, false);
-        for (index, (project, id)) in notes.iter().enumerate() {
+        for (index, (project, id, topic)) in notes.iter().enumerate() {
+            // The id may name another note by now: a reset or swapped database.
+            let Ok(seen) = self.send(&route::observation(*id)).await else {
+                failed += notes.len() - index;
+                break;
+            };
+            match parse_owner(seen.status, &seen.body, topic, project) {
+                Some(true) => {}
+                // Already gone.
+                Some(false) if seen.status == 404 => {
+                    ok += 1;
+                    continue;
+                }
+                _ => {
+                    failed += 1;
+                    continue;
+                }
+            }
             match self.send(&route::delete(*id, project)).await {
                 Ok(reply) => match parse_delete(reply.status, &reply.body) {
                     DeleteOutcome::Deleted => ok += 1,

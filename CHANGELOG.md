@@ -30,6 +30,8 @@ baseline.
 
 ### Fixed
 
+- **Local-only mode sends nothing to engram.** No request at all goes to engram under local-only mode, since engram may sync out what it is given: no summary, note, handoff, session end or note deletion, and its memory is not read into turns; the chat says so.
+- **Deleting a conversation's notes checks each one first.** A note whose id now names another one (a reset or swapped engram database) is left alone.
 - A lock another program keeps on the project folder, `.lzr` or `.git` no
   longer stalls a command: lazarobox waits two seconds at most in all,
   off the interface thread, and says so. The sandbox helper holds these locks too, so
