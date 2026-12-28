@@ -130,7 +130,11 @@ pub(super) fn lex(command: &str) -> Result<Line, Refusal> {
                 let mut file = true;
                 if c == '<' && chars.next_if_eq(&'<').is_some() {
                     if chars.next_if_eq(&'<').is_none() {
-                        return Err(Refusal::Heredoc);
+                        return Err(if command.contains("((") {
+                            Refusal::Shift
+                        } else {
+                            Refusal::Heredoc
+                        });
                     }
                     file = false;
                 }

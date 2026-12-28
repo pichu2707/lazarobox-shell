@@ -1,6 +1,7 @@
-//! What a command may do that the user should be asked about. It reads words,
-//! not meaning: a script, a variable or `eval` hides anything from it. So a
-//! mark is a reason to ask, and no mark is no proof of anything.
+//! What a command may do that the question to the user should name. It reads
+//! words, not meaning: a script, a variable or `eval` hides anything from it,
+//! and no list of names is complete. So a mark only words the question, and no
+//! mark is no proof of anything.
 
 use super::lex::base_name;
 
@@ -60,6 +61,10 @@ fn adds_package(words: &[&str]) -> bool {
     let Some(manager) = words.iter().position(|w| MANAGERS.contains(&base_name(w))) else {
         return false;
     };
+    // `go run pkg@version` fetches what the module does not declare.
+    if base_name(words[manager]) == "go" && words.iter().any(|w| w.contains('@')) {
+        return true;
+    }
     let mut rest = words[manager + 1..].iter();
     while let Some(&word) = rest.next() {
         match word {

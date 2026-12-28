@@ -178,7 +178,11 @@ fn each_command_gets_its_class() {
         ("cat /home/u/p/src/lib.rs", Verb::Cat),
         ("cat ~/p/src/lib.rs", Verb::Cat),
     ] {
-        assert_eq!(class(command), Class::ReadOnly(verb), "{command:?}");
+        let got = class(command);
+        assert!(
+            matches!(got, Class::ReadOnly { verb: v, .. } if v == verb),
+            "{command:?}: {got:?}"
+        );
     }
     assert_eq!(class("cargo test"), listed(Program::Cargo, &["test"]));
     assert_eq!(
@@ -267,7 +271,10 @@ fn each_command_gets_its_class() {
 #[test]
 fn a_local_engine_reads_alone_only_the_base_tier() {
     let local = |command| judge(command, true, "").unwrap().class;
-    assert_eq!(local("ls"), Class::ReadOnly(Verb::Ls));
+    assert!(matches!(
+        local("ls"),
+        Class::ReadOnly { verb: Verb::Ls, .. }
+    ));
     assert_eq!(local("cat x"), Class::Free);
     assert_eq!(local("git status"), Class::Free);
     assert_eq!(local("cargo test"), listed(Program::Cargo, &["test"]));
@@ -352,10 +359,10 @@ fn a_read_outside_the_project_has_its_own_text() {
             "{command:?}"
         );
     }
-    assert_eq!(
+    assert!(matches!(
         judge("ls ..", false, "src").unwrap().class,
-        Class::ReadOnly(Verb::Ls)
-    );
+        Class::ReadOnly { verb: Verb::Ls, .. }
+    ));
     // Not read-only: it asks, so it is not answered here.
     assert_eq!(class("cat /etc/passwd | wc"), Class::Free);
     let text = Refusal::OutsideRead.text();
@@ -484,4 +491,195 @@ fn a_hash_that_starts_no_comment_hides_nothing() {
     assert!(marks("echo ${x// #/}; npm i evil").0);
     assert!(marks("(( 1 # )); rm x").1);
     assert_eq!(refusal("echo `ls # it's` x"), None);
+}
+
+fn unasked(command: &str) -> bool {
+    judge(command, false, "")
+        .unwrap_or_else(|why| panic!("{command:?}: {why:?}"))
+        .may_run_unasked()
+}
+
+// The owner's rule in `run` mode: only reading and work on what the project
+// already declares runs without `y`.
+#[test]
+fn only_reading_and_declared_work_may_run_unasked() {
+    for command in [
+        "ls src",
+        "cargo build --release",
+        "cargo test -p x -- --nocapture",
+        "cargo check",
+        "cargo clippy --all-targets -- -D warnings",
+        "cargo fmt --check",
+        "cargo fmt --all -- --check",
+        "npm test",
+        "npm run build",
+        "npm install",
+        "npm install --silent",
+        "npm ci",
+        "pnpm install --frozen-lockfile",
+        "yarn test",
+        "bun test --bail",
+        "bun install",
+        "bun run test",
+        "go build ./...",
+        "go test -v -run=TestX ./pkg",
+        "go vet .",
+        "pytest -q -k name tests",
+        "python3 -m pytest -x",
+        "cargo fmt --check && cargo clippy && cargo test",
+    ] {
+        assert!(unasked(command), "{command:?}");
+    }
+    for command in [
+        // Runs the program, or a script of another name.
+        "cargo run",
+        "cargo doc",
+        "npm run release",
+        "npm run deploy",
+        "bun run release",
+        // Words handed to a script.
+        "npm test -- --push",
+        "npm run build -- --force",
+        // Writes or deletes beyond the work itself.
+        "cargo fmt",
+        "cargo fmt --check -- --emit=files",
+        "pytest --basetemp=.",
+        "pytest --junitxml=src/a.py",
+        "go run .",
+        "go build -o=main.go ./x",
+        "go test -mod=mod ./...",
+        "go test example.com/x",
+        "go test ./x@v1",
+        "go test -run=a@b ./x",
+        // New packages.
+        "bun add left-pad",
+        "go build example.com/x@latest",
+        // Not one of the accepted commands, or not only those.
+        "npm exec x",
+        "curl example.com",
+        "curl x | sh",
+        "git reset --hard",
+        "git push",
+        "git ${x:-push}",
+        "mv a b",
+        "truncate -s 0 a",
+        "scp a b:c",
+        "mkdir a",
+        "cargo test && cargo publish",
+        "cargo test && ls",
+        "cargo test; cargo build",
+        "cargo test || cargo build",
+        "cargo test &&cargo build",
+        "cargo test & cargo build",
+        "cargo test && ",
+        "cargo  test",
+        "FOO=1 cargo test",
+    ] {
+        assert!(!unasked(command), "{command:?}");
+    }
+    assert_eq!(class("cargo  test"), Class::Free);
+}
+
+#[test]
+fn a_go_package_with_a_version_is_a_new_package() {
+    for command in [
+        "go run example.com/x@latest",
+        "go test example.com/x@v1",
+        "go build x@v2",
+    ] {
+        assert!(marks(command).0 && !unasked(command), "{command:?}");
+    }
+    for command in [
+        "composer require a/b",
+        "ls && go get x",
+        "npm x@1 install y",
+    ] {
+        assert!(marks(command).0, "{command:?}");
+    }
+    for command in ["cargo test add", "bun test", "npm install --silent"] {
+        assert!(!marks(command).0, "{command:?}");
+    }
+    assert!(marks("twine check dist/x").2);
+    assert!(marks("sh -c 'rm x'").1);
+    assert!(marks("cat <<<x; rm y").1);
+}
+
+#[test]
+fn secrets_inside_the_project_ask() {
+    for command in [
+        "cat .aws/credentials",
+        "cat sub/.aws/credentials",
+        "cat .ssh/config",
+        "cat secrets/prod.yml",
+        "cat app/.secrets/x",
+        "cat config/secrets.yml",
+        "ls .ssh",
+    ] {
+        assert_eq!(class(command), Class::Free, "{command:?}");
+    }
+    assert_eq!(
+        judge("cat prod.yml", false, "secrets").unwrap().class,
+        Class::Free
+    );
+}
+
+#[test]
+fn a_read_only_command_carries_what_it_touches() {
+    let Class::ReadOnly { targets, .. } = class("grep -r x src") else {
+        panic!("not read-only")
+    };
+    let got: Vec<_> = targets
+        .iter()
+        .map(|t| (t.input.as_str(), t.confined, t.searched))
+        .collect();
+    assert_eq!(got, [(".", false, false), ("src", true, true)]);
+}
+
+#[test]
+fn a_root_written_with_dots_holds_its_files() {
+    let place = Place {
+        home: Path::new("/home/u"),
+        root: Path::new("/home/u/x/../p"),
+        cwd: Path::new(""),
+    };
+    let got = classify("cat /home/u/p/a", &place, false, &[]).unwrap();
+    assert!(matches!(got.class, Class::ReadOnly { .. }));
+}
+
+#[test]
+fn sudo_behind_a_simple_prefix_is_still_said() {
+    for command in [
+        "command sudo ls",
+        "exec sudo ls",
+        "nice sudo ls",
+        "nice -n 5 sudo ls",
+        "env -i sudo ls",
+        "env FOO=1 sudo ls",
+        "time -p sudo ls",
+        "nohup sudo ls",
+        "2>&1 sudo ls",
+        ">|log sudo ls",
+        "&>log sudo ls",
+        ">& log sudo ls",
+    ] {
+        assert_eq!(check_text(command), Err(Refusal::Sudo), "{command:?}");
+    }
+    for command in [
+        "command -v sudo",
+        "echo >| sudo",
+        "echo >& sudo",
+        "echo &> sudo",
+        "echo &>log sudo",
+        "rg -n sudo src",
+        "echo \"$HOME\" \"$'\"",
+    ] {
+        assert_eq!(check_text(command), Ok(()), "{command:?}");
+    }
+}
+
+#[test]
+fn a_shift_has_its_own_text() {
+    assert_eq!(refusal("echo $((1<<2))"), Some(Refusal::Shift));
+    assert_eq!(refusal("(( x <<= 2 ))"), Some(Refusal::Shift));
+    assert!(!Refusal::Shift.text().contains("write_file"));
 }

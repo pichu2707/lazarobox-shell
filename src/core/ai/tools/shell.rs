@@ -3,15 +3,16 @@
 
 mod effects;
 mod lex;
+mod unasked;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub use effects::Effects;
 
 use super::allow::{self, Program, TIMEOUT_MAX};
 use super::command::{MAX_COMMAND_BYTES, UNBALANCED, is_invisible};
 use super::exec::{self, Verb};
-use super::paths::{is_excluded_name, is_git_secret, normalize};
+use super::paths::{PathVerdict, Want, check_path, is_git_secret, normalize};
 use super::registry::{ArgDef, ArgKind};
 use crate::core::ai::sanitize::is_format;
 
@@ -25,6 +26,8 @@ pub enum Refusal {
     Control,
     Invisible,
     Heredoc,
+    /// `<<` in what looks like arithmetic.
+    Shift,
     Quotes,
     Sudo,
     LoneCd,
@@ -44,6 +47,10 @@ impl Refusal {
             Refusal::Control => "the command has a control character (a tab counts)",
             Refusal::Invisible => "the command has an invisible or text-direction character",
             Refusal::Heredoc => "the command uses a heredoc: write the file with write_file",
+            Refusal::Shift => {
+                "the command has `<<` beside `((`: a bit shift reads as a heredoc and is not \
+                 accepted, so compute the number another way"
+            }
             Refusal::Quotes => UNBALANCED,
             Refusal::Sudo => {
                 "sudo cannot work here: call run_in_pane, where the user can type the password"
@@ -120,43 +127,85 @@ pub const SHELL_ARGS: &[ArgDef] = &[
 ];
 
 /// Words that may stand before the program of a command.
-const BEFORE_PROGRAM: [&str; 12] = [
+const BEFORE_PROGRAM: [&str; 15] = [
     "!", "{", "if", "then", "else", "elif", "do", "while", "until", "time", "env", "nohup",
+    "command", "exec", "nice",
 ];
 
+/// A hint for the model, not a barrier: many ways of writing it are not seen,
+/// and the sandbox is what stops `sudo`.
 fn runs_sudo(words: &[String]) -> bool {
     let assignment = |word: &str| {
         word.split_once('=').is_some_and(|(name, _)| {
             !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         })
     };
-    words
-        .iter()
-        .find(|w| !assignment(w) && !BEFORE_PROGRAM.contains(&w.as_str()))
-        .is_some_and(|word| lex::base_name(word) == "sudo")
+    let mut prefixed = false;
+    for word in words {
+        if BEFORE_PROGRAM.contains(&word.as_str()) {
+            prefixed = true;
+            continue;
+        }
+        // The prefix's own options and numbers; `command -v` only asks.
+        let option = prefixed
+            && (word.starts_with('-') && !matches!(word.as_str(), "-v" | "-V")
+                || word.bytes().all(|b| b.is_ascii_digit()));
+        if !option && !assignment(word) {
+            return lex::base_name(word) == "sudo";
+        }
+    }
+    false
 }
 
 /// Whether a command needs the user's `y`, and why it may not.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Class {
     /// The grammar of the commands `run` mode runs alone accepts it. Its
-    /// paths are judged here by text only: before it runs, the caller must
-    /// judge every target on the disk (links, and what a search walks into)
-    /// and, for git, the repository's configuration.
-    ReadOnly(Verb),
+    /// paths are judged here by text only. Before it runs, the caller must
+    /// judge every target on the disk (links), what a walk of a searched one
+    /// enters (`.env`, `.git/config`, credential folders) and, for git, the
+    /// repository's configuration.
+    ReadOnly {
+        verb: Verb,
+        targets: Vec<ReadTarget>,
+    },
     /// One command of plain words that `run_command` accepts.
     Listed { program: Program, args: Vec<String> },
-    /// Everything else, any doubt included: it asks.
+    /// Everything else, any doubt included. It asks, unless it only joins
+    /// declared work ([`Classified::may_run_unasked`]). Having no mark in
+    /// [`Effects`] says nothing about what it does.
     Free,
+}
+
+/// A path a read-only command touches, as [`exec::Target`] says it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ReadTarget {
+    pub input: String,
+    pub want: Want,
+    pub confined: bool,
+    pub searched: bool,
 }
 
 /// What [`classify`] says of a command.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Classified {
     pub class: Class,
+    /// Words the question to the user. Never a reason to skip it.
     pub effects: Effects,
     /// A letter of another alphabet, which may pass for a Latin one.
     pub non_latin: bool,
+    unasked: bool,
+}
+
+impl Classified {
+    /// Whether `run` mode may run the command without `y`: it only reads, or
+    /// it builds, tests, lints, checks the format or installs what the
+    /// project already declares. Anything else is `false`. Text cannot show
+    /// what a package script, a build file or an edited manifest does: the
+    /// caller still has to judge those.
+    pub fn may_run_unasked(&self) -> bool {
+        self.unasked
+    }
 }
 
 /// Where a command would run.
@@ -180,17 +229,27 @@ pub fn classify(
 ) -> Result<Classified, Refusal> {
     let line = read(command)?;
     let class = match read_only(command, place, local)? {
-        Some(verb) => Class::ReadOnly(verb),
+        Some(read) => read,
         None => listed(command, scripts).unwrap_or(Class::Free),
     };
+    // Each part is one command of plain words, so nothing but `&&` joins them.
+    let declared = |part: &str| {
+        matches!(
+            listed(part, scripts),
+            Some(Class::Listed { program, args }) if unasked::declared_work(program, &args)
+        )
+    };
+    let unasked = matches!(class, Class::ReadOnly { .. }) || command.split(" && ").all(declared);
     let effects = match &class {
-        Class::ReadOnly(_) => Effects::default(),
+        Class::ReadOnly { .. } => Effects::default(),
         // The verbs of the table delete and publish nothing by themselves;
         // what a package script does is in its text, not in this line.
         Class::Listed { program, args } => Effects {
-            adds_package: *program == Program::Bun && args.first().is_some_and(|a| a == "add"),
+            adds_package: *program == Program::Bun && args.first().is_some_and(|a| a == "add")
+                || *program == Program::Go && args.iter().any(|a| a.contains('@')),
             ..Effects::default()
         },
+        Class::Free if unasked => Effects::default(),
         Class::Free => effects::of(&line.commands),
     };
     let latin = |c: char| c.is_ascii() || ('\u{c0}'..='\u{24f}').contains(&c);
@@ -198,12 +257,13 @@ pub fn classify(
         class,
         effects,
         non_latin: command.chars().any(|c| c.is_alphabetic() && !latin(c)),
+        unasked,
     })
 }
 
-/// The verb of a command that only reads inside the project; `None` when it
+/// The class of a command that only reads inside the project; `None` when it
 /// is not one, and an error when it would be but reads outside.
-fn read_only(command: &str, place: &Place, local: bool) -> Result<Option<Verb>, Refusal> {
+fn read_only(command: &str, place: &Place, local: bool) -> Result<Option<Class>, Refusal> {
     let Ok(safe) = exec::parse_for(command, local) else {
         return Ok(None);
     };
@@ -214,6 +274,7 @@ fn read_only(command: &str, place: &Place, local: bool) -> Result<Option<Verb>, 
     let dir = place.root.join(place.cwd);
     let root = normalize(place.root);
     let mut secret = false;
+    let mut targets = Vec::new();
     for target in safe.targets() {
         let path = match target.input.strip_prefix('~') {
             Some(rest) => place.home.join(rest.trim_start_matches('/')),
@@ -223,12 +284,30 @@ fn read_only(command: &str, place: &Place, local: bool) -> Result<Option<Verb>, 
         let Ok(inside) = real.strip_prefix(&root) else {
             return Err(Refusal::OutsideRead);
         };
-        secret |= is_git_secret(&real)
-            || inside
-                .components()
-                .any(|part| is_excluded_name(&part.as_os_str().to_string_lossy()));
+        secret |= is_git_secret(&real) || is_secret(inside);
+        targets.push(ReadTarget {
+            input: target.input.to_owned(),
+            want: target.want,
+            confined: target.confined,
+            searched: target.searched,
+        });
     }
-    Ok((!secret).then(|| safe.verb()))
+    let verb = safe.verb();
+    Ok((!secret).then_some(Class::ReadOnly { verb, targets }))
+}
+
+/// Whether a path inside the project names a secret: the read tools' rules,
+/// applied from every folder on the way, and `secrets` folders and files.
+fn is_secret(inside: &Path) -> bool {
+    let base = Path::new("/project");
+    let parts: Vec<_> = inside.components().collect();
+    (0..parts.len()).any(|at| {
+        let tail = base.join(parts[at..].iter().collect::<PathBuf>());
+        let name = parts[at].as_os_str().to_string_lossy().to_ascii_lowercase();
+        check_path(base, &tail) == PathVerdict::Refused
+            || matches!(name.as_str(), "secrets" | ".secrets")
+            || name.starts_with("secrets.")
+    })
 }
 
 /// The class of one command of plain words that `run_command` accepts.
