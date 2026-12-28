@@ -42,6 +42,10 @@ fn main() -> std::io::Result<()> {
             return out(cli::USAGE);
         }
         cli::Action::CheckInstall => return check_install(),
+        cli::Action::Storage => {
+            let dir = lazarobox_shell::core::start::parse_args(&argv).dir;
+            std::process::exit(lazarobox_shell::runtime::storage::run(dir.as_deref()));
+        }
         _ => {}
     }
     if let Some(message) = cli::rejection(&action) {

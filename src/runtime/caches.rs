@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 use crate::runtime::tools::scratch;
 
 /// Names the root and what it was, inside a project's folder.
-const STAMP: &str = "stamp";
+pub(crate) const STAMP: &str = "stamp";
 /// Held shared by every run that uses the folder.
 const LOCK: &str = "lock";
 /// How many times [`prepare`] waits for another run that is setting up.
@@ -211,7 +211,7 @@ fn stamp_of(root: &Path) -> io::Result<Vec<u8>> {
     Ok(stamp)
 }
 
-fn root_of(stamp: &[u8]) -> Option<PathBuf> {
+pub(crate) fn root_of(stamp: &[u8]) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
     let path = stamp.splitn(3, |byte| *byte == b'\n').nth(2)?;
     let path = PathBuf::from(std::ffi::OsStr::from_bytes(path));
