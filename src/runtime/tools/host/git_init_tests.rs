@@ -1,6 +1,15 @@
 //! `git_init`: the repository a chat creates in its own folder, after `y`.
 
-use std::{fs, os::unix::fs::PermissionsExt, path::Path, sync::Arc, time::Duration};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use futures::{FutureExt, future::BoxFuture};
 use tokio::sync::mpsc;
@@ -499,4 +508,42 @@ async fn a_workers_question_names_the_worker() {
         panic!("{asked:?}");
     };
     assert!(said.contains("llama3"), "{said}");
+}
+
+// git stops on this setting after it has begun to write `.git`.
+#[tokio::test]
+async fn an_init_that_fails_half_way_says_what_is_left() {
+    let Some(w) = plain() else { return };
+    configure(&w, "[core]\n\tlogAllRefUpdates = nonsense\n");
+    let (_, d) = yes(&w);
+    let out = d.call(Call::GitInit).await;
+    assert!(out.is_error, "{out:?}");
+    assert!(w.proj.join(".git/config").is_file(), "{out:?}");
+    assert!(out.text.contains("is left incomplete"), "{out:?}");
+}
+
+// A link made after the folder was judged: the last check before git refuses it.
+#[tokio::test]
+async fn a_git_link_made_just_before_the_init_is_refused() {
+    let Some(mut w) = plain() else { return };
+    let target = w.home.join("elsewhere");
+    fs::create_dir(&target).unwrap();
+    let approved = Arc::new(AtomicBool::new(false));
+    let (after_y, link, to) = (approved.clone(), w.proj.join(".git"), target.clone());
+    // `XDG_CONFIG_HOME` is read to run git, after the folder was judged.
+    let home = w.home.clone();
+    Arc::get_mut(&mut w.host).unwrap().exec.read = Arc::new(move |name| match name {
+        "XDG_CONFIG_HOME" => {
+            if after_y.load(Ordering::SeqCst) && fs::symlink_metadata(&link).is_err() {
+                std::os::unix::fs::symlink(&to, &link).unwrap();
+            }
+            None
+        }
+        "HOME" => Some(home.clone().into_os_string()),
+        _ => std::env::var_os(name),
+    });
+    let out = meddled(&w, move || approved.store(true, Ordering::SeqCst)).await;
+    assert!(out.is_error, "{out:?}");
+    assert!(w.proj.join(".git").is_symlink(), "{out:?}");
+    assert_eq!(fs::read_dir(&target).unwrap().count(), 0, "{out:?}");
 }

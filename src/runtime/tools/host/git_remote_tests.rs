@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use super::{
     exec_tests::{Asks, World, key},
     git_remote::{Net, unfinished},
-    git_tests::{out_of, repo_world, sh, turn, write_set},
+    git_tests::{Repoint, out_of, repo_world, sh, turn, write_set},
     *,
 };
 use crate::core::ai::{
@@ -3084,4 +3084,160 @@ async fn already_up_to_date_is_not_an_error() {
     assert!(!out.text.starts_with("unconfirmed"), "{out:?}");
     assert_eq!(upload_packs(&r), 1, "one listing");
     assert_eq!(r.remote_ref("refs/heads/feat/same"), sha);
+}
+
+/// Runs `call` in a chat whose folder is a link to the project, and points the
+/// link at a copy of it (same origin, branch and HEAD) while the question is
+/// open: the call is refused. Returns the copy.
+async fn repointed(r: &Remote, call: Call) -> PathBuf {
+    let base = r.w.proj.parent().unwrap();
+    let (link, copy) = (base.join("link"), base.join("copy"));
+    let copied = std::process::Command::new("cp")
+        .arg("-a")
+        .args([&r.w.proj, &copy])
+        .status()
+        .unwrap();
+    assert!(copied.success());
+    std::os::unix::fs::symlink(&r.w.proj, &link).unwrap();
+    let (tx, rx) = mpsc::channel(64);
+    tokio::spawn(async move {
+        let mut rx = rx;
+        while rx.recv().await.is_some() {}
+    });
+    let mut scope = TurnScope::new(tx, Locality::Local, link.clone());
+    scope.approver = Arc::new(Repoint {
+        link,
+        to: copy.clone(),
+    });
+    scope.families = write_set();
+    scope.stage_key = Some(key());
+    let out = r.w.host.dispatch(scope).call(call).await;
+    assert!(
+        out.is_error && out.text.contains("folder changed after the question"),
+        "{out:?}"
+    );
+    copy
+}
+
+/// The `origin` refs and HEAD of a repository.
+fn seen(repo: &std::path::Path) -> (String, String) {
+    let refs = out_of(repo, &["for-each-ref", "refs/remotes"]);
+    (refs, out_of(repo, &["rev-parse", "HEAD"]))
+}
+
+#[tokio::test]
+async fn nothing_is_fetched_once_the_chats_folder_changed() {
+    let Some(r) = remote() else { return };
+    r.advance("second");
+    let before = seen(&r.w.proj);
+    let copy = repointed(&r, Call::GitFetch).await;
+    assert_eq!(seen(&r.w.proj), before);
+    assert_eq!(seen(&copy), before);
+}
+
+#[tokio::test]
+async fn nothing_is_pulled_once_the_chats_folder_changed() {
+    let Some(r) = remote() else { return };
+    r.advance("second");
+    let before = seen(&r.w.proj);
+    let copy = repointed(&r, Call::GitPull).await;
+    assert_eq!(seen(&r.w.proj), before);
+    assert_eq!(seen(&copy), before);
+}
+
+#[tokio::test]
+async fn nothing_is_pushed_once_the_chats_folder_changed() {
+    let Some(r) = remote() else { return };
+    r.feature("feat/x");
+    repointed(&r, Call::GitPush).await;
+    assert_eq!(r.remote_ref("refs/heads/feat/x"), "");
+}
+
+#[tokio::test]
+async fn a_remote_question_names_the_real_folder_of_a_linked_chat_folder() {
+    let Some(r) = remote() else { return };
+    let link = r.w.proj.parent().unwrap().join("link");
+    std::os::unix::fs::symlink(&r.w.proj, &link).unwrap();
+    let (tx, rx) = mpsc::channel(64);
+    tokio::spawn(async move {
+        let mut rx = rx;
+        while rx.recv().await.is_some() {}
+    });
+    let asks = yes();
+    let mut scope = TurnScope::new(tx, Locality::Local, link);
+    scope.approver = asks.clone();
+    scope.families = write_set();
+    scope.stage_key = Some(key());
+    let out = r.w.host.dispatch(scope).call(Call::GitFetch).await;
+    assert!(!out.is_error, "{out:?}");
+    let real = std::fs::canonicalize(&r.w.proj).unwrap();
+    let line = format!("runs in {}", real.display());
+    let notice = asked_remote(&asks).notice().unwrap_or_default();
+    assert!(notice.contains(&line), "{notice}");
+}
+
+/// Answers `y` when the test says so, and says when it was asked.
+struct Later {
+    asked: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    answer: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+}
+
+impl Approver for Later {
+    fn ask(&self, _: CallId, _: &ApprovalAsk) -> BoxFuture<'static, Answer> {
+        let _ = self.asked.lock().unwrap().take().unwrap().send(());
+        let answer = self.answer.lock().unwrap().take().unwrap();
+        async move {
+            let _ = answer.await;
+            Decision::Sent.into()
+        }
+        .boxed()
+    }
+}
+
+// The folder is checked once the remote lock is held: a call waiting its turn
+// runs nowhere else.
+#[tokio::test]
+async fn a_folder_changed_while_waiting_for_the_remote_lock_runs_nothing() {
+    let Some(r) = remote() else { return };
+    r.advance("second");
+    let base = r.w.proj.parent().unwrap().to_path_buf();
+    let (link, elsewhere) = (base.join("link"), base.join("elsewhere"));
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&r.w.proj, &link).unwrap();
+    let ((asked, was_asked), (answer, answered)) = (
+        tokio::sync::oneshot::channel(),
+        tokio::sync::oneshot::channel(),
+    );
+    let (tx, rx) = mpsc::channel(64);
+    tokio::spawn(async move {
+        let mut rx = rx;
+        while rx.recv().await.is_some() {}
+    });
+    let mut scope = TurnScope::new(tx, Locality::Local, link.clone());
+    scope.approver = Arc::new(Later {
+        asked: Mutex::new(Some(asked)),
+        answer: Mutex::new(Some(answered)),
+    });
+    scope.families = write_set();
+    scope.stage_key = Some(key());
+    let turn = r.w.host.dispatch(scope);
+    let call = turn.call(Call::GitFetch);
+    tokio::pin!(call);
+    tokio::select! {
+        _ = was_asked => {}
+        out = &mut call => panic!("not asked: {out:?}"),
+    }
+    let held = r.w.host.git_net.lock().await;
+    answer.send(()).unwrap();
+    let waited = tokio::time::timeout(Duration::from_secs(2), &mut call).await;
+    assert!(waited.is_err(), "the fetch must wait for the lock");
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+    drop(held);
+    let out = call.await;
+    assert!(
+        out.is_error && out.text.contains("folder changed after the question"),
+        "{out:?}"
+    );
+    assert_eq!(r.tip(), "");
 }

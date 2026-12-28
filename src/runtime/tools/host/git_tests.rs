@@ -590,6 +590,7 @@ async fn an_add_asks_with_the_paths_and_stages_only_after_y() {
                 files: Some(1),
                 worker: None,
                 listing: Some(_),
+                folder: None,
             },
         ] = &asked[..]
         else {
@@ -1368,6 +1369,7 @@ async fn an_identity_write_asks_and_sets_the_repo_config_only_after_y() {
     let ask = ApprovalAsk::GitIdentity {
         name: "Ana Pérez".into(),
         email: "ana@example.com".into(),
+        folder: None,
     };
     let no = Asks::new(Decision::Denied("the user declined"));
     let out = turn(&w, Locality::Local, no.clone(), write_set())
@@ -1500,6 +1502,7 @@ async fn a_reauthor_asks_and_rewrites_head_only_after_y() {
             subject,
             from,
             to,
+            folder: None,
         },
     ] = &no.asked()[..]
     else {
@@ -1799,6 +1802,7 @@ async fn a_branch_delete_asks_with_the_commit_and_runs_only_after_y() {
             commit: tip,
             unmerged: None,
             worker: None,
+            folder: None
         }]
     );
     assert!(has_branch(&w.proj, "feat/merged"));
@@ -1906,6 +1910,7 @@ async fn a_forced_delete_asks_separately_and_a_declined_force_keeps_the_branch()
             commit: tip,
             unmerged: Some(1),
             worker: None,
+            folder: None
         }]
     );
     assert!(has_branch(&w.proj, "feat/unmerged"));
@@ -2111,6 +2116,7 @@ async fn a_forced_run_without_the_reviewed_count_deletes_nothing() {
             commit: tip.clone(),
             unmerged,
             worker: None,
+            folder: None,
         })
     };
     for (force, unmerged) in [(true, None), (false, Some(1))] {
@@ -2119,6 +2125,7 @@ async fn a_forced_run_without_the_reviewed_count_deletes_nothing() {
             &scope,
             &delete("feat/unmerged", force),
             ask(unmerged),
+            super::git::asked_folder(&w.host, &scope).await,
         )
         .await;
         assert!(out.is_error, "{force} {unmerged:?}: {out:?}");
@@ -2228,6 +2235,7 @@ async fn a_worker_add_asks_with_its_label_and_stages_only_after_y() {
                 files: Some(1),
                 worker: Some((_, label)),
                 listing: Some(_),
+                folder: None,
             },
         ] = &asks.asked()[..]
         else {
@@ -2692,7 +2700,8 @@ async fn an_add_stops_when_the_files_changed_after_the_question() {
     let call = add(&["d"]);
     let planned = super::git::plan(&w.host, &scope, &call).await.unwrap();
     put(&w, "d/two.txt", "2\n");
-    let (out, _, _) = super::git::run(&w.host, &scope, &call, planned).await;
+    let folder = super::git::asked_folder(&w.host, &scope).await;
+    let (out, _, _) = super::git::run(&w.host, &scope, &call, planned, folder).await;
     assert!(out.is_error && out.text.contains("look again"), "{out:?}");
     assert_eq!(staged_names(&w.proj), Vec::<String>::new());
 }
@@ -3113,4 +3122,248 @@ fn a_moved_head_is_told_by_whose_commit_it_is_and_its_tree() {
     let (_, row, text) = commit_end(sha, Some(cause), false, None);
     assert_eq!(row, text);
     assert!(text.contains("cannot tell"), "{text}");
+}
+
+/// Answers `y`, after pointing the link the chat's folder is at `to`.
+pub(super) struct Repoint {
+    pub(super) link: PathBuf,
+    pub(super) to: PathBuf,
+}
+
+impl Approver for Repoint {
+    fn ask(&self, _: CallId, _: &ApprovalAsk) -> BoxFuture<'static, Answer> {
+        std::fs::remove_file(&self.link).unwrap();
+        std::os::unix::fs::symlink(&self.to, &self.link).unwrap();
+        async move { Decision::Sent.into() }.boxed()
+    }
+}
+
+/// The link to the project of `w`, and a copy of the project beside it.
+fn linked(w: &World) -> (PathBuf, PathBuf) {
+    let base = w.proj.parent().unwrap();
+    let (link, other) = (base.join("link"), base.join("other"));
+    let copied = Command::new("cp")
+        .arg("-a")
+        .args([&w.proj, &other])
+        .status()
+        .unwrap();
+    assert!(copied.success());
+    std::os::unix::fs::symlink(&w.proj, &link).unwrap();
+    (link, other)
+}
+
+/// Runs `call` in a chat whose folder is `origin`.
+async fn ran_in(
+    w: &World,
+    origin: &Path,
+    approver: Arc<dyn Approver>,
+    call: Call,
+) -> ToolOutcomeText {
+    let (tx, rx) = mpsc::channel(64);
+    tokio::spawn(async move {
+        let mut rx = rx;
+        while rx.recv().await.is_some() {}
+    });
+    let mut scope = TurnScope::new(tx, Locality::Local, origin.to_path_buf());
+    scope.approver = approver;
+    scope.families = write_set();
+    scope.stage_key = Some(key());
+    let out = w.host.dispatch(scope).call(call).await;
+    ToolOutcomeText {
+        error: out.is_error,
+        text: out.text,
+    }
+}
+
+/// Re-points the chat's folder to the copy while the question of `call` is
+/// open: the call is refused and says to ask again.
+async fn repointed(w: &World, call: Call) -> PathBuf {
+    let (link, other) = linked(w);
+    let approver = Arc::new(Repoint {
+        link: link.clone(),
+        to: other.clone(),
+    });
+    let out = ran_in(w, &link, approver, call).await;
+    assert!(
+        out.error && out.text.contains("folder changed after the question"),
+        "{}",
+        out.text
+    );
+    assert!(out.text.contains("ask again"), "{}", out.text);
+    other
+}
+
+#[tokio::test]
+async fn an_identity_is_not_written_once_the_chats_folder_changed() {
+    let Some(w) = repo_world() else { return };
+    let other = repointed(&w, identity("Ana", "ana@example.com")).await;
+    for repo in [&w.proj, &other] {
+        assert_eq!(local_config(repo, "user.name"), "Repo Dev", "{repo:?}");
+    }
+}
+
+#[tokio::test]
+async fn nothing_is_committed_once_the_chats_folder_changed() {
+    let Some(w) = staged_world() else { return };
+    let other = repointed(&w, commit("feat: two")).await;
+    for repo in [&w.proj, &other] {
+        assert!(!history(repo).contains("feat: two"), "{repo:?}");
+    }
+}
+
+#[tokio::test]
+async fn nothing_is_staged_once_the_chats_folder_changed() {
+    let Some(w) = repo_world() else { return };
+    std::fs::write(w.proj.join("new.txt"), "n\n").unwrap();
+    let other = repointed(&w, add(&["new.txt"])).await;
+    for repo in [&w.proj, &other] {
+        assert_eq!(indexed(repo), "", "{repo:?}");
+    }
+}
+
+#[tokio::test]
+async fn head_is_not_re_authored_once_the_chats_folder_changed() {
+    let Some(w) = reauthor_world() else { return };
+    let before = head_facts(&w.proj);
+    let other = repointed(&w, Call::GitCommitReauthor).await;
+    assert_eq!(head_facts(&w.proj), before);
+    assert_eq!(head_facts(&other), before);
+}
+
+#[tokio::test]
+async fn no_branch_is_deleted_once_the_chats_folder_changed() {
+    let Some(w) = repo_world() else { return };
+    sh(&w.proj, &["branch", "feat/done"]);
+    let call = Call::GitBranchDelete {
+        branch: "feat/done".to_owned(),
+        force: false,
+    };
+    let other = repointed(&w, call).await;
+    for repo in [&w.proj, &other] {
+        assert!(has_branch(repo, "feat/done"), "{repo:?}");
+    }
+}
+
+// A chat folder that is a link: every question names the real folder, and the
+// call runs there.
+#[tokio::test]
+async fn a_question_names_the_real_folder_of_a_linked_chat_folder() {
+    let Some(w) = staged_world() else { return };
+    sh(&w.proj, &["branch", "feat/done"]);
+    std::fs::write(w.proj.join("new.txt"), "n\n").unwrap();
+    let (link, _) = linked(&w);
+    let real = std::fs::canonicalize(&w.proj).unwrap();
+    let delete = Call::GitBranchDelete {
+        branch: "feat/done".to_owned(),
+        force: false,
+    };
+    let calls = [
+        add(&["new.txt"]),
+        identity("Ana", "ana@example.com"),
+        delete,
+    ];
+    for call in calls {
+        let asks = Asks::new(Decision::Sent);
+        let out = ran_in(&w, &link, asks.clone(), call).await;
+        assert!(!out.error, "{}", out.text);
+        let asked = format!("{:?}", asks.asked());
+        assert!(
+            asked.contains(&format!("runs in {}", real.display())),
+            "{asked}"
+        );
+    }
+    // The review of a commit says it among its lines.
+    let asks = Asks::new(Decision::Sent);
+    let out = ran_in(&w, &link, asks.clone(), commit("feat: two")).await;
+    assert!(!out.error, "{}", out.text);
+    let Some(ApprovalAsk::Commit(review)) = asks.asked().pop() else {
+        panic!("no review");
+    };
+    let lines = review.review().doc().lines();
+    let line = format!("runs in {}", real.display());
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.text_for_review_renderer_only().contains(&line))
+    );
+    assert!(history(&w.proj).contains("feat: two"));
+}
+
+/// Another folder at the same path is not the one the question was about.
+#[tokio::test]
+async fn nothing_is_written_once_the_folder_was_replaced_at_its_path() {
+    let Some(w) = repo_world() else { return };
+    let meddle = Arc::new(Meddle {
+        proj: w.proj.clone(),
+        act: |proj| {
+            let old = proj.with_extension("old");
+            std::fs::rename(proj, &old).unwrap();
+            let copied = Command::new("cp").arg("-a").args([&old, proj]).status();
+            assert!(copied.unwrap().success());
+        },
+    });
+    let out = ran_in(&w, &w.proj, meddle, identity("Ana", "ana@example.com")).await;
+    assert!(
+        out.error && out.text.contains("folder changed"),
+        "{}",
+        out.text
+    );
+    assert_eq!(local_config(&w.proj, "user.name"), "Repo Dev");
+}
+
+/// A repository made below the one the question was about takes the folder.
+#[tokio::test]
+async fn nothing_is_written_once_the_folder_has_another_repository() {
+    let Some(w) = repo_world() else { return };
+    let sub = w.proj.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    let meddle = Arc::new(Meddle {
+        proj: sub.clone(),
+        act: |sub| sh(sub, &["init", "-q"]),
+    });
+    let out = ran_in(&w, &sub, meddle, identity("Ana", "ana@example.com")).await;
+    assert!(
+        out.error && out.text.contains("changed after the question"),
+        "{}",
+        out.text
+    );
+    assert_eq!(local_config(&w.proj, "user.name"), "Repo Dev");
+    assert_eq!(local_config(&sub, "user.name"), "");
+}
+
+/// The approved call runs by the real path, so the link leads nowhere else
+/// once it was checked.
+#[tokio::test]
+async fn an_approved_call_runs_in_the_real_folder_not_through_the_link() {
+    let Some(w) = repo_world() else { return };
+    let (link, _) = linked(&w);
+    let (tx, _rx) = mpsc::channel(1);
+    let mut scope = TurnScope::new(tx, Locality::Local, link);
+    scope.families = write_set();
+    scope.stage_key = Some(key());
+    let asked = super::git::asked_folder(&w.host, &scope).await;
+    let held = super::git::held(&w.host, &scope, asked).await.unwrap();
+    assert_eq!(held.origin, std::fs::canonicalize(&w.proj).unwrap());
+}
+
+/// The same repository moved into a new folder at the path is another folder.
+#[tokio::test]
+async fn nothing_is_written_once_another_folder_holds_the_repository() {
+    let Some(w) = repo_world() else { return };
+    let meddle = Arc::new(Meddle {
+        proj: w.proj.clone(),
+        act: |proj| {
+            let old = proj.with_extension("old");
+            std::fs::rename(proj, &old).unwrap();
+            std::fs::create_dir(proj).unwrap();
+            std::fs::rename(old.join(".git"), proj.join(".git")).unwrap();
+        },
+    });
+    let out = ran_in(&w, &w.proj, meddle, identity("Ana", "ana@example.com")).await;
+    assert!(
+        out.error && out.text.contains("folder changed"),
+        "{}",
+        out.text
+    );
+    assert_eq!(local_config(&w.proj, "user.name"), "Repo Dev");
 }

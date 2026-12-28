@@ -1199,6 +1199,7 @@ fn a_forced_delete_and_a_command_of_two_lines_are_read_in_the_chat() {
         commit: "0000000".into(),
         unmerged,
         worker: None,
+        folder: None,
     };
     let (mut a, panes, _) = cards(BIG, &[(1, delete(Some(3))), (2, delete(None))]);
     look(&mut a, 1, BIG);

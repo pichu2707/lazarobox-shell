@@ -12,6 +12,7 @@ baseline.
 
 ### Fixed
 
+- **A git question is about one folder.** If the chat's folder or its repository changes while `git_add`, `git_commit`, `git_identity_set`, `git_commit_reauthor`, `git_branch_delete`, `git_init`, fetch, pull or push waits for your `y`, nothing runs and the model is told to ask again. When the chat's folder is a link, the question names the real folder.
 - **An Ollama cloud model under another name is treated as one.** The idle memory summary gives it the budget of a cloud model.
 
 ## [1.69.0] - 2026-12-28
