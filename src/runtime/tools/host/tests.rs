@@ -100,7 +100,7 @@ pub(super) fn read(path: &str) -> Call {
 pub(super) fn pair(events: &[StreamEvent]) -> (CallId, Option<ApprovalAsk>, ToolStatus, String) {
     let events: Vec<&StreamEvent> = events
         .iter()
-        .filter(|e| !matches!(e, StreamEvent::Masked { .. }))
+        .filter(|e| !matches!(e, StreamEvent::Masked { .. } | StreamEvent::ToolLive { .. }))
         .collect();
     let [
         StreamEvent::ToolCall {
