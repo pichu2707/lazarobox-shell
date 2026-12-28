@@ -10,6 +10,11 @@ baseline.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A command stopped just as it starts is stopped cleanly.** A SIGTERM, SIGINT or SIGHUP that reached the Linux sandbox helper before it was ready to pass it on ended the helper instead of the program; it now waits until the helper can.
+- **`go run` works a second time on unchanged code (#1142).** Since Go 1.24 the second run started the program from the build cache, which a command may write and never execute, and failed with `permission denied`. Each `go run` now links the program again into its own temporary folder, reusing the compiled packages.
+
 ## [1.68.0] - 2026-12-28
 
 ### Added
@@ -18,8 +23,6 @@ baseline.
 
 ### Fixed
 
-- **A command stopped just as it starts is stopped cleanly.** A SIGTERM, SIGINT or SIGHUP that reached the Linux sandbox helper before it was ready to pass it on ended the helper instead of the program; it now waits until the helper can.
-- **`go run` works a second time on unchanged code (#1142).** Since Go 1.24 the second run started the program from the build cache, which a command may write and never execute, and failed with `permission denied`. Each `go run` now links the program again into its own temporary folder, reusing the compiled packages.
 - **A long output with a secret at a certain place made the command fail.** `run_command` with more than 32 KiB of output could panic when the name of a secret fell before the first 4 KiB and its value after them.
 - **`run_command` runs the programs of Homebrew on Linux.** `npm`, `pnpm`, `yarn`, `go`, `pytest` and `python3` installed with it were refused as "not in a place the sandbox can grant" (or, `python3`, as outside the system paths). The command now gets the formula or global package of the program and of its interpreter, and reads the libraries it names; the prefix is never granted whole and nothing in it is writable. The refusal that remains names the program and says what to do.
 - **More names are shown with what they hold.** The board's question about a wider folder, the Connectors prompts that start a server's command, the worker consent and line-limit paths, git fetch, pull and push notices and the folder a new shell went to now write out invisible and direction characters (`⟨U+202E⟩`) instead of dropping or hiding them. A search pattern, a folder, a diff path or a tool argument name that is cut says how many characters are hidden, and an engram path with a character that draws nothing is not offered. A wider folder cut to fit says how much of its path is hidden (and `y` waits for a wider terminal when there is no room to say it), a wide server command wraps by columns, and a git notice never prints a secret that an escape sequence or an invisible character split or glued to a word: it says how many characters an escape hid. A value over 4096 characters is only counted.
