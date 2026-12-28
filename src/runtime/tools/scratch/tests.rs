@@ -343,6 +343,7 @@ fn another_holds(path: &Path) -> std::process::Child {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     other.kill().unwrap();
+    other.wait().unwrap();
     panic!("the other process holds nothing");
 }
 
