@@ -8,6 +8,8 @@ use super::exec::shell;
 use super::exec_tests::{HELPER, World, exec_set, gate, key, runnable, script};
 use super::*;
 use crate::core::ai::chat::approval::ApprovalAsk;
+use crate::core::ai::tools::allow::Program;
+use crate::core::ai::tools::shell::Class;
 use crate::runtime::tools::runner::Uncontained;
 
 /// Says `answer`, after doing `meanwhile` while the prompt is "open".
@@ -370,8 +372,14 @@ fn the_sandbox_joins_the_tool_folders_and_keeps_the_prefix_data_out() {
     };
     let tmp = w.base().join("tmp");
     std::fs::create_dir_all(&tmp).unwrap();
-    let ((spec, bash, _), _) =
-        shell::sandbox_of(&read, Some(w.home.clone().into()), &w.proj, &tmp).unwrap();
+    let ((spec, bash, _), _) = shell::sandbox_of(
+        &read,
+        Some(w.home.clone().into()),
+        &w.proj,
+        &tmp,
+        &shell::tools_of(true, &Class::Free),
+    )
+    .unwrap();
     assert!(bash.ends_with("bash"), "{bash:?}");
     let rx = &spec.rx;
     assert!(rx.contains(&w.base().join("cargo/bin")), "{rx:?}");
@@ -386,4 +394,17 @@ fn the_sandbox_joins_the_tool_folders_and_keeps_the_prefix_data_out() {
     }
     assert!(!rx.contains(&prefix), "{rx:?}");
     assert_eq!(spec.rwx, std::slice::from_ref(&w.proj));
+}
+
+// Without the containment the caches are the user's own, so a listed command
+// gets only its own tool's, as `run_command` does.
+#[test]
+fn without_the_containment_a_command_gets_no_other_tools_folders() {
+    let listed = Class::Listed {
+        program: Program::Cargo,
+        args: vec!["test".to_owned()],
+    };
+    assert_eq!(shell::tools_of(false, &listed), [Program::Cargo]);
+    assert_eq!(shell::tools_of(false, &Class::Free), []);
+    assert_eq!(shell::tools_of(true, &listed).len(), 8);
 }
