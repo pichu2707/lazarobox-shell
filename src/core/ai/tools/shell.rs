@@ -1,10 +1,17 @@
 //! The chat tool `run_shell`: one whole shell command line, run in the
 //! background. Pure: no IO. Nothing offers or runs the tool yet.
 
+mod effects;
 mod lex;
 
-use super::allow::TIMEOUT_MAX;
+use std::path::Path;
+
+pub use effects::Effects;
+
+use super::allow::{self, Program, TIMEOUT_MAX};
 use super::command::{MAX_COMMAND_BYTES, UNBALANCED, is_invisible};
+use super::exec::{self, Verb};
+use super::paths::{is_excluded_name, is_git_secret, normalize};
 use super::registry::{ArgDef, ArgKind};
 use crate::core::ai::sanitize::is_format;
 
@@ -21,6 +28,7 @@ pub enum Refusal {
     Quotes,
     Sudo,
     LoneCd,
+    OutsideRead,
 }
 
 impl Refusal {
@@ -43,6 +51,10 @@ impl Refusal {
             Refusal::LoneCd => {
                 "a folder change does not last between calls: pass `cwd` with the command, or call \
                  run_in_pane to move the user's pane"
+            }
+            Refusal::OutsideRead => {
+                "that path is outside the project folder: read it with read_file, list_dir or \
+                 find_dir"
             }
         }
     }
@@ -122,6 +134,114 @@ fn runs_sudo(words: &[String]) -> bool {
         .iter()
         .find(|w| !assignment(w) && !BEFORE_PROGRAM.contains(&w.as_str()))
         .is_some_and(|word| lex::base_name(word) == "sudo")
+}
+
+/// Whether a command needs the user's `y`, and why it may not.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Class {
+    /// The grammar of the commands `run` mode runs alone accepts it. Its
+    /// paths are judged here by text only: before it runs, the caller must
+    /// judge every target on the disk (links, and what a search walks into)
+    /// and, for git, the repository's configuration.
+    ReadOnly(Verb),
+    /// One command of plain words that `run_command` accepts.
+    Listed { program: Program, args: Vec<String> },
+    /// Everything else, any doubt included: it asks.
+    Free,
+}
+
+/// What [`classify`] says of a command.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Classified {
+    pub class: Class,
+    pub effects: Effects,
+    /// A letter of another alphabet, which may pass for a Latin one.
+    pub non_latin: bool,
+}
+
+/// Where a command would run.
+#[derive(Clone, Copy, Debug)]
+pub struct Place<'a> {
+    pub home: &'a Path,
+    /// The project folder, absolute.
+    pub root: &'a Path,
+    /// The folder of the call, relative to `root`.
+    pub cwd: &'a Path,
+}
+
+/// Checks the text of a command and classifies it. `local` is the engine's
+/// locality, as for the pane; `scripts` are the names of the `package.json`
+/// scripts.
+pub fn classify(
+    command: &str,
+    place: &Place,
+    local: bool,
+    scripts: &[String],
+) -> Result<Classified, Refusal> {
+    let line = read(command)?;
+    let class = match read_only(command, place, local)? {
+        Some(verb) => Class::ReadOnly(verb),
+        None => listed(command, scripts).unwrap_or(Class::Free),
+    };
+    let effects = match &class {
+        Class::ReadOnly(_) => Effects::default(),
+        // The verbs of the table delete and publish nothing by themselves;
+        // what a package script does is in its text, not in this line.
+        Class::Listed { program, args } => Effects {
+            adds_package: *program == Program::Bun && args.first().is_some_and(|a| a == "add"),
+            ..Effects::default()
+        },
+        Class::Free => effects::of(&line.commands),
+    };
+    let latin = |c: char| c.is_ascii() || ('\u{c0}'..='\u{24f}').contains(&c);
+    Ok(Classified {
+        class,
+        effects,
+        non_latin: command.chars().any(|c| c.is_alphabetic() && !latin(c)),
+    })
+}
+
+/// The verb of a command that only reads inside the project; `None` when it
+/// is not one, and an error when it would be but reads outside.
+fn read_only(command: &str, place: &Place, local: bool) -> Result<Option<Verb>, Refusal> {
+    let Ok(safe) = exec::parse_for(command, local) else {
+        return Ok(None);
+    };
+    // A `cd` moves a shell that ends with the call.
+    if safe.verb() == Verb::Cd {
+        return Ok(None);
+    }
+    let dir = place.root.join(place.cwd);
+    let root = normalize(place.root);
+    let mut secret = false;
+    for target in safe.targets() {
+        let path = match target.input.strip_prefix('~') {
+            Some(rest) => place.home.join(rest.trim_start_matches('/')),
+            None => dir.join(target.input),
+        };
+        let real = normalize(&path);
+        let Ok(inside) = real.strip_prefix(&root) else {
+            return Err(Refusal::OutsideRead);
+        };
+        secret |= is_git_secret(&real)
+            || inside
+                .components()
+                .any(|part| is_excluded_name(&part.as_os_str().to_string_lossy()));
+    }
+    Ok((!secret).then(|| safe.verb()))
+}
+
+/// The class of one command of plain words that `run_command` accepts.
+fn listed(command: &str, scripts: &[String]) -> Option<Class> {
+    // Split on the single space: anything else leaves a word that is not plain.
+    let mut words = command.split(' ');
+    let program = words.next()?;
+    let args: Vec<String> = words.map(str::to_owned).collect();
+    if !exec::is_plain_word(program) || !args.iter().all(|arg| exec::is_plain_word(arg)) {
+        return None;
+    }
+    let program = allow::check(program, &args, scripts).ok()?;
+    Some(Class::Listed { program, args })
 }
 
 #[cfg(test)]

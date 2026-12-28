@@ -1,0 +1,73 @@
+//! What a command may do that the user should be asked about. It reads words,
+//! not meaning: a script, a variable or `eval` hides anything from it. So a
+//! mark is a reason to ask, and no mark is no proof of anything.
+
+use super::lex::base_name;
+
+/// The reasons to ask that a command's words give.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Effects {
+    /// It may add a package that the project does not declare.
+    pub adds_package: bool,
+    pub deletes: bool,
+    /// It may push, publish, upload or deploy.
+    pub publishes: bool,
+    /// It may bring text from GitHub.
+    pub reads_github: bool,
+}
+
+/// Programs that install packages by a verb.
+const MANAGERS: [&str; 17] = [
+    "npm", "pnpm", "yarn", "bun", "cargo", "pip", "pip3", "uv", "go", "poetry", "gem", "brew",
+    "apt", "apt-get", "dnf", "pacman", "composer",
+];
+/// Programs and verbs that fetch a package to run it.
+const FETCHERS: [&str; 6] = ["npx", "bunx", "pnpx", "uvx", "pipx", "dlx"];
+const DELETERS: [&str; 4] = ["rm", "rmdir", "unlink", "shred"];
+const PUBLISHERS: [&str; 5] = ["push", "publish", "upload", "deploy", "send-pack"];
+
+/// The effects of the simple commands of a line. A quoted word is split
+/// again, so what `sh -c '...'` runs is seen.
+pub(super) fn of(commands: &[Vec<String>]) -> Effects {
+    let mut effects = Effects::default();
+    for command in commands {
+        let words: Vec<&str> = command
+            .iter()
+            .flat_map(|word| word.split(|c: char| c.is_whitespace() || ";&|()<>`$\"'".contains(c)))
+            .filter(|word| !word.is_empty())
+            .collect();
+        let has = |name: &str| words.iter().any(|w| base_name(w) == name);
+        effects.adds_package |= adds_package(&words);
+        effects.deletes |= words
+            .iter()
+            .any(|w| DELETERS.contains(&base_name(w)) || matches!(*w, "-delete" | "--delete"))
+            || has("git") && (has("rm") || has("clean"))
+            || has("cargo") && has("clean");
+        effects.publishes |=
+            words.iter().any(|w| PUBLISHERS.contains(w)) || has("gh") || has("twine");
+        effects.reads_github |= has("gh")
+            || words
+                .iter()
+                .any(|w| w.contains("github.com") || w.contains("githubusercontent.com"));
+    }
+    effects
+}
+
+fn adds_package(words: &[&str]) -> bool {
+    if words.iter().any(|w| FETCHERS.contains(&base_name(w))) {
+        return true;
+    }
+    let Some(manager) = words.iter().position(|w| MANAGERS.contains(&base_name(w))) else {
+        return false;
+    };
+    let mut rest = words[manager + 1..].iter();
+    while let Some(&word) = rest.next() {
+        match word {
+            "add" | "get" | "require" => return true,
+            // Alone, or with flags only, it installs what is declared.
+            "install" | "i" => return rest.any(|w| !w.starts_with('-')),
+            _ => {}
+        }
+    }
+    false
+}
