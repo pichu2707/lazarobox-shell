@@ -109,7 +109,7 @@ pub(super) struct Done {
 
 /// The parse errors: their texts are answered by the loop, so the call never
 /// reached the dispatch and has no record.
-const PARSE_ERRORS: [ToolError; 20] = [
+const PARSE_ERRORS: [ToolError; 23] = [
     ToolError::UnknownTool,
     ToolError::NotAnObject,
     ToolError::MissingArgument,
@@ -130,6 +130,9 @@ const PARSE_ERRORS: [ToolError; 20] = [
     ToolError::NoteLines,
     ToolError::NoteRefs,
     ToolError::NoteArea,
+    ToolError::PostNumber,
+    ToolError::PostEmpty,
+    ToolError::PostLong,
 ];
 
 fn never_ran(result: &str) -> bool {
@@ -1399,7 +1402,7 @@ fn a_dump_never_overwrites_another_run() {
 /// slot here, and the test then fails until `PARSE_ERRORS` holds it there.
 #[test]
 fn parse_errors_list_every_tool_error_variant() {
-    const SLOTS: usize = 20;
+    const SLOTS: usize = 23;
     let slot = |e: ToolError| match e {
         ToolError::UnknownTool => 0,
         ToolError::NotAnObject => 1,
@@ -1421,6 +1424,9 @@ fn parse_errors_list_every_tool_error_variant() {
         ToolError::NoteLines => 17,
         ToolError::NoteRefs => 18,
         ToolError::NoteArea => 19,
+        ToolError::PostNumber => 20,
+        ToolError::PostEmpty => 21,
+        ToolError::PostLong => 22,
         // Carries its argument: `never_ran` lists these from `BadArg::ALL`.
         ToolError::Orchestra(bad) => unreachable!("{bad:?} is not in PARSE_ERRORS"),
     };

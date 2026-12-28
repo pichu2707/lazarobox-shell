@@ -10,6 +10,7 @@ pub mod edit;
 pub mod exec;
 pub mod git;
 pub mod github;
+pub mod github_write;
 pub mod glob;
 #[cfg(test)]
 mod golden;
@@ -674,6 +675,12 @@ pub enum ToolError {
     DraftTitleLines,
     /// `gh_issue_draft`: a description over the form's cap.
     DraftBodyLong,
+    /// A GitHub write: `number` is not a whole number from 1 up.
+    PostNumber,
+    /// A GitHub write: a body with nothing but blanks.
+    PostEmpty,
+    /// A GitHub write: a body over [`github_write::BODY_MAX`].
+    PostLong,
     /// `memory_note`: no `kind`.
     NoteKindMissing,
     /// `memory_note`: `kind` is not one of the closed list.

@@ -24,8 +24,10 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 mod commit;
+mod github;
 mod screen;
 pub use commit::CommitReview;
+pub use github::{GithubWriteReview, WriteFacts};
 pub use screen::ScreenReview;
 
 use crate::core::ai::chat::wrap::{clusters, expand_tabs, row_end, text_width};
