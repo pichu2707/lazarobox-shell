@@ -6,12 +6,17 @@ use super::chat_notes::{CWD, ai, systems, type_text};
 use super::*;
 use crate::core::ai::{
     EngineState, Status,
-    chat::{Entry, engine::Finish, prompts::Resolved},
+    chat::{
+        Entry,
+        engine::{CallId, Finish, ToolStatus},
+        prompts::Resolved,
+    },
     memory::local::{
         gitignore::GitignoreOutcome,
         note::{LocalNote, NewNote, Origin},
         port::{Change, Failure, LocalCmd, LocalReply, Others, Root},
     },
+    tools::GIT_INIT_DONE,
 };
 
 fn chat_id() -> PaneId {
@@ -1955,4 +1960,34 @@ fn an_automatic_summary_with_no_project_is_dropped_quietly() {
     assert_eq!(a.update(loaded(0, false, 0, 0)), vec![]);
     a.save_local_summary(chat_id(), "Again.", false);
     assert_eq!(systems(&a), Vec::<String>::new());
+}
+
+// An empty `.git` folder reads as a repository, so only the tool's result can
+// tell the chat that `git_init` changed its folder.
+#[test]
+fn after_git_init_the_next_send_looks_at_the_folder_again() {
+    let (mut a, _) = opened(true);
+    a.update(repo_checked(Some(true)));
+    type_text(&mut a, "hello");
+    let effects = press_enter(&mut a);
+    let turn = effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::ChatSend { turn, .. } => Some(*turn),
+            _ => None,
+        })
+        .expect("a ChatSend");
+    a.update(AppEvent::Chat(
+        chat_id(),
+        turn,
+        StreamEvent::ToolResult {
+            id: CallId(1),
+            status: ToolStatus::Ok,
+            summary: GIT_INIT_DONE.into(),
+            work: ToolStatus::Ok.into(),
+        },
+    ));
+    end_turn(&mut a, &effects);
+    type_text(&mut a, "again");
+    assert_eq!(press_enter(&mut a), vec![check_repo()]);
 }

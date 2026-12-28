@@ -1,5 +1,6 @@
 ---
 source: src/app/app_tests/loadout.rs
+assertion_line: 1206
 expression: text
 ---
  1 launch  2 launch-task-1-a
@@ -13,9 +14,9 @@ Supervise · 2 tasks · 1 agents · 1 live
                            github       off   off      off        menu
                            issue_draft  on    off      off        loadout
                            memory       off   off      off        menu
+                           board        off   off      off        menu
                            pane         on    off      off        loadout
                            read         on    on       on
-
 
 
 

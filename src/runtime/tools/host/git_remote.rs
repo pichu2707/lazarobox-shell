@@ -18,8 +18,8 @@ use super::{
     Outcome, ToolHost, ToolStatus, TurnScope, ended,
     exec::{IN_REVIEW, NO_JAIL, PROPOSE_FIRST, find},
     git::{
-        COULD_NOT, FAILED, NO_GIT, NOT_A_REPO, Opened, REPO_REFUSED, TOO_OLD, exec, executable,
-        finish, open, ready, text_of, worker_of,
+        COULD_NOT, FAILED, NO_GIT, NOT_A_REPO, NOT_A_REPO_INIT, Opened, REPO_REFUSED, TOO_OLD,
+        exec, executable, finish, open, or_init, ready, text_of, worker_of,
     },
 };
 use crate::{
@@ -183,6 +183,9 @@ pub(super) fn not_ready(why: &str, tool: &str) -> Hint {
     let fix = match why {
         NO_GIT | TOO_OLD => "install git 2.32 or newer in a system place, then ask again",
         NOT_A_REPO => "use a folder that is a git repository (/cd), then ask again",
+        NOT_A_REPO_INIT => {
+            "create one with git_init, or use a folder that is a git repository (/cd), then ask again"
+        }
         REPO_REFUSED => {
             "use a project folder with an ordinary git repository (not under /tmp, not your home, no .git file that points elsewhere), with /cd, then ask again"
         }
@@ -587,7 +590,7 @@ async fn prepare(host: &ToolHost, scope: &TurnScope, op: RemoteOp) -> Result<Ste
         .map_err(|why| not_ready(&why, tool(op)))?;
     let opened = open(host, scope)
         .await
-        .map_err(|why| not_ready(why, tool(op)))?;
+        .map_err(|why| not_ready(or_init(host, scope, why), tool(op)))?;
     let branch = current_branch(&opened).await?;
     // A pull judges the working tree before anything else: no question, no
     // network step for a tree it would refuse anyway.

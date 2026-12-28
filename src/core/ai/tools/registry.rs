@@ -50,6 +50,9 @@ pub enum Family {
     /// `run_shell`: a whole shell command line in the background. In no
     /// menu set and no toolset: nothing offers it yet, and only a chat will.
     Shell,
+    /// `board_read`: the task board of the chat's folder. A toggle, for chats
+    /// only: no toolset of a run has it, so no worker and no coordinator.
+    Board,
 }
 
 /// The bits `GitWrite` brings and takes away with it.
@@ -79,7 +82,8 @@ impl FamilySet {
         .with(Family::GitWrite)
         .with(Family::Orchestra)
         .with(Family::Github)
-        .with(Family::IssueDraft);
+        .with(Family::IssueDraft)
+        .with(Family::Board);
 
     /// This set minus `family`.
     /// Taking `GitWrite` away takes `GitBranch`, `GitStage` and `GitRemote` with it, as
@@ -501,7 +505,7 @@ mod tests {
         assert!(without["properties"].get("timeout_secs").is_none());
     }
 
-    const EVERY_FAMILY: [Family; 17] = [
+    const EVERY_FAMILY: [Family; 18] = [
         Family::Read,
         Family::Search,
         Family::Write,
@@ -519,6 +523,7 @@ mod tests {
         Family::Clarify,
         Family::Memory,
         Family::Shell,
+        Family::Board,
     ];
 
     // Spec (agent-loadouts, effective set): the meet of two sets is in both.

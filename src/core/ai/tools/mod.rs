@@ -198,6 +198,10 @@ pub enum Call {
     GitCommit {
         message: String,
     },
+    /// Creates a repository in the chat's folder, run by lazarobox itself
+    /// with no template (so no hooks). No argument: the folder is the chat's
+    /// and the branch is the user's `init.defaultBranch`, else `main`.
+    GitInit,
     /// Writes `user.name` and `user.email` to the repository's own config
     /// (`git config --local`). Both are the model's text; the host validates
     /// them before it asks.
@@ -249,6 +253,8 @@ pub enum Call {
     IssueDraft(issue_draft::IssueDraft),
     /// A note the model asks to save in the project memory. Chat only.
     MemoryNote(memory_note::MemoryNote),
+    /// `board_read`: the app reads the task board of the chat's folder.
+    BoardRead,
 }
 
 impl std::fmt::Debug for Call {
@@ -300,6 +306,7 @@ impl std::fmt::Debug for Call {
                 .field("title_len", &draft.title.len())
                 .field("description_len", &draft.description.len())
                 .finish(),
+            Call::BoardRead => f.write_str("BoardRead"),
             Call::MemoryNote(note) => f
                 .debug_struct("MemoryNote")
                 .field("kind", &note.kind)
@@ -324,6 +331,7 @@ impl std::fmt::Debug for Call {
                 .field("path", path)
                 .finish(),
             Call::GitAdd { paths } => f.debug_struct("GitAdd").field("paths", paths).finish(),
+            Call::GitInit => f.write_str("GitInit"),
             Call::GitCommit { message } => f
                 .debug_struct("GitCommit")
                 .field("message_len", &message.len())
@@ -469,12 +477,14 @@ impl Call {
             | Call::ListPanes
             | Call::ReadPane { .. }
             | Call::GitStatus
+            | Call::GitInit
             | Call::GitCommitReauthor
             | Call::GitFetch
             | Call::GitPull
             | Call::GitPush
             | Call::Github(_)
-            | Call::MemoryNote(_)) => other,
+            | Call::MemoryNote(_)
+            | Call::BoardRead) => other,
         }
     }
 
@@ -486,6 +496,7 @@ impl Call {
             Call::Github(call) => call.name(),
             Call::IssueDraft(_) => "gh_issue_draft",
             Call::MemoryNote(_) => "memory_note",
+            Call::BoardRead => "board_read",
             Call::FindDir { .. } => "find_dir",
             Call::ListDir { .. } => "list_dir",
             Call::ReadFile { .. } => "read_file",
@@ -504,6 +515,7 @@ impl Call {
             Call::GitDiff { .. } => "git_diff",
             Call::GitLog { .. } => "git_log",
             Call::GitAdd { .. } => "git_add",
+            Call::GitInit => "git_init",
             Call::GitCommit { .. } => "git_commit",
             Call::GitIdentitySet { .. } => "git_identity_set",
             Call::GitCommitReauthor => "git_commit_reauthor",
@@ -551,7 +563,10 @@ impl Call {
     /// Whether the call is an add or a commit (#986): the git writes a
     /// worker may have, under the Git and Git write rows, asking every time.
     pub fn is_git_stage(&self) -> bool {
-        matches!(self, Call::GitAdd { .. } | Call::GitCommit { .. })
+        matches!(
+            self,
+            Call::GitAdd { .. } | Call::GitCommit { .. } | Call::GitInit
+        )
     }
 
     /// Whether the call belongs to the GitWrite family itself (the identity
@@ -602,12 +617,15 @@ impl Call {
             | Call::CreateDir { path }
             | Call::WriteFile { path, .. }
             | Call::EditFile { path, .. } => Cow::Borrowed(path),
-            Call::ProposeBatch | Call::GitStatus | Call::ListPanes => Cow::Borrowed(""),
+            Call::ProposeBatch | Call::GitStatus | Call::ListPanes | Call::BoardRead => {
+                Cow::Borrowed("")
+            }
             Call::GitDiff { path, .. } | Call::GitLog { path, .. } => {
                 Cow::Borrowed(path.as_deref().unwrap_or_default())
             }
             Call::ReadPane { pane, .. } => Cow::Owned(pane.to_string()),
             Call::GitAdd { paths } => Cow::Owned(paths.join(" ")),
+            Call::GitInit => Cow::Borrowed("."),
             Call::GitCommit { message } => Cow::Borrowed(message),
             Call::GitIdentitySet { name, email } => Cow::Owned(format!("{name} <{email}>")),
             Call::GitCommitReauthor => Cow::Borrowed("HEAD"),
@@ -761,9 +779,13 @@ const fn id(name: &'static str, required: bool) -> ArgDef {
     }
 }
 
+/// The summary of a `git_init` that made the repository: the chat then looks
+/// at its folder again before the next message.
+pub const GIT_INIT_DONE: &str = "git init";
+
 /// The built-ins in offer order. `Access::Read` is only a classification,
 /// not an approval rule: see [`Access`].
-const BUILT_INS: [ToolDef; 39] = [
+const BUILT_INS: [ToolDef; 41] = [
     ToolDef {
         name: "find_dir",
         description: "Find directories under the user's home whose name contains the query. Names that look like secrets are left out and the result says so.",
@@ -983,6 +1005,13 @@ const BUILT_INS: [ToolDef; 39] = [
         ],
     },
     ToolDef {
+        name: "git_init",
+        description: "Create a git repository in the chat's folder, when it has none, so git_add and git_commit work there; no terminal pane is needed. It takes no argument: no hooks are installed and the branch is the user's init.defaultBranch, else main. The user approves it. Refused when the folder is already in a repository (a linked worktree too) or is too broad (home, /).",
+        access: Access::Write,
+        family: Family::GitStage,
+        args: &[],
+    },
+    ToolDef {
         name: "git_add",
         description: "Stage files of the repository at the chat's root for a commit. `paths` are root-relative files or folders (at most 64); a folder or `.` never stages files that look like secrets, and a secret name or a path inside `.git` is refused. The user approves every add. Refused while a batch is staged: propose_batch first.",
         access: Access::Write,
@@ -1120,6 +1149,15 @@ const BUILT_INS: [ToolDef; 39] = [
         access: Access::Read,
         family: Family::IssueDraft,
         args: issue_draft::ARGS,
+    },
+    ToolDef {
+        name: "board_read",
+        description: "Read the task board of this project: tasks with their state, \
+                      notes, branches, dependencies, what is blocked and the live agents \
+                      of each task. Read only: it creates, changes and starts nothing.",
+        access: Access::Read,
+        family: Family::Board,
+        args: &[],
     },
     ToolDef {
         name: "memory_note",
@@ -1416,6 +1454,9 @@ fn parse_built_in(name: &str, args: &Value, set: FamilySet) -> Result<Call, Tool
     if def.family == Family::IssueDraft {
         return Ok(Call::IssueDraft(issue_draft::parse(&parsed)?));
     }
+    if def.family == Family::Board {
+        return Ok(Call::BoardRead);
+    }
     if def.family == Family::Memory {
         return Ok(Call::MemoryNote(memory_note::parse(&parsed)?));
     }
@@ -1507,6 +1548,7 @@ fn parse_built_in(name: &str, args: &Value, set: FamilySet) -> Result<Call, Tool
             },
         }),
         "git_commit" => Ok(Call::GitCommit { message: text }),
+        "git_init" => Ok(Call::GitInit),
         "git_commit_reauthor" => Ok(Call::GitCommitReauthor),
         "git_fetch" => Ok(Call::GitFetch),
         "git_pull" => Ok(Call::GitPull),
@@ -3225,6 +3267,7 @@ mod tests {
             "git_status",
             "git_diff",
             "git_log",
+            "git_init",
             "git_add",
             "git_commit",
             "git_branch_delete",

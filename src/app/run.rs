@@ -853,6 +853,26 @@ impl App {
                 why: None,
                 notice: None,
             }),
+            ApprovalAsk::Board { read, .. } => read.as_ref().map(|(name, board)| {
+                let plural = if board.tasks == 1 { "" } else { "s" };
+                let count = if board.shown < board.tasks {
+                    format!("{} of {} tasks", board.shown, board.tasks)
+                } else {
+                    format!("{} task{plural}", board.tasks)
+                };
+                ApprovalPrompt {
+                    whole_command: false,
+                    target: "send the task board to the engine".to_owned(),
+                    command: format!(
+                        "{name}: {count}: titles, notes, states, branches, \
+                         PR numbers, dependencies, live agents"
+                    ),
+                    keys: PANES_KEYS,
+                    armed,
+                    why: None,
+                    notice: None,
+                }
+            }),
             // The repository was read from `origin` and checked by the host.
             ApprovalAsk::GithubRead {
                 repo,
@@ -913,6 +933,32 @@ impl App {
                     ),
                     None => format!("git add {paths}"),
                 },
+                keys: EXTERNAL_KEYS,
+                armed,
+                why: None,
+                notice: None,
+            }),
+            // The host made the folder and the branch one clean line each.
+            ApprovalAsk::GitInit {
+                folder,
+                branch,
+                worker,
+                dotfiles,
+                ..
+            } => Some(ApprovalPrompt {
+                whole_command: false,
+                target: worker_target(
+                    worker.as_ref().map(|(_, label)| label.as_str()),
+                    "create a git repository (no hooks)",
+                ),
+                command: format!(
+                    "git init {folder} (branch {branch}{})",
+                    if *dotfiles {
+                        "; apart from the dotfiles repository in your home"
+                    } else {
+                        ""
+                    }
+                ),
                 keys: EXTERNAL_KEYS,
                 armed,
                 why: None,

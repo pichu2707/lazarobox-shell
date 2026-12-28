@@ -2610,8 +2610,9 @@ async fn a_repository_that_is_gone_is_a_git_ready_hint_for_the_user() {
     for (out, asks) in all_three(&r).await {
         assert_hint(&out, "git_ready");
         assert_user_fix(&out);
-        assert!(out.text.contains("location is not available"), "{out:?}");
-        assert!(fix_of(&out).contains("ordinary git repository"), "{out:?}");
+        assert!(out.text.contains("not a git repository"), "{out:?}");
+        let fix = fix_of(&out);
+        assert!(fix.contains("git_init") && fix.contains("/cd"), "{out:?}");
         assert!(asks.asked().is_empty());
     }
 }

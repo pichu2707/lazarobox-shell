@@ -458,32 +458,16 @@ pub async fn open(ctx: &Ctx, read: Read<'_>) -> Result<Repo, Fault> {
 /// value wins); `git config` only reads, and the values are validated by
 /// [`Identity::new`] before they go anywhere.
 async fn config(ctx: &Ctx, read: Read<'_>) -> Result<(Result<Identity, GitError>, String), Fault> {
-    // PATH goes through the same filter as a jailed run's (no project entry).
-    let mut env: Vec<(OsString, OsString)> = scrub(read, &ctx.root, &ctx.scratch_parent)
-        .into_iter()
-        .filter(|(name, _)| name == "PATH")
-        .collect();
-    env.extend(
-        ["HOME", "XDG_CONFIG_HOME"]
-            .iter()
-            .filter_map(|n| read(n).map(|v| (OsString::from(n), v))),
-    );
-    env.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
-    env.push(("GIT_TERMINAL_PROMPT".into(), "0".into()));
-    let done = spawn_core(Run {
-        program: ctx.git.clone(),
-        argv: [
+    let done = on_host(
+        ctx,
+        read,
+        &[
             "config",
             "-z",
             "--get-regexp",
             "^(user\\.name|user\\.email|core\\.hookspath)$",
-        ]
-        .map(OsString::from)
-        .to_vec(),
-        cwd: ctx.root.clone(),
-        env,
-        timeout: ctx.timeout,
-    })
+        ],
+    )
     .await?;
     // Exit 1 is "no such key": an unset identity, not a failure. Any other
     // end, a timeout or a cut capture would be read as "unset": refuse it.
@@ -504,6 +488,80 @@ async fn config(ctx: &Ctx, read: Read<'_>) -> Result<(Result<Identity, GitError>
         }
     }
     Ok((Identity::read(&name, &email), hooks))
+}
+
+/// Runs git in the root outside the jail, with the user's global config and
+/// nothing else of the environment.
+async fn on_host(ctx: &Ctx, read: Read<'_>, args: &[&str]) -> Result<Done, Fault> {
+    // PATH goes through the same filter as a jailed run's (no project entry).
+    let mut env: Vec<(OsString, OsString)> = scrub(read, &ctx.root, &ctx.scratch_parent)
+        .into_iter()
+        .filter(|(name, _)| name == "PATH")
+        .collect();
+    env.extend(
+        ["HOME", "XDG_CONFIG_HOME"]
+            .iter()
+            .filter_map(|n| read(n).map(|v| (OsString::from(n), v))),
+    );
+    env.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
+    env.push(("GIT_TERMINAL_PROMPT".into(), "0".into()));
+    Ok(spawn_core(Run {
+        program: ctx.git.clone(),
+        argv: args.iter().map(OsString::from).collect(),
+        cwd: ctx.root.clone(),
+        env,
+        timeout: ctx.timeout,
+    })
+    .await?)
+}
+
+/// The branch a new repository starts on: the user's `init.defaultBranch`,
+/// else `main`.
+pub async fn default_branch(ctx: &Ctx, read: Read<'_>) -> Result<String, Fault> {
+    let done = on_host(ctx, read, &["config", "--get", "init.defaultBranch"]).await?;
+    let ended = &done.ended;
+    if !matches!(ended.exit, Some(0 | 1)) || ended.timed_out || done.capture.truncated() {
+        return Err(Fault::Preflight);
+    }
+    let name = String::from_utf8_lossy(&done.capture.bytes())
+        .trim()
+        .to_owned();
+    Ok(if name.is_empty() {
+        "main".to_owned()
+    } else {
+        name
+    })
+}
+
+/// Whether git takes `name` as a new branch name, as it is written.
+pub async fn valid_branch(ctx: &Ctx, read: Read<'_>, name: &str) -> Result<bool, Fault> {
+    if name.starts_with('-') || name == "HEAD" {
+        return Ok(false);
+    }
+    let done = on_host(ctx, read, &["check-ref-format", "--branch", name]).await?;
+    // `@{-1}` and the like are expanded, so the answer is not the name.
+    Ok(done.ended.exit == Some(0) && done.capture.bytes().trim_ascii_end() == name.as_bytes())
+}
+
+/// `git init` in the root, outside the jail. No template installs a hook, and
+/// no hooks folder of the user's config runs one: `init` updates refs, so a
+/// relative `core.hooksPath` would run a file of this very folder. Git 2.54
+/// and later also runs hooks named in the config (`hook.<name>.command`),
+/// which may not obey `core.hooksPath`; they can only be turned off one name
+/// at a time, so those of the user's own config are left as they are.
+pub async fn init(ctx: &Ctx, read: Read<'_>, branch: &str) -> Result<Done, Fault> {
+    let branch = format!("--initial-branch={branch}");
+    let args = [
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "core.fsmonitor=false",
+        "init",
+        "-q",
+        "--template=",
+        &branch,
+    ];
+    on_host(ctx, read, &args).await
 }
 
 /// What `origin_url` found in the repository's own config.

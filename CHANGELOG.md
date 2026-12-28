@@ -13,6 +13,8 @@ baseline.
 ### Added
 
 - **A model for each orchestrator role.** The **ODD + RDD roles** section of the Models tab now has `coordinator`, `implement-code`, `implement-simple`, one row per review lens, `refuter` and `corrector` next to the judges, and `Set all ODD + RDD roles` sets all of them. They are new optional `[ai.tasks.<role>]` tables: without one, a role runs as before. A role whose model cannot run, or that local only forbids, says so and runs on its task's model, but never from a local model to a cloud one (an Ollama cloud model under any name is one) or from one cloud provider to another: then it stops and names both models. The Models tab now scrolls. An earlier build reports the new tables as unknown keys and ignores them.
+- **The chat can create a repository (`git_init`, #1085).** With Git write on, the model can create a repository in the chat's folder without a terminal pane. lazarobox runs it itself with an empty template and `core.hooksPath` turned off, so no hook is installed or run, on your `init.defaultBranch` or `main`, after you approve it. It is refused when the folder is already in a repository (a bare one too), has a `.git` that is a link or no complete repository, is too broad or outside your home, or your `init.defaultBranch` is not a valid branch name. `git_add` and `git_commit` work in the same turn, and the next message refreshes the chat's project line. Where a git tool finds no repository, it now names `git_init`. If git fails, nothing is deleted and the answer says what is left. Hooks named in your own git config (git 2.54 or later) may still run.
+- **A chat can read the task board.** With the new **Board** switch of the Tools tab (`board = true` in `[ai.tools]`, off by default), the `board_read` tool gives a chat the tasks of its folder's board: state, notes, branch, dependencies, what is blocked and the agents of each. It only reads, works with the board closed, asks first on a cloud engine (an Ollama `*-cloud` model gets it unasked until the conversation reads GitHub text, as with files), and leaves auto-run as it was: task text is marked as untrusted data, as the text of a project file is. Workers and the coordinator never get it (#929).
 
 ### Changed
 
@@ -22,6 +24,7 @@ baseline.
 
 ### Fixed
 
+- **A linked tasks file is refused in a git repository too.** A `.lzr` or `.lzr/tasks.json` that is a link, which a cloned repository can carry, led the task board to another project's tasks. It is now refused on the panel and in the chat. **If you linked `.lzr` on purpose, the board stops opening:** replace the link with a real folder; the notice names the link and where the tasks are (#929).
 - **Closing the terminal no longer ends with an input/output error.** When something redrew between the close and the moment it was noticed, lazarobox finished its quit work but printed `Error: ... Input/output error` and exited with 1; it now exits with 0.
 - **The fix of a failed fetch or pull is readable whole.** The row of a network failure of `git_fetch` or `git_pull` was cut at 120 characters, mid-fix.
 - **A command stopped just as it starts is stopped cleanly.** A SIGTERM, SIGINT or SIGHUP that reached the Linux sandbox helper before it was ready to pass it on ended the helper instead of the program; it now waits until the helper can.

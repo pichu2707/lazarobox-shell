@@ -25,7 +25,7 @@ pub const PATH_MAX: usize = 256;
 
 /// The family names a loadout may use. `Orchestra` and `Clarify` have no name:
 /// a loadout never caps them.
-const FAMILIES: [(&str, FamilySet); 10] = [
+const FAMILIES: [(&str, FamilySet); 11] = [
     ("read", FamilySet::EMPTY.with(Family::Read)),
     ("search", FamilySet::EMPTY.with(Family::Search)),
     ("write", FamilySet::EMPTY.with(Family::Write)),
@@ -35,6 +35,7 @@ const FAMILIES: [(&str, FamilySet); 10] = [
     ("github", FamilySet::EMPTY.with(Family::Github)),
     ("issue_draft", FamilySet::EMPTY.with(Family::IssueDraft)),
     ("memory", FamilySet::EMPTY.with(Family::Memory)),
+    ("board", FamilySet::EMPTY.with(Family::Board)),
     (
         "pane",
         FamilySet::EMPTY.with(Family::Pane).with(Family::PaneRead),

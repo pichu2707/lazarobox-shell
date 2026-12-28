@@ -155,7 +155,7 @@ const MODELS_ORDER: [&str; 22] = [
     "Local only",
 ];
 
-const TOOLS_ORDER: [&str; 10] = [
+const TOOLS_ORDER: [&str; 11] = [
     "Tools",
     "Search",
     "Write",
@@ -164,6 +164,7 @@ const TOOLS_ORDER: [&str; 10] = [
     "Git write",
     "GitHub",
     "Issue draft",
+    "Board",
     "Approval",
     "Orchestrator",
 ];
@@ -402,6 +403,7 @@ fn the_ai_section_lists_the_task_rows_and_the_static_rows_with_their_values() {
             "Git write=off",
             "GitHub=off",
             "Issue draft=on",
+            "Board=off",
             "Approval=ask",
             "Orchestrator=off",
             "Profile=programmer",
