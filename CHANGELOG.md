@@ -16,6 +16,7 @@ baseline.
 
 ### Fixed
 
+- **A command stopped just as it starts is stopped cleanly.** A SIGTERM, SIGINT or SIGHUP that reached the Linux sandbox helper before it was ready to pass it on ended the helper instead of the program; it now waits until the helper can.
 - **`go run` works a second time on unchanged code (#1142).** Since Go 1.24 the second run started the program from the build cache, which a command may write and never execute, and failed with `permission denied`. Each run of `go` now links the program again into its own temporary folder, reusing the compiled packages.
 - **A long output with a secret at a certain place made the command fail.** `run_command` with more than 32 KiB of output could panic when the name of a secret fell before the first 4 KiB and its value after them.
 - **`run_command` runs the programs of Homebrew on Linux.** `npm`, `pnpm`, `yarn`, `go`, `pytest` and `python3` installed with it were refused as "not in a place the sandbox can grant" (or, `python3`, as outside the system paths). The command now gets the formula or global package of the program and of its interpreter, and reads the libraries it names; the prefix is never granted whole and nothing in it is writable. The refusal that remains names the program and says what to do.

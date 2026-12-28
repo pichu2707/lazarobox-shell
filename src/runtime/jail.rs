@@ -334,7 +334,10 @@ mod imp {
         // The program's wait status, told by the PID 1: it cannot end by a
         // signal itself, so its own exit cannot carry one.
         let [read, write] = pipe()?;
-        enter_namespaces(read, write)?;
+        // A signal to relay that arrives before the handler is there waits for
+        // it, instead of ending the helper.
+        let mask = hold_relayed();
+        enter_namespaces(read, write, &mask)?;
         mount_proc(data).map_err(|e| denied("proc (a private one needs Linux 5.8)", &e))?;
         if command.is_some() {
             trial_mount()?;
@@ -377,8 +380,11 @@ mod imp {
         // SAFETY: the process has one thread, so the child may go on freely.
         match unsafe { libc::fork() } {
             -1 => Err(denied("fork", &std::io::Error::last_os_error())),
-            0 => Ok(()),
-            program => relay_exit(program, Relay::Tell(write)),
+            0 => {
+                set_mask(&mask);
+                Ok(())
+            }
+            program => relay_exit(program, Relay::Tell(write), &mask),
         }
     }
 
@@ -398,7 +404,11 @@ mod imp {
     /// exec'd later keeps no capability: a helper run as root is refused,
     /// since the identity map would keep its capabilities inside the
     /// namespace.
-    fn enter_namespaces(read: libc::c_int, write: libc::c_int) -> Result<(), String> {
+    fn enter_namespaces(
+        read: libc::c_int,
+        write: libc::c_int,
+        mask: &libc::sigset_t,
+    ) -> Result<(), String> {
         // SAFETY: plain syscalls; the helper is single-threaded here.
         let (uid, gid, real_uid) = unsafe { (libc::geteuid(), libc::getegid(), libc::getuid()) };
         if uid == 0 || real_uid == 0 {
@@ -448,7 +458,7 @@ mod imp {
                 unsafe { libc::close(ends[0]) };
                 // SAFETY: closes the descriptor this process owns.
                 unsafe { libc::close(write) };
-                relay_exit(child, Relay::Hear(read))
+                relay_exit(child, Relay::Hear(read), mask)
             }
         }
     }
@@ -693,10 +703,32 @@ mod imp {
         Tell(libc::c_int),
     }
 
+    /// Blocks the signals [`relay_exit`] forwards and returns the mask of
+    /// before.
+    fn hold_relayed() -> libc::sigset_t {
+        // SAFETY: both sets are initialized before they are read, and these
+        // calls cannot fail with these arguments.
+        unsafe {
+            let mut held: libc::sigset_t = std::mem::zeroed();
+            let mut before: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut held);
+            for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+                libc::sigaddset(&mut held, sig);
+            }
+            libc::sigprocmask(libc::SIG_BLOCK, &held, &mut before);
+            before
+        }
+    }
+
+    fn set_mask(mask: &libc::sigset_t) {
+        // SAFETY: a set the kernel filled, in a process with one thread.
+        unsafe { libc::sigprocmask(libc::SIG_SETMASK, mask, std::ptr::null_mut()) };
+    }
+
     /// Waits for `child` and ends as it ended: its exit code, or the same
     /// signal (see [`Relay`]). Forwards SIGTERM, SIGINT and SIGHUP meanwhile,
     /// and reaps whatever else is left to it. Never returns.
-    fn relay_exit(child: libc::pid_t, relay: Relay) -> ! {
+    fn relay_exit(child: libc::pid_t, relay: Relay, mask: &libc::sigset_t) -> ! {
         CHILD.store(child, std::sync::atomic::Ordering::Relaxed);
         for (sig, handler) in [
             (libc::SIGTERM, forward as extern "C" fn(libc::c_int)),
@@ -707,6 +739,7 @@ mod imp {
             // SAFETY: the handlers only call async-signal-safe functions.
             unsafe { libc::signal(sig, handler as libc::sighandler_t) };
         }
+        set_mask(mask);
         let mut status = 0;
         loop {
             // SAFETY: `status` is a valid int that outlives the call.

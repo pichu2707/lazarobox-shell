@@ -1362,6 +1362,129 @@ fn a_sigterm_the_program_ignores_ends_it_with_a_kill_after_a_short_grace() {
     assert!(took < std::time::Duration::from_secs(6), "{took:?}");
 }
 
+/// The bits of one signal set of `/proc/<pid>/status`, by its field name.
+fn signal_set(pid: libc::pid_t, field: &str) -> u64 {
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+    let line = status.lines().find_map(|line| line.strip_prefix(field));
+    u64::from_str_radix(line.expect(field).trim(), 16).unwrap()
+}
+
+fn wait_for_stop(pid: libc::pid_t) -> libc::c_int {
+    let mut status = 0;
+    // SAFETY: `status` is a valid int that outlives the call.
+    let got = unsafe { libc::waitpid(pid, &mut status, libc::__WALL) };
+    assert_eq!(got, pid, "{}", std::io::Error::last_os_error());
+    assert!(libc::WIFSTOPPED(status), "not stopped: {status:#x}");
+    status
+}
+
+fn trace(request: libc::c_uint, pid: libc::pid_t, data: usize) {
+    // SAFETY: these requests take no address and a plain value as data.
+    let done = unsafe { libc::ptrace(request, pid, 0usize, data) };
+    assert_eq!(
+        done,
+        0,
+        "ptrace {request}: {}",
+        std::io::Error::last_os_error()
+    );
+}
+
+// The signal is sent while the helper is held right after its fork, the moment
+// a loaded machine may leave it in: it must not arrive before it is caught.
+#[test]
+fn a_sigterm_right_after_the_fork_waits_for_the_helpers_handler() {
+    use std::os::unix::process::CommandExt;
+
+    if !private_proc_available() {
+        return;
+    }
+    let spec = job("/bin/true", &[], |spec| spec.private_proc = true);
+    let mut command = Command::new(env!("CARGO_BIN_EXE_lazarobox-shell"));
+    command
+        .args(spec.render())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // SAFETY: `ptrace` is a plain system call.
+    unsafe {
+        command.pre_exec(|| match libc::ptrace(libc::PTRACE_TRACEME) {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        });
+    }
+    let mut helper = command.spawn().expect("the helper starts");
+    let pid = helper.id() as libc::pid_t;
+    // It stops at its exec.
+    wait_for_stop(pid);
+    let options = libc::PTRACE_O_TRACEFORK | libc::PTRACE_O_EXITKILL;
+    trace(libc::PTRACE_SETOPTIONS, pid, options as usize);
+    trace(libc::PTRACE_CONT, pid, 0);
+    let status = wait_for_stop(pid);
+    assert_eq!(status >> 16, libc::PTRACE_EVENT_FORK, "{status:#x}");
+    let mut child: libc::c_ulong = 0;
+    // SAFETY: the data points to an integer that outlives the call.
+    let done = unsafe { libc::ptrace(libc::PTRACE_GETEVENTMSG, pid, 0usize, &mut child) };
+    assert_eq!(done, 0);
+    let child = child as libc::pid_t;
+    wait_for_stop(child);
+    // SAFETY: a plain signal to the helper this test started.
+    unsafe { libc::kill(pid, libc::SIGTERM) };
+    trace(libc::PTRACE_DETACH, child, 0);
+    trace(libc::PTRACE_CONT, pid, 0);
+    // The next stops are the signals about to be delivered to it.
+    loop {
+        let sig = libc::WSTOPSIG(wait_for_stop(pid));
+        if sig == libc::SIGTERM {
+            break;
+        }
+        trace(libc::PTRACE_CONT, pid, sig as usize);
+    }
+    let caught = signal_set(pid, "SigCgt:") & (1 << (libc::SIGTERM - 1)) != 0;
+    trace(libc::PTRACE_DETACH, pid, libc::SIGTERM as usize);
+    helper.wait().unwrap();
+    assert!(caught, "SIGTERM reaches the helper before its handler");
+}
+
+// What the helper does to its own signals is not handed to the program.
+#[test]
+fn the_program_in_the_namespace_gets_the_signals_the_helper_was_given() {
+    use std::os::unix::process::CommandExt;
+
+    if !private_proc_available() {
+        return;
+    }
+    let Some(python) = fs::canonicalize("/usr/bin/python3").ok() else {
+        eprintln!("skipped: /usr/bin/python3 is not installed");
+        return;
+    };
+    let body = "import signal\n\
+        print(sorted(int(s) for s in signal.pthread_sigmask(signal.SIG_BLOCK, [])))\n\
+        print([signal.getsignal(s) == signal.SIG_DFL for s in (signal.SIGTERM, signal.SIGHUP)])\n";
+    let spec = job(python.to_str().unwrap(), &["-S", "-c", body], |spec| {
+        spec.private_proc = true;
+    });
+    let mut command = Command::new(env!("CARGO_BIN_EXE_lazarobox-shell"));
+    command.args(spec.render()).stdin(Stdio::null());
+    // SAFETY: the set is initialized before it is used; only async-signal-safe
+    // calls run.
+    unsafe {
+        command.pre_exec(|| {
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            libc::sigaddset(&mut set, libc::SIGUSR2);
+            libc::pthread_sigmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
+            Ok(())
+        });
+    }
+    let out = command.output().expect("the helper starts");
+    assert_eq!(
+        stdout(&out),
+        format!("[{}]\n[True, True]\n", libc::SIGUSR2),
+        "{}",
+        stderr(&out)
+    );
+}
+
 // `run_command` starts the helper with `fchdir` on the folder it holds open:
 // the jail keeps that folder, and its rules apply there as anywhere below the
 // root, also when the folder was renamed meanwhile.
