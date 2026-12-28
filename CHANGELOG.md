@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Fixed
+
+- **An Ollama cloud model under another name is treated as one.** The idle memory summary gives it the budget of a cloud model.
+
 ## [1.69.0] - 2026-12-28
 
 ### Added

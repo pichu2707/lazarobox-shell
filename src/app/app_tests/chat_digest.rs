@@ -490,3 +490,32 @@ fn the_end_of_a_digest_draws_the_open_board_again() {
     assert_eq!((before, a.agent_spent(chat).tokens), (None, Some(707)));
     assert!(a.take_dirty());
 }
+
+/// An ollama chat on `m`, which the daemon lists as remote or not.
+fn listed(cloud: bool) -> App {
+    let mut a = with_root(app("ollama", true));
+    let mut found = a.engines.clone().unwrap();
+    found.model_facts = vec![crate::core::ai::ModelFacts {
+        engine: "ollama",
+        name: "m".into(),
+        params: None,
+        digest: None,
+        tools: Default::default(),
+        window: None,
+        cloud,
+    }];
+    a.update(AppEvent::EnginesDetected(found));
+    a
+}
+
+// A cloud model copied to another name gets the budget of a cloud one. With
+// no known window a local digest is skipped; a cloud one goes out.
+#[test]
+fn a_renamed_cloud_model_digests_as_a_cloud_one() {
+    let mut a = listed(true);
+    until_digest(&mut a);
+    let mut a = listed(false);
+    exchange(&mut a, 600);
+    let (second, _) = exchange(&mut a, 600);
+    assert_eq!(digest_of(&second), None, "a plain local model is as before");
+}

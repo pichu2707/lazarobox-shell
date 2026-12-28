@@ -4,7 +4,7 @@
 //! pipeline as every summary.
 
 use super::*;
-use crate::core::ai::{chat::engine::Availability, window::ollama_num_ctx};
+use crate::core::ai::{chat::engine::Availability, guard, window::ollama_num_ctx};
 
 impl App {
     /// A turn of chat `id` ended well: asks for a digest run when one is due,
@@ -18,10 +18,13 @@ impl App {
         let ready = self.side_availability(id);
         let window = self.side_window(&ready);
         let busy = self.server_busy(id, &ready);
+        let remote = matches!(&ready, Availability::Ready { engine, model }
+            if guard::is_cloud(engine, model.as_deref(), self.engines.as_ref()));
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
             return Vec::new();
         };
         chat.set_digest_window(window);
+        chat.set_digest_remote(remote);
         chat.set_server_busy(busy);
         let Some((turn, request)) = chat.begin_digest(&ready) else {
             return Vec::new();
