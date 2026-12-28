@@ -1609,7 +1609,7 @@ fn ollama_offers_only_the_families_of_the_request() {
 
 // Spec (github-tools, Availability, Off by default; V.3): with the toggle off
 // a request is the legacy one. The body of the 0.18.0 set carries no GitHub
-// word anywhere, and adding the family changes the `tools` list by the three
+// word anywhere, and adding the family changes the `tools` list by the five
 // `gh_` entries and nothing else in the body.
 #[test]
 fn the_body_with_the_github_toggle_off_is_the_legacy_body() {
@@ -1633,9 +1633,9 @@ fn the_body_with_the_github_toggle_off_is_the_legacy_body() {
     let is_gh = |t: &Value| t["function"]["name"].as_str().unwrap().starts_with("gh_");
     let mut rest = on.clone();
     let tools = rest["tools"].as_array_mut().unwrap();
-    assert_eq!(tools.iter().filter(|t| is_gh(t)).count(), 4);
+    assert_eq!(tools.iter().filter(|t| is_gh(t)).count(), 5);
     tools.retain(|t| !is_gh(t));
-    assert_eq!(rest, off, "only the four gh_ tools differ");
+    assert_eq!(rest, off, "only the five gh_ tools differ");
 }
 
 // T.6: with nothing to offer, the `tools` key is left out of the body rather

@@ -255,7 +255,7 @@ fn no_login(split: &Split, stderr: &str) -> Option<String> {
     if split.ended.exit == Some(4) {
         return Some(LOGGED_OUT.to_owned());
     }
-    auth_failure(stderr)
+    auth_failure(stderr, false)
         .or_else(|| (stderr.contains("gh auth login")).then(|| LOGGED_OUT.to_owned()))
 }
 

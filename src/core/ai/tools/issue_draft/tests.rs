@@ -238,6 +238,7 @@ fn with_every_family_on_only_the_named_writes_exist() {
             "gh_issue_view",
             "gh_pr_view",
             "gh_project_list",
+            "gh_project_item_list",
             "gh_issue_comment",
             "gh_pr_create",
             "gh_issue_draft"

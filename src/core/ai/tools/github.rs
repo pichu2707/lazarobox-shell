@@ -37,6 +37,9 @@ const NUMBER: ArgDef = arg(
     true,
 );
 
+/// Another repository than `origin`, only for the reads of issues.
+const REPO: ArgDef = arg("repo", ArgKind::Str { max: 140 }, false);
+
 pub const LIST_ARGS: &[ArgDef] = &[
     arg("state", ArgKind::Str { max: MAX_ARG_BYTES }, false),
     arg(
@@ -47,34 +50,62 @@ pub const LIST_ARGS: &[ArgDef] = &[
         },
         false,
     ),
+    REPO,
 ];
-pub const ISSUE_ARGS: &[ArgDef] = &[NUMBER, arg("comments", ArgKind::Bool, false)];
+pub const ISSUE_ARGS: &[ArgDef] = &[NUMBER, arg("comments", ArgKind::Bool, false), REPO];
 pub const PR_ARGS: &[ArgDef] = &[NUMBER];
 pub const PROJECT_LIST_ARGS: &[ArgDef] = &[arg("owner", ArgKind::Str { max: 64 }, false)];
+
+pub const PROJECT_ITEM_ARGS: &[ArgDef] = &[
+    NUMBER,
+    arg("owner", ArgKind::Str { max: 64 }, false),
+    arg(
+        "limit",
+        ArgKind::Int {
+            min: 1,
+            max: ITEMS_MAX,
+        },
+        false,
+    ),
+];
+
+/// The most items one `gh_project_item_list` returns (one page of the API),
+/// and its default.
+const ITEMS_MAX: i64 = 100;
+const ITEMS_DEFAULT: u8 = 30;
 
 /// The most projects one `gh_project_list` shows; the read asks for one more.
 pub const PROJECT_LIST_MAX: usize = 30;
 
-/// The login of a GitHub user or organization, checked character by
-/// character: ASCII letters, digits and hyphens, at most 39, no leading
-/// hyphen. It lives in a fixed buffer, so a call stays `Copy` and a login
-/// cannot be told apart from an option.
+/// A checked name of at most `N` ASCII characters. It lives in a fixed
+/// buffer, so a call stays `Copy`.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub struct Owner {
-    buf: [u8; 39],
+pub struct Name<const N: usize> {
+    buf: [u8; N],
     len: u8,
 }
 
+/// The login of a GitHub user or organization, checked character by
+/// character: ASCII letters, digits and hyphens, at most 39, no leading
+/// hyphen, so it cannot be taken for an option.
+pub type Owner = Name<39>;
+
 impl Owner {
     pub fn new(login: &str) -> Option<Self> {
-        if !valid(login, 39, false) {
+        Self::checked(login, false)
+    }
+}
+
+impl<const N: usize> Name<N> {
+    fn checked(name: &str, dots: bool) -> Option<Self> {
+        if !valid(name, N, dots) {
             return None;
         }
-        let mut buf = [0; 39];
-        buf[..login.len()].copy_from_slice(login.as_bytes());
+        let mut buf = [0; N];
+        buf[..name.len()].copy_from_slice(name.as_bytes());
         Some(Self {
             buf,
-            len: login.len() as u8,
+            len: name.len() as u8,
         })
     }
 
@@ -83,15 +114,42 @@ impl Owner {
     }
 }
 
-impl fmt::Display for Owner {
+impl<const N: usize> fmt::Display for Name<N> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
 }
 
-impl fmt::Debug for Owner {
+impl<const N: usize> fmt::Debug for Name<N> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:?}", self.as_str())
+    }
+}
+
+/// A repository the model named: `owner/name` and no host, path or option.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Repo {
+    owner: Owner,
+    name: Name<100>,
+}
+
+impl Repo {
+    pub fn new(text: &str) -> Option<Self> {
+        let (owner, name) = text.split_once('/')?;
+        // `gh` drops a final `.git`: it would read another name than the shown.
+        if name.to_ascii_lowercase().ends_with(".git") {
+            return None;
+        }
+        Some(Self {
+            owner: Owner::new(owner)?,
+            name: Name::checked(name, true)?,
+        })
+    }
+}
+
+impl fmt::Display for Repo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.owner, self.name)
     }
 }
 
@@ -113,17 +171,20 @@ impl State {
     }
 }
 
-/// A validated GitHub read. It holds only numbers, booleans and a closed set:
-/// nothing the model wrote as text.
+/// A validated GitHub read. It holds only numbers, booleans, a closed set and
+/// checked names. `repo` is another repository than `origin`; `None` is
+/// `origin`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum GhCall {
     IssueList {
         state: State,
         limit: u8,
+        repo: Option<Repo>,
     },
     IssueView {
         number: u32,
         comments: bool,
+        repo: Option<Repo>,
     },
     PrView {
         number: u32,
@@ -132,6 +193,17 @@ pub enum GhCall {
     ProjectList {
         owner: Option<Owner>,
     },
+    /// The items of one project of an owner, as in `ProjectList`.
+    ProjectItems {
+        number: u32,
+        owner: Option<Owner>,
+        limit: u8,
+    },
+}
+
+/// The owner of a project as a row shows it.
+fn owner_word(owner: Option<Owner>) -> String {
+    owner.map_or_else(|| "origin owner".to_owned(), |o| o.to_string())
 }
 
 impl GhCall {
@@ -141,20 +213,32 @@ impl GhCall {
             GhCall::IssueView { .. } => "gh_issue_view",
             GhCall::PrView { .. } => "gh_pr_view",
             GhCall::ProjectList { .. } => "gh_project_list",
+            GhCall::ProjectItems { .. } => "gh_project_item_list",
         }
     }
 
     /// What the call row shows. `comments` is visible, so the option is too.
     pub fn argument(&self) -> String {
+        let place = |repo: Option<Repo>| repo.map_or_else(String::new, |r| format!(" in {r}"));
         match *self {
-            GhCall::IssueList { state, limit } => format!("{} (max {limit})", state.word()),
-            GhCall::IssueView { number, comments } => {
-                format!("#{number}{}", if comments { " comments" } else { "" })
+            GhCall::IssueList { state, limit, repo } => {
+                format!("{} (max {limit}){}", state.word(), place(repo))
+            }
+            GhCall::IssueView {
+                number,
+                comments,
+                repo,
+            } => {
+                let comments = if comments { " comments" } else { "" };
+                format!("#{number}{comments}{}", place(repo))
             }
             GhCall::PrView { number } => format!("#{number}"),
-            GhCall::ProjectList { owner } => {
-                owner.map_or_else(|| "origin owner".to_owned(), |o| o.to_string())
-            }
+            GhCall::ProjectList { owner } => owner_word(owner),
+            GhCall::ProjectItems {
+                number,
+                owner,
+                limit,
+            } => format!("#{number} of {} (max {limit})", owner_word(owner)),
         }
     }
 }
@@ -165,6 +249,20 @@ pub fn parse(name: &str, args: &Value, parsed: &Parsed) -> Result<GhCall, ToolEr
     let number = || match args["number"].as_u64() {
         Some(n @ 1..=0xFFFF_FFFF) => Ok(n as u32),
         _ => Err(ToolError::WrongType),
+    };
+    let limit = |default| match parsed.get("limit") {
+        Some(ArgValue::Int(n)) => u8::try_from(*n).unwrap_or(default),
+        _ => default,
+    };
+    let owner = || match parsed.get("owner") {
+        None => Ok(None),
+        Some(ArgValue::Str(s)) => Owner::new(s).map(Some).ok_or(ToolError::WrongType),
+        Some(_) => Err(ToolError::WrongType),
+    };
+    let repo = || match parsed.get("repo") {
+        None => Ok(None),
+        Some(ArgValue::Str(s)) => Repo::new(s).map(Some).ok_or(ToolError::WrongType),
+        Some(_) => Err(ToolError::WrongType),
     };
     match name {
         "gh_issue_list" => Ok(GhCall::IssueList {
@@ -178,22 +276,20 @@ pub fn parse(name: &str, args: &Value, parsed: &Parsed) -> Result<GhCall, ToolEr
                 },
                 Some(_) => return Err(ToolError::WrongType),
             },
-            limit: match parsed.get("limit") {
-                Some(ArgValue::Int(n)) => u8::try_from(*n).unwrap_or(LIST_DEFAULT),
-                _ => LIST_DEFAULT,
-            },
+            limit: limit(LIST_DEFAULT),
+            repo: repo()?,
         }),
         "gh_issue_view" => Ok(GhCall::IssueView {
             number: number()?,
             comments: matches!(parsed.get("comments"), Some(ArgValue::Bool(true))),
+            repo: repo()?,
         }),
         "gh_pr_view" => Ok(GhCall::PrView { number: number()? }),
-        "gh_project_list" => Ok(GhCall::ProjectList {
-            owner: match parsed.get("owner") {
-                None => None,
-                Some(ArgValue::Str(s)) => Some(Owner::new(s).ok_or(ToolError::WrongType)?),
-                Some(_) => return Err(ToolError::WrongType),
-            },
+        "gh_project_list" => Ok(GhCall::ProjectList { owner: owner()? }),
+        "gh_project_item_list" => Ok(GhCall::ProjectItems {
+            number: number()?,
+            owner: owner()?,
+            limit: limit(ITEMS_DEFAULT),
         }),
         _ => Err(ToolError::UnknownTool),
     }
@@ -214,13 +310,39 @@ impl Slug {
 }
 
 impl GhCall {
+    /// The repository the call reads: the one it names, else `origin`. The
+    /// origin named in another case is still `origin`.
+    pub fn repository(&self, origin: &Slug) -> Slug {
+        let repo = match self {
+            GhCall::IssueList { repo, .. } | GhCall::IssueView { repo, .. } => *repo,
+            _ => None,
+        };
+        match repo {
+            Some(r) if !r.to_string().eq_ignore_ascii_case(&origin.to_string()) => Slug {
+                owner: r.owner.to_string(),
+                repo: r.name.to_string(),
+            },
+            _ => origin.clone(),
+        }
+    }
+
     /// The owner a project read targets: the one asked, else the one of
     /// `origin`. `None` for the repository reads.
     pub fn project_owner(&self, slug: &Slug) -> Option<Owner> {
         match *self {
-            GhCall::ProjectList { owner } => owner.or_else(|| slug.owner()),
+            GhCall::ProjectList { owner } | GhCall::ProjectItems { owner, .. } => {
+                owner.or_else(|| slug.owner())
+            }
             _ => None,
         }
+    }
+
+    /// Whether it reads Projects: it names an owner, not a repository.
+    pub fn is_project(&self) -> bool {
+        matches!(
+            self,
+            GhCall::ProjectList { .. } | GhCall::ProjectItems { .. }
+        )
     }
 }
 
@@ -316,16 +438,17 @@ pub fn slug_of(url: &str) -> Option<Slug> {
 
 pub use crate::core::ai::cloud::forwards_off_machine;
 
-const ISSUE_FIELDS: &str = "number,title,state,author,labels,body";
+const ISSUE_FIELDS: &str = "number,title,state,author,labels,body,url";
 const PR_FIELDS: &str = "number,title,state,isDraft,author,labels,body,baseRefName,headRefName,files,changedFiles,additions,deletions,statusCheckRollup";
 
-/// The exact `gh` argument vector of a call. `--repo` carries the host, so a
+/// The exact `gh` argument vector of a call on `slug`, the one of
+/// [`GhCall::repository`]. `--repo` carries the host, so a
 /// user logged in elsewhere cannot redirect it. The list asks for one more
 /// than `limit`, so "more exist" is a fact.
 pub fn argv(call: &GhCall, slug: &Slug) -> Vec<String> {
     let repo = format!("github.com/{slug}");
     match *call {
-        GhCall::IssueList { state, limit } => vec![
+        GhCall::IssueList { state, limit, .. } => vec![
             "issue".into(),
             "list".into(),
             "--repo".into(),
@@ -335,9 +458,11 @@ pub fn argv(call: &GhCall, slug: &Slug) -> Vec<String> {
             "--limit".into(),
             (u16::from(limit) + 1).to_string(),
             "--json".into(),
-            "number,title,state,author,labels,updatedAt".into(),
+            "number,title,state,author,labels,updatedAt,url".into(),
         ],
-        GhCall::IssueView { number, comments } => {
+        GhCall::IssueView {
+            number, comments, ..
+        } => {
             let fields = if comments {
                 format!("{ISSUE_FIELDS},comments")
             } else {
@@ -347,20 +472,29 @@ pub fn argv(call: &GhCall, slug: &Slug) -> Vec<String> {
         }
         GhCall::PrView { number } => view("pr", number, repo, PR_FIELDS.to_owned()),
         // No owner at all builds nothing: the caller refuses an empty vector.
-        GhCall::ProjectList { owner } => match owner.or_else(|| slug.owner()) {
-            Some(owner) => vec![
-                "project".into(),
-                "list".into(),
-                "--owner".into(),
-                owner.to_string(),
-                "--format".into(),
-                "json".into(),
-                "--limit".into(),
-                (PROJECT_LIST_MAX + 1).to_string(),
-            ],
-            None => Vec::new(),
-        },
+        GhCall::ProjectList { .. } => {
+            let limit = PROJECT_LIST_MAX + 1;
+            project(vec!["list".into()], call.project_owner(slug), limit)
+        }
+        // The reply tells how many items the project has: no need of one more.
+        GhCall::ProjectItems { number, limit, .. } => project(
+            vec!["item-list".into(), number.to_string()],
+            call.project_owner(slug),
+            limit.into(),
+        ),
     }
+}
+
+fn project(verb: Vec<String>, owner: Option<Owner>, limit: usize) -> Vec<String> {
+    let Some(owner) = owner else {
+        return Vec::new();
+    };
+    let (owner, limit) = (owner.to_string(), limit.to_string());
+    let rest = ["--owner", &owner, "--format", "json", "--limit", &limit];
+    let mut argv = vec!["project".to_owned()];
+    argv.extend(verb);
+    argv.extend(rest.map(String::from));
+    argv
 }
 
 fn view(kind: &str, number: u32, repo: String, fields: String) -> Vec<String> {

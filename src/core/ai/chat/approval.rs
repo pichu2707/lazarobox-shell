@@ -3360,10 +3360,12 @@ mod tests {
         let view = Call::Github(GhCall::IssueView {
             number: 12,
             comments: true,
+            repo: None,
         });
         let list = Call::Github(GhCall::IssueList {
             state: State::All,
             limit: 5,
+            repo: None,
         });
         assert_eq!(ask_for(&view, Locality::Local), None);
         assert_eq!(ask_for(&list, Locality::Local), None);

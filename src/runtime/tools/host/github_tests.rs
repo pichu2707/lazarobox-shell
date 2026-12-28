@@ -17,6 +17,7 @@ fn list() -> Call {
     Call::Github(GhCall::IssueList {
         state: State::Open,
         limit: 20,
+        repo: None,
     })
 }
 

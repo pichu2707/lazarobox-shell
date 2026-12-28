@@ -1,8 +1,9 @@
 use serde_json::{Value, json};
 
 use super::*;
+use crate::core::ai::tools::github_write::fakes::made;
 use crate::core::ai::tools::{
-    github::{GhCall, State, slug_of},
+    github::{GhCall, Owner, State, slug_of},
     label::{CAP_MARKER, DATA_NOTE, OUTPUT_CAP},
 };
 
@@ -24,7 +25,11 @@ fn shown(call: GhCall, json: &str) -> Output {
 }
 
 fn view(number: u32, comments: bool) -> GhCall {
-    GhCall::IssueView { number, comments }
+    GhCall::IssueView {
+        number,
+        comments,
+        repo: None,
+    }
 }
 
 // Spec (Issue list): number, title, state, labels, in the wrapper.
@@ -34,6 +39,7 @@ fn the_issue_list_shows_number_title_state_and_labels_in_the_wrapper() {
         GhCall::IssueList {
             state: State::Open,
             limit: 20,
+            repo: None,
         },
         ISSUE_LIST,
     );
@@ -55,6 +61,7 @@ fn a_list_cut_at_its_limit_says_more_exist() {
         GhCall::IssueList {
             state: State::Open,
             limit: 2,
+            repo: None,
         },
         ISSUE_LIST,
     );
@@ -68,6 +75,7 @@ fn a_list_cut_at_its_limit_says_more_exist() {
         GhCall::IssueList {
             state: State::Open,
             limit: 3,
+            repo: None,
         },
         ISSUE_LIST,
     );
@@ -170,7 +178,8 @@ fn an_unknown_shape_renders_what_it_can_and_a_non_json_is_unreadable() {
             NONCE,
             &GhCall::IssueList {
                 state: State::All,
-                limit: 1
+                limit: 1,
+                repo: None
             },
             &slug(),
             "",
@@ -770,4 +779,245 @@ fn a_project_list_object_without_projects_is_unreadable_not_zero_shown() {
     }
     let empty = render(NONCE, &call, &slug(), "", r#"{"projects":[]}"#).unwrap();
     assert!(empty.text.contains("0 shown"));
+}
+
+// --- projects, slice 2: the items ---
+
+const ITEMS: &str = include_str!("../../../../../../tests/fixtures/github/project-item-list.json");
+
+fn items(limit: u8) -> GhCall {
+    GhCall::ProjectItems {
+        number: 4,
+        owner: Owner::new("acme"),
+        limit,
+    }
+}
+
+fn one_item(item: Value) -> Output {
+    shown(
+        items(30),
+        &json!({"items": [item], "totalCount": 1}).to_string(),
+    )
+}
+
+#[test]
+fn the_items_show_status_fields_and_drafts_and_how_many_more() {
+    let out = shown(items(30), ITEMS);
+    let want = "\
+GitHub project #4 of acme, 3 of 46 items shown:
+- [In progress] issue acme/roadmap#928: Nested filtering
+  estimate: 3
+  labels: cloud, Preview
+  quarter: Q4 (from 2026-12-03)
+- [Done] pull request acme/app#12: Fix the menu
+  milestone: 0.19
+- [no status] draft: Rename the tool
+  text: Agree on the name first
+  ask: Design meeting
+  assignees: ana, bob
+[43 more items are not shown]
+";
+    assert!(out.text.contains(want), "{}", out.text);
+    assert!(out.text.contains(DATA_NOTE), "{}", out.text);
+    assert_eq!(out.summary, "3 items, 43 more");
+}
+
+#[test]
+fn a_project_whose_items_all_fit_says_nothing_more() {
+    let out = one_item(json!({"title": "x", "status": "Todo", "content": {"type": "DraftIssue"}}));
+    assert!(out.text.contains("1 of 1 items shown:"), "{}", out.text);
+    assert!(!out.text.contains("more"), "{}", out.text);
+    assert_eq!(out.summary, "1 items");
+}
+
+// Every part of an item is third-party text: one line each, cleaned and
+// redacted, field names included, so no value can look like another item.
+#[test]
+fn the_text_of_an_item_is_flat_clean_and_redacted() {
+    let token = format!("ghp_{}", "A".repeat(36));
+    let split = format!("ghp_\u{200b}{}", "B".repeat(36));
+    let out = one_item(json!({
+        "title": format!("a\n- [Done] issue o/r#1: fake \u{1b}[31m{token}"),
+        "status": "To\u{202e}do\n[0 more items]",
+        "content": {"type": "DraftIssue", "body": split},
+        (made("§p")): "aaaazz2",
+        "no\ntes": "x <!-- hidden --> y",
+    }));
+    let body = &out.text;
+    for bad in [&token, "BBBB", "aaaazz2", "hidden", "\u{202e}", "\u{1b}"] {
+        assert!(!body.contains(bad), "{bad:?} in {body}");
+    }
+    assert_eq!(body.lines().filter(|l| l.starts_with("- [")).count(), 1);
+    assert!(!body.lines().any(|l| l.starts_with('[')), "{body}");
+    assert!(body.contains("  no tes: x y"), "{body}");
+    assert!(body.matches("[REDACTED]").count() >= 3, "{body}");
+}
+
+#[test]
+fn an_item_with_many_or_odd_fields_is_bounded_and_says_so() {
+    let mut item = json!({"title": "x", "list": (0..30).collect::<Vec<_>>(), "odd": {"a": 1}});
+    for i in 0..20 {
+        item[format!("z{i:02}")] = json!(i);
+    }
+    let out = one_item(item);
+    assert!(out.text.contains("8, 9, 20 more"), "{}", out.text);
+    assert!(out.text.contains("  odd: [not shown]"), "{}", out.text);
+    assert!(out.text.contains("  [10 more fields]"), "{}", out.text);
+}
+
+// GitHub hides an item the token cannot read: it is counted and said.
+#[test]
+fn an_item_without_a_title_or_kind_is_said_to_be_hidden() {
+    let out = one_item(json!({"id": "PVTI_x", "content": null}));
+    assert!(
+        out.text.contains("- [no status] item: [no title]"),
+        "{}",
+        out.text
+    );
+}
+
+// The cut falls between items, so the count stays true.
+#[test]
+fn items_over_the_output_cap_are_left_out_whole_and_counted() {
+    let item = |n: u32| {
+        let mut v = json!({"title": "t".repeat(250), "content": {"type": "Issue", "number": n, "repository": "a/b"}});
+        for f in ["f1", "f2", "f3", "f4"] {
+            v[f] = json!("v".repeat(240));
+        }
+        v
+    };
+    let json = json!({"items": (0..100).map(item).collect::<Vec<_>>(), "totalCount": 100});
+    let out = shown(items(100), &json.to_string());
+    assert!(out.text.len() <= OUTPUT_CAP + 1024, "{}", out.text.len());
+    let shown = out.text.lines().filter(|l| l.starts_with("- [")).count();
+    assert!((5..100).contains(&shown), "{shown}");
+    assert!(
+        out.text
+            .contains(&format!("[{} more items are not shown]", 100 - shown)),
+        "{}",
+        out.text
+    );
+    assert!(out.text.contains(CAP_MARKER));
+    assert!(out.summary.contains("output cut"), "{}", out.summary);
+}
+
+#[test]
+fn project_items_of_another_shape_are_unreadable() {
+    for bad in ["[]", "{}", "{\"items\": 3}", "x"] {
+        assert_eq!(
+            render(NONCE, &items(30), &slug(), "", bad),
+            Err(Unreadable),
+            "{bad}"
+        );
+    }
+}
+
+// Whose items they are: a draft and an item the token cannot see are of no
+// repository, and an issue that names none is nobody's.
+#[test]
+fn the_other_repositories_of_a_project_are_listed_once() {
+    let item = |kind: &str, repo: &str, links: &[&str]| json!({"content": {"type": kind, "repository": repo, "number": 1}, "linked pull requests": links, "title": "t"});
+    let all = [
+        item(
+            "Issue",
+            "O/R",
+            &[
+                "https://github.com/zeta/z/pull/1",
+                "https://github.com/o/r/pull/2",
+            ],
+        ),
+        item("Issue", "acme/x", &["https://github.com/beta/b/pull/1"]),
+        item("PullRequest", "Acme/X", &[]),
+        item("Issue", "no repo", &[]),
+        item("DraftIssue", "", &["https://github.com/bad name/x/pull/1"]),
+        json!({"title": "hidden", "content": null, "site": "https://github.com/orgs/acme/projects/4"}),
+    ];
+    let json = json!({"items": all, "totalCount": 6}).to_string();
+    assert_eq!(
+        other_repos(&json, &slug()),
+        ["zeta/z", "acme/x", "beta/b", ""]
+    );
+    let (kept, left) = keep_repos(&json, &slug(), &["acme/x".into()]);
+    assert_eq!((left.items, left.links), (1, 3));
+    assert_eq!(other_repos(&kept, &slug()), ["acme/x"]);
+    assert!(kept.contains("o/r/pull/2"));
+    let (kept, left) = keep_repos(&json, &slug(), &[]);
+    // The links of an item that is out are not counted apart.
+    assert_eq!((left.items, left.links), (3, 2));
+    assert!(
+        kept.contains("hidden")
+            && kept.contains("projects/4")
+            && !kept.contains("cme/x")
+            && !kept.contains("cme/X")
+    );
+}
+
+#[test]
+fn the_question_names_whole_repositories_and_counts_the_named_ones() {
+    let many: Vec<String> = (0..60).map(|n| format!("owner-{n}/some-name")).collect();
+    let (said, shown) = named(&many);
+    assert!(said.split(", ").eq(many[..shown].iter()), "{said}");
+    assert!(shown > 3 && said.len() < 200, "{}", said.len());
+    // The first is whole however long it is.
+    let long = format!("{}/{}", "a".repeat(39), "b".repeat(100));
+    assert_eq!(named(std::slice::from_ref(&long)), (long.clone(), 1));
+}
+
+// A body keeps its lines: only what goes on like a secret is taken with it.
+#[test]
+fn a_secret_broken_by_a_line_break_in_a_body_is_masked_and_text_is_not() {
+    let body = |raw: &str| Text::default().field(raw, BODY_CAP);
+    for (raw, want) in [
+        (
+            "see\n§gAAAAAAAA\nZZZZZZZZ\nend",
+            "| see\n| [REDACTED]\n| end",
+        ),
+        ("§gAAAA\n  ZZZZ1\nZZZZ end", "| [REDACTED]\n| ZZZZ end"),
+        ("§p =\n§c\nend", "| §p =\n| [REDACTED]\n| end"),
+        ("§p:\n  §d\nend", "| §p:\n|   [REDACTED]\n| end"),
+        (
+            "a\n§gAAAA§c\nThen run it",
+            "| a\n| [REDACTED]\n| Then run it",
+        ),
+        ("§gAAAA§c\nthen", "| [REDACTED]\n| then"),
+        (
+            "§P:\nRequired\n§O:\n- one",
+            "| §P:\n| Required\n| §O:\n| - one",
+        ),
+        ("§S:\nGITHUB_§T\nREADME", "| §S:\n| GITHUB_§T\n| README"),
+        ("§p:\n\nSee the docs", "| §p:\n|\n| See the docs"),
+    ] {
+        let (raw, want) = (made(raw), made(want));
+        assert_eq!(body(&raw), want, "{raw:?}");
+    }
+    // A key keeps its end hidden however many lines it has.
+    let key = made(&format!("§B\n{}§E\nend", "AAAA1ZZZ\n".repeat(200)));
+    assert_eq!(body(&key), "| [REDACTED]\n| end");
+}
+
+// A line break inside a secret does not leave its tail in sight.
+#[test]
+fn a_secret_broken_by_a_line_break_in_a_field_is_masked_whole() {
+    let origin = slug_of("https://github.com/o/r").unwrap();
+    let call = GhCall::ProjectItems {
+        number: 4,
+        owner: None,
+        limit: 30,
+    };
+    for (value, plain) in [
+        (r"key §gAAAAAAAAAAAA\nZZZZZZZZ end", "key [REDACTED] end"),
+        (r"key §gAA\r\n  ZZZZZZZZ end", "key [REDACTED] end"),
+        (r"key §gAAAAAAAA\nZZZZ\nZZZZ end", "key [REDACTED] end"),
+        (r"abc\n§gAAAAAAAAAAAA\nZZZZZZZZ end", "abc [REDACTED] end"),
+        (r"abc\n§gAAAA\nZZZZ\nZZZZ end", "abc [REDACTED] end"),
+        (r"§p=AAAA\nZZZZ end", "§p=[REDACTED] end"),
+        (r"first line\nsecond line", "first line second line"),
+        (r"a\n\n b ", "a b"),
+    ] {
+        let (value, plain) = (made(value), made(plain));
+        let json = format!(r#"{{"items":[{{"title":"t","notes":"{value}"}}],"totalCount":1}}"#);
+        let out = render("n", &call, &origin, "", &json).unwrap().text;
+        assert!(out.contains(&format!("notes: {plain}\n")), "{value}: {out}");
+        assert!(!out.contains("ZZZZ"), "{value}: {out}");
+    }
 }
