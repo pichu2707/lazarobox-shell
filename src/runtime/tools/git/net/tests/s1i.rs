@@ -785,34 +785,33 @@ fn store_max_above_fsize_is_refused_at_setup() {
     assert!(NetCtx::new(setup).is_ok(), "equal is fine");
 }
 
+/// A git that keeps a file of its own on every call, as the `/usr/bin/git`
+/// shim of macOS may with its cache.
+const OWN_FILE: &str = "head -c 4096 /dev/zero >\"$0.cache\" || exit 70";
+
 #[tokio::test]
 async fn a_repack_killed_by_the_file_size_limit_is_a_too_big_store_not_a_full_disk() {
-    let fx = fx();
-    let (net, s, read) = (fx.ctx(), fx.store(), fx.read());
-    bring(&fx, &net, &s, "main").await;
-    let pack_dir = s.path().join("objects/pack");
-    for entry in std::fs::read_dir(&pack_dir)
-        .unwrap()
-        .flatten()
-        .collect::<Vec<_>>()
-    {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let copy = format!("pack-ffff{}", &name["pack-".len() + 4..]);
-        std::fs::copy(entry.path(), pack_dir.join(copy)).unwrap();
-    }
-    // The cap is below what the repack writes, and the store is over its own.
-    let mut tight = net.clone();
-    tight.setup.fsize = 1024;
-    tight.setup.store_max = 2048;
-    let r = vet(&tight, &read, &s, RemoteOp::Fetch).await;
+    // The cap, one block, is below what the repack writes, and it is the
+    // repack's alone: any other step's git may write more than that (#1094).
+    let r = repack_ending_of(OWN_FILE, "ulimit -f 1", None).await;
     // On failure, say how every step ended (#1094): a status or signal and
     // the text tell a file size limit from a really full disk, and the step
     // that failed need not be the repack.
     assert!(
         matches!(r, Err(NetFault::StoreTooBig(..))),
-        "expected StoreTooBig, got {r:?}\nsteps:\n{}\nstore bytes: {:?}",
-        STEPS.with_borrow(|steps| steps.join("\n")),
-        tree_bytes(s.path())
+        "expected StoreTooBig, got {r:?}\nsteps:\n{}",
+        STEPS.with_borrow(|steps| steps.join("\n"))
+    );
+    assert_the_repack_failed();
+}
+
+/// A store still over its cap after a good repack reads the same as one whose
+/// repack hit the limit: the repack must be the step that failed.
+fn assert_the_repack_failed() {
+    let last = STEPS.with_borrow(|steps| steps.last().cloned()).unwrap();
+    assert!(
+        last.contains("\"repack\"") && !last.contains("exit: Some(0)"),
+        "{last}"
     );
 }
 
@@ -821,6 +820,15 @@ async fn a_repack_killed_by_the_file_size_limit_is_a_too_big_store_not_a_full_di
 /// Vets a store that is over its cap with a git that runs `on_repack` first
 /// when it is asked to repack (and is the real git for everything else).
 async fn repack_ending(on_repack: &str, fsize: Option<u64>) -> Result<Vetted, NetFault> {
+    repack_ending_of(":", on_repack, fsize).await
+}
+
+/// [`repack_ending`] with a git that also runs `on_every_step`.
+async fn repack_ending_of(
+    on_every_step: &str,
+    on_repack: &str,
+    fsize: Option<u64>,
+) -> Result<Vetted, NetFault> {
     let fx = fx();
     let (mut net, s, read) = (fx.ctx(), fx.store(), fx.read());
     bring(&fx, &net, &s, "main").await;
@@ -836,7 +844,7 @@ async fn repack_ending(on_repack: &str, fsize: Option<u64>) -> Result<Vetted, Ne
     }
     let stand_in = fx.sb.path("stand-in-git");
     let script = format!(
-        "#!/bin/sh\ncase \" $* \" in *\" repack \"*) {on_repack} ;; esac\nexec {} \"$@\"\n",
+        "#!/bin/sh\n{on_every_step}\ncase \" $* \" in *\" repack \"*) {on_repack} ;; esac\nexec {} \"$@\"\n",
         git_path().display()
     );
     crate::runtime::test_script::write_executable(&stand_in, script);
@@ -854,6 +862,8 @@ async fn repack_ending(on_repack: &str, fsize: Option<u64>) -> Result<Vetted, Ne
 async fn a_repack_that_gets_efbig_under_the_limit_is_a_too_big_store() {
     let r = repack_ending("trap '' XFSZ", Some(1024)).await;
     assert!(matches!(r, Err(NetFault::StoreTooBig(..))), "{r:?}");
+    // `setup.fsize` reached the repack.
+    assert_the_repack_failed();
 }
 
 #[tokio::test]

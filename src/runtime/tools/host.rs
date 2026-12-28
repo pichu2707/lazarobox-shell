@@ -69,7 +69,7 @@ use crate::{
             registry::FamilySet,
             report::{self, RunReport},
             stage::StageKey,
-            summary::{clip, clip_result},
+            summary::{clip, clip_row},
         },
     },
     runtime::mcp::{
@@ -571,7 +571,11 @@ fn told_text(text: &str) -> String {
 /// status and one line for the row.
 fn ended(status: ToolStatus, text: String, summary: &str) -> (Outcome, ToolStatus, String) {
     let is_error = status != ToolStatus::Ok;
-    (Outcome { text, is_error }, status, clip_result(summary))
+    (
+        Outcome { text, is_error },
+        status,
+        clip_row(is_error, summary),
+    )
 }
 
 /// How the host takes an answer of [`Decision::Unprompted`]: only as the facts

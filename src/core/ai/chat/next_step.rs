@@ -188,13 +188,73 @@ const DONE: &[&str] = &[
     "todos los tests pasan",
 ];
 
+/// The courtesy closings that may follow a hand-over, whole, as [`words`] has
+/// them. A longer one may admit what is left.
+const WHOLE_CLOSINGS: &[&str] = &[
+    "let me know if you need anything",
+    "let me know if you need anything else",
+    "let me know if you have any questions",
+    "let me know if there's anything else",
+    "let me know if there is anything else",
+    "feel free to ask",
+    "hope this helps",
+    "hope that helps",
+    "i hope this helps",
+    "happy to help",
+    "have a great day",
+    "have a nice day",
+    "si necesitas algo más",
+    "si necesitas algo más dímelo",
+    "si necesitas algo más avísame",
+    "no dudes en preguntar",
+    "espero que te sirva",
+    "quedo atento",
+    "quedo atenta",
+];
+
+/// The emoji that are only good news, with what modifies them.
+fn is_good_news(c: char) -> bool {
+    matches!(
+        c,
+        '✅' | '✔'
+            | '✨'
+            | '🎉'
+            | '🚀'
+            | '👍'
+            | '😊'
+            | '🙂'
+            | '💪'
+            | '🙌'
+            | '\u{FE0F}'
+            | '\u{1F3FB}'..='\u{1F3FF}'
+    )
+}
+
 /// Whether a sign-off only hands finished work to the user: its sentence is one
 /// of the [`HAND_OVERS`], and everything before it is made of [`DONE`]
 /// statements and nothing else. It is a list of what is known to be safe, not
 /// of what is not: any other word, mark, list or code block keeps the reminder.
 fn handed_over(text: &str) -> bool {
-    let text = without_closings(text);
-    let last = last_sentence(text);
+    // Any other symbol, a cross or an hourglass, takes back what is said.
+    if !text
+        .chars()
+        .all(|c| c.is_ascii() || c.is_alphanumeric() || is_good_news(c))
+    {
+        return false;
+    }
+    let mut text = without_tail(text);
+    let mut last = last_sentence(text);
+    while WHOLE_CLOSINGS.contains(&words(last).trim()) {
+        let start = text.trim_end_matches(['.', '!']).len() - last.len();
+        text = without_tail(&text[..start]);
+        last = last_sentence(text);
+    }
+    let plain = |c: char| {
+        c.is_alphanumeric() || c.is_whitespace() || ".!?,*'".contains(c) || is_good_news(c)
+    };
+    if !last.chars().all(plain) {
+        return false;
+    }
     let offered = words(last);
     let hands_over = SIGN_OFFS.iter().any(|sign_off| {
         offered
@@ -544,6 +604,51 @@ mod tests {
             assert!(go_on(text).is_some(), "{text}");
         }
         assert_eq!(go_on("Done. Ready for review?"), None);
+    }
+
+    // #441: a mark that says it failed or waits is no decoration.
+    #[test]
+    fn a_hand_over_with_an_emoji_that_is_not_good_news_still_reminds() {
+        for text in [
+            "Commit created ❌\nTests pass ✅\nReady for review.",
+            "Tests pass ❌\nReady for review.",
+            "Commit hecho ❌. Listo para revisar.",
+            "Committed: ❌. Ready for review.",
+            "Done. Ready for review ⚠️",
+            "Done ⏳. Ready for review.",
+            "Done. Ready for review :(",
+        ] {
+            assert!(go_on(text).is_some(), "{text}");
+        }
+        assert_eq!(go_on("Tests pass ✅\nDone 🎉. Ready for review. 👍🏽"), None);
+    }
+
+    // #441: only a whole known closing may follow the hand-over.
+    #[test]
+    fn a_closing_that_admits_something_still_reminds() {
+        for text in [
+            "Done. Ready for review. Let me know if you want me to fix the two failing tests.",
+            "Tests pass. Ready for review. Let me know if you'd like me to commit, I have not done it yet.",
+            "Hecho. Listo para revisar. Si necesitas que escriba los tests que faltan, dímelo.",
+        ] {
+            assert!(go_on(text).is_some(), "{text}");
+        }
+        for text in [
+            "Done. Ready for review. Let me know if you have any questions. Hope this helps!",
+            "Hecho. Listo para revisar. Si necesitas algo más, dímelo.",
+        ] {
+            assert_eq!(go_on(text), None, "{text}");
+        }
+    }
+
+    // #441: a commit is named by at least four hex digits.
+    #[test]
+    fn committed_as_needs_an_id() {
+        assert_eq!(go_on("Committed as abcd. Ready for review."), None);
+        for id in ["abc", "a", "soon", "face it"] {
+            let text = format!("Committed as {id}. Ready for review.");
+            assert!(go_on(&text).is_some(), "{text}");
+        }
     }
 
     // #442: a courtesy closing is not the step. It must neither be taken for

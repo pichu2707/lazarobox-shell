@@ -426,6 +426,25 @@ async fn a_dropped_run_removes_its_private_folder_too() {
     assert!(gone, "the private folder outlived the dropped run");
 }
 
+// A value of its own makes `go` link again: `build` would write another
+// binary each time and `test` would not reuse what it linked.
+#[tokio::test]
+async fn only_go_run_is_made_to_link_again() {
+    let fx = fixture();
+    let mut values = Vec::new();
+    for verb in ["run", "run", "build", "test", "vet"] {
+        // The stand-in program is `/bin/sh`: it runs the file of the verb.
+        std::fs::write(fx.root.join(verb), "echo \"[$GO_EXTLINK_ENABLED]\"").unwrap();
+        let mut job = fx.job(Program::Go, "");
+        job.argv = vec![OsString::from(verb)];
+        let done = run_jailed(job, &parent).await.unwrap().done;
+        values.push(lines(&done).last().unwrap().clone());
+    }
+    assert_ne!(values[0], "[]");
+    assert_ne!(values[0], values[1], "each run has its own");
+    assert_eq!(values[2..], ["[]", "[]", "[]"]);
+}
+
 #[tokio::test]
 async fn only_go_gets_an_executable_tmp_under_the_root_and_it_is_removed_after() {
     let fx = fixture();

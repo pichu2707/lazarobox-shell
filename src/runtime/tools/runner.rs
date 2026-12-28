@@ -492,6 +492,17 @@ pub async fn run_jailed_live(
     if go {
         let gotmp = Scratch::unique(&job.root, ".lbx-gotmp")?;
         env.push((OsString::from("GOTMPDIR"), gotmp.path().into()));
+        // Since Go 1.24 `go run` keeps the program in the build cache and runs
+        // it from there, which the cache never allows. The linker's cache key
+        // holds this variable's text, so a value of the run's own links again,
+        // into GOTMPDIR, and the compiled packages are still reused. Any value
+        // but "0" and "1" leaves the choice of linker as it is.
+        // Only for `run`: `build` would write another binary each time and
+        // `test` would not reuse what it linked. So a test that itself calls
+        // `go run` twice on the same code still fails the second time.
+        if job.argv.first().is_some_and(|verb| verb == "run") {
+            env.push((OsString::from("GO_EXTLINK_ENABLED"), gotmp.path().into()));
+        }
         cleanup.0.push(gotmp);
     }
     let args = JailArgs {
