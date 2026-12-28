@@ -5,6 +5,7 @@ pub mod apply;
 pub mod approver;
 #[cfg(test)]
 mod audit;
+pub mod changes;
 pub mod fs;
 pub mod git;
 pub mod host;
