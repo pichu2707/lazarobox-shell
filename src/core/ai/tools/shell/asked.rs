@@ -79,7 +79,9 @@ pub fn user_asked(command: &str, cwd: &str, typed: &[String]) -> Option<Asked> {
     let mut sentences_typed = Vec::new();
     for message in typed {
         let message = message.trim();
-        if message.strip_suffix(['.', '!']).unwrap_or(message) == command {
+        // From another folder the same words would name other files.
+        let at_root = matches!(cwd, "" | ".");
+        if at_root && message.strip_suffix(['.', '!']).unwrap_or(message) == command {
             whole = true;
             continue;
         }
@@ -433,6 +435,17 @@ mod tests {
         assert!(goes("rm .env.local", "", &["elimina .env.local"]));
         assert!(goes("rmdir out", "", &["quita out/"]));
         assert!(!goes("rm a.txt b.txt", "", &["delete a.txt"]));
+    }
+
+    // From another folder the same words name other files.
+    #[test]
+    fn a_command_typed_whole_counts_at_the_root_only() {
+        for (cwd, typed) in [("sub", "rm a.txt"), ("sub", "npm install lodash")] {
+            assert!(!goes(typed, cwd, &[typed]), "{typed}");
+        }
+        for cwd in ["", "."] {
+            assert!(goes("rm a.txt", cwd, &["rm a.txt"]));
+        }
     }
 
     // Whether the user spoke of a folder goes to the disk with each path.
