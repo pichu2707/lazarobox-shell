@@ -12,6 +12,7 @@ baseline.
 
 ### Added
 
+- **A model for each orchestrator role.** The **ODD + RDD roles** section of the Models tab now has `coordinator`, `implement-code`, `implement-simple`, one row per review lens, `refuter` and `corrector` next to the judges, and `Set all ODD + RDD roles` sets all of them. They are new optional `[ai.tasks.<role>]` tables: without one, a role runs as before. A role whose model cannot run, or that local only forbids, says so and runs on its task's model. The Models tab now scrolls. An earlier build reports the new tables as unknown keys and ignores them.
 - **A running command shows what it is doing.** Under the `run_command` call the chat shows how long the command has run and its last 5 lines, cleaned and redacted like the result, without a pane. The quit question names a command that is running, and a cancelled one says it was stopped. What the model receives does not change.
 
 ### Fixed
