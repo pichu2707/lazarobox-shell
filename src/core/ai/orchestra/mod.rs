@@ -205,6 +205,8 @@ mod refusal_tests;
 #[cfg(test)]
 mod review_tests;
 #[cfg(test)]
+mod roles_tests;
+#[cfg(test)]
 mod rounds_tests;
 #[cfg(test)]
 mod share_tests;

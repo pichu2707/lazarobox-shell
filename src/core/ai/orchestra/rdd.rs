@@ -11,6 +11,7 @@ use super::{
     ledger::{REASON_BYTES, cut, one_line as plain_line},
     review::{Assessment, Source},
 };
+use crate::core::ai::config::Task;
 use crate::core::ai::{chat::approval::ApprovalAsk, sanitize::visible, tools::label};
 
 /// The findings kept per lens; the rest are only counted.
@@ -47,6 +48,17 @@ impl Lens {
         Self::Readability,
         Self::Reliability,
     ];
+
+    /// The orchestrator role (#765) that reviews through this lens.
+    pub fn role(self) -> Task {
+        match self {
+            Self::Risk => Task::RiskLens,
+            Self::Resilience => Task::ResilienceLens,
+            Self::Readability => Task::ReadabilityLens,
+            Self::Reliability => Task::ReliabilityLens,
+            Self::Judge => Task::JudgeA,
+        }
+    }
 
     pub fn id(self) -> &'static str {
         match self {

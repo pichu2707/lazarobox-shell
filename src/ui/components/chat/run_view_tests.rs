@@ -31,6 +31,7 @@ fn viewing() -> ChatState {
         run: RUN,
         id: WorkerId(1),
         kind: Task::Review,
+        row: Task::Review,
         engine: "codex".into(),
         model: Some("gpt-5".into()),
         status: WorkerStatus::Running,

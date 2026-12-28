@@ -3,6 +3,7 @@
 
 use std::collections::VecDeque;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::brief::{Brief, BriefError};
@@ -25,9 +26,14 @@ use super::steps::{
 use super::textcall;
 use super::worker::{CLARIFY_MAX, Closing, ErrorClass, WorkerResult, WorkerSpec, WorkerStatus};
 use super::{RunId, Toolset, WorkerId};
-use crate::core::ai::chat::engine::{Availability, Usage, locality};
+use crate::core::ai::Detection;
+use crate::core::ai::chat::engine::{
+    Availability, RoleChoice, Usage, availability_under, locality, role_choice,
+};
 use crate::core::ai::chat::guidance::guidance;
-use crate::core::ai::config::Task;
+use crate::core::ai::cloud::is_ollama_cloud_model;
+use crate::core::ai::config::{AiConfig, LocalRule, Task};
+use crate::core::ai::jail::JailSupport;
 use crate::core::ai::sanitize::clean;
 use crate::core::ai::tools::Locality;
 use crate::core::ai::tools::github::forwards_off_machine;
@@ -39,6 +45,14 @@ use crate::core::ai::tools::registry::{Family, FamilySet};
 /// model is not, nor is a CLI engine, an unknown engine or an empty one.
 pub fn cheap(engine: &str, model: Option<&str>) -> bool {
     locality(engine) == Some(Locality::Local) && !forwards_off_machine(engine, model)
+}
+
+/// [`cheap`] with the daemon's listing, which also knows a cloud model copied
+/// to another name. Without a listing the name is all there is: no Ollama turn
+/// starts before one, so a plain local model is never held up by that.
+pub fn cheap_listed(detection: Option<&Detection>, engine: &str, model: Option<&str>) -> bool {
+    let remote = engine == "ollama" && model.is_some_and(|m| is_ollama_cloud_model(detection, m));
+    cheap(engine, model) && !remote
 }
 
 /// What bounds a run: the workers that run at once, the workers it may spawn
@@ -66,20 +80,82 @@ impl Default for RunLimits {
 }
 
 /// The availability of every task, as the app resolved it from the menu (and
-/// the run's override) for this request.
+/// the run's override) for this request. A role (#765) has an entry only when
+/// it runs on a row of its own.
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub struct Roster(Vec<(Task, Availability)>);
+pub struct Roster {
+    entries: Vec<(Task, Availability)>,
+    /// The roles whose own model cannot run, each with the line that says so.
+    notes: Vec<(Task, String)>,
+    /// What was detected when the roster was resolved.
+    detection: Option<Arc<Detection>>,
+}
 
 impl Roster {
     pub fn new(entries: Vec<(Task, Availability)>) -> Self {
-        Self(entries)
+        Self {
+            entries,
+            notes: Vec::new(),
+            detection: None,
+        }
     }
 
-    /// The availability of `task`; unassigned when the roster lacks it.
+    /// Every task and role of `cfg` under the chat's `rule`: the one place the
+    /// app's roster is resolved.
+    pub fn build(
+        cfg: &AiConfig,
+        rule: &LocalRule,
+        detection: Option<&Detection>,
+        jail: JailSupport,
+    ) -> Self {
+        let mut roster = Self::new(Vec::new());
+        roster.detection = detection.cloned().map(Arc::new);
+        for task in Task::ALL {
+            if task.parent().is_none() {
+                let ready = availability_under(task, cfg, rule, detection, jail);
+                roster.entries.push((task, ready));
+                continue;
+            }
+            // Only the coordinator's turn is sent by the user.
+            let adopts = task == Task::Coordinator;
+            match role_choice(task, cfg, rule, detection, jail, adopts) {
+                RoleChoice::Unset => {}
+                RoleChoice::Own(ready) => roster.entries.push((task, ready)),
+                RoleChoice::Fallback(note) => roster.notes.push((task, note)),
+            }
+        }
+        roster
+    }
+
+    /// The availability of `task`: a role without an entry is its task's.
+    /// Unassigned when the roster lacks both.
     pub fn get(&self, task: Task) -> &Availability {
         const NONE: &Availability = &Availability::Unassigned;
-        let found = self.0.iter().find(|(known, _)| *known == task);
+        let entry = |task: Task| self.entries.iter().find(|(known, _)| *known == task);
+        let found = entry(task).or_else(|| task.parent().and_then(entry));
         found.map_or(NONE, |(_, availability)| availability)
+    }
+
+    /// Whether `engine` and `model` keep the content on this machine.
+    pub fn cheap(&self, engine: &str, model: Option<&str>) -> bool {
+        cheap_listed(self.detection.as_deref(), engine, model)
+    }
+
+    /// Whether `role` runs on a row of its own.
+    pub fn owns(&self, role: Task) -> bool {
+        self.entries.iter().any(|(known, _)| *known == role)
+    }
+
+    /// The line that says `role` runs on its task's model instead of its own.
+    pub fn note(&self, role: Task) -> Option<&str> {
+        let found = self.notes.iter().find(|(known, _)| *known == role);
+        found.map(|(_, note)| note.as_str())
+    }
+
+    /// The row whose value a worker of `kind` in `role` runs on: the role's
+    /// when it has its own, else the kind's.
+    fn row(&self, kind: Task, role: Task) -> Task {
+        if self.owns(role) { role } else { kind }
     }
 }
 
@@ -307,6 +383,8 @@ pub struct Run {
     id: RunId,
     state: RunState,
     roster: Roster,
+    /// The role notes (#765) already said in this run.
+    told: Vec<String>,
     deadline: Duration,
     limits: RunLimits,
     /// What the AI menu allows the workers spawned from now on (D17): Write
@@ -368,6 +446,7 @@ impl Run {
             id,
             state: RunState::Open,
             roster,
+            told: Vec::new(),
             deadline,
             limits: RunLimits::default(),
             ceiling: FamilySet::ALL,
@@ -571,7 +650,9 @@ impl Run {
         let local = |slot: &Slot| {
             slot.status == WorkerStatus::Running
                 && !slot.parked
-                && cheap(&slot.spec.engine, slot.spec.model.as_deref())
+                && self
+                    .roster
+                    .cheap(&slot.spec.engine, slot.spec.model.as_deref())
         };
         let mine = self.slot(id).filter(|slot| local(slot))?;
         let other = |(n, slot): &(usize, &Slot)| {
@@ -586,7 +667,7 @@ impl Run {
     /// staged change is always reviewed, with no consent ask (D21).
     pub fn cheap(&self, id: WorkerId) -> bool {
         self.spec(id)
-            .is_some_and(|spec| cheap(&spec.engine, spec.model.as_deref()))
+            .is_some_and(|spec| self.roster.cheap(&spec.engine, spec.model.as_deref()))
     }
 
     /// The notices a review of worker `id`'s change says as it starts (D22):
@@ -601,10 +682,22 @@ impl Run {
         };
         let author = (author.engine.as_str(), author.model.as_deref());
         let row = (engine.as_str(), model.as_deref());
+        let cheap = |engine: &str, model: Option<&str>| self.roster.cheap(engine, model);
         match task {
-            Task::JudgeA | Task::JudgeB => review::judge_notices(id, author, row),
-            _ => review::notices(id, author, row),
+            Task::JudgeA | Task::JudgeB => review::judge_notices(id, author, row, &cheap),
+            _ => review::notices(id, author, row, &cheap),
         }
+    }
+
+    /// The engine `task` sends the diff of worker `id` to and the line that
+    /// says so; `None` when the diff stays with its author.
+    pub fn diff_line(&self, id: WorkerId, task: Task) -> Option<(String, String)> {
+        let Availability::Ready { engine, .. } = self.roster.get(task) else {
+            return None;
+        };
+        let line = (self.review_notices(id, task).into_iter())
+            .find(|line| line.contains(review::DIFF_GOES_TO))?;
+        Some((engine.clone(), line))
     }
 
     /// The `engine \u{203a} model` the judge of `task` (`judge-a` or `judge-b`)
@@ -942,7 +1035,7 @@ impl Run {
     /// with the reason, and halts the run like any failure: no other engine
     /// is tried. Only a paused or ended run refuses outright.
     pub fn spawn(&mut self, now: Instant, task: Task, prompt: &str) -> Result<WorkerId, Refusal> {
-        self.spawn_as(now, task, prompt, None, true)
+        self.spawn_as(now, task, Task::role_of(task), prompt, None, true)
     }
 
     /// Creates a `simple` worker from its brief (W8b). A brief that is
@@ -960,7 +1053,8 @@ impl Run {
         let brief = brief.relative_to(origin);
         let parent = self.check_answers(brief.answers).map_err(Refusal::Round)?;
         let prompt = brief.prompt();
-        let id = self.spawn_as(now, Task::Simple, &prompt, Some(brief), true)?;
+        let role = Task::ImplementSimple;
+        let id = self.spawn_as(now, Task::Simple, role, &prompt, Some(brief), true)?;
         // The parent's clarification is answered and the chain goes on; a
         // spawn with no `answers` starts a brief of its own.
         let (round, first) = match parent {
@@ -1024,15 +1118,57 @@ impl Run {
         Ok(Some(id))
     }
 
-    /// A worker lazarobox starts itself (a review lens, a correction): the
-    /// step gates are the coordinator's, so they do not apply (W3).
+    /// [`Self::spawn_role`] for a worker with no role but its kind.
+    #[cfg(test)]
     pub fn spawn_internal(
         &mut self,
         now: Instant,
         task: Task,
         prompt: &str,
     ) -> Result<WorkerId, Refusal> {
-        self.spawn_as(now, task, prompt, None, false)
+        self.spawn_as(now, task, task, prompt, None, false)
+    }
+
+    /// A worker lazarobox starts itself (a review lens, a correction) in
+    /// `role` (#765): the step gates are the coordinator's, so they do not
+    /// apply (W3).
+    pub fn spawn_role(
+        &mut self,
+        now: Instant,
+        task: Task,
+        role: Task,
+        prompt: &str,
+    ) -> Result<WorkerId, Refusal> {
+        self.spawn_as(now, task, role, prompt, None, false)
+    }
+
+    /// The line that says the role of worker `id` could not run on its own
+    /// model, once per line in a run.
+    pub fn role_note(&mut self, id: WorkerId) -> Option<String> {
+        let role = self.spec(id)?.role;
+        let note = self.roster.note(role)?.to_owned();
+        self.said_once(note)
+    }
+
+    /// The role notes of the roster not said yet, the coordinator's apart:
+    /// the app says that one with its turn.
+    pub fn role_notes(&mut self) -> Vec<String> {
+        let notes: Vec<String> = (Task::ROLES.into_iter())
+            .filter(|role| *role != Task::Coordinator)
+            .filter_map(|role| self.roster.note(role).map(str::to_owned))
+            .collect();
+        notes
+            .into_iter()
+            .filter_map(|n| self.said_once(n))
+            .collect()
+    }
+
+    fn said_once(&mut self, note: String) -> Option<String> {
+        if self.told.contains(&note) {
+            return None;
+        }
+        self.told.push(note.clone());
+        Some(note)
     }
 
     /// A paused or ended run takes no worker.
@@ -1048,12 +1184,13 @@ impl Run {
         &mut self,
         now: Instant,
         task: Task,
+        role: Task,
         prompt: &str,
         brief: Option<Brief>,
         gated: bool,
     ) -> Result<WorkerId, Refusal> {
         self.check_open()?;
-        let (spec, refusal) = self.resolve(task, prompt, brief);
+        let (spec, refusal) = self.resolve(task, role, prompt, brief);
         // A read-only goal is judged by the role, before the menu: turning
         // Write on would not help. A `simple` worker with no `outputs` is no
         // writer: `resolve` already took its Write away (one rule, W8b).
@@ -1253,21 +1390,25 @@ impl Run {
     fn resolve(
         &self,
         task: Task,
+        role: Task,
         prompt: &str,
         brief: Option<Brief>,
     ) -> (WorkerSpec, Option<String>) {
-        let (engine, model, refusal) = match self.roster.get(task) {
+        let row = self.roster.row(task, role);
+        let (engine, model, refusal) = match self.roster.get(role) {
             Availability::Ready { engine, model } => (engine.clone(), model.clone(), None),
             Availability::Unassigned => (
                 String::new(),
                 None,
-                Some(format!("no engine assigned to {}", task.id())),
+                Some(format!("no engine assigned to {}", row.id())),
             ),
             other => (String::new(), None, guidance(other)),
         };
         let strip = self.strips_tools(task, brief.as_ref().map(Brief::outputs));
         let spec = WorkerSpec {
             task,
+            role,
+            row,
             prompt: prompt.to_owned(),
             engine,
             model,
@@ -1581,7 +1722,7 @@ impl Run {
     /// Records and closes a step already checked. `narrows`: the goal just
     /// became read-only, so the queued `code` workers end refused.
     fn close_step(&mut self, step: Step, mark: Mark, note: Judgement, narrows: bool) -> StepDone {
-        let (engine, model) = match self.roster.get(Task::Orchestrate) {
+        let (engine, model) = match self.roster.get(Task::Coordinator) {
             Availability::Ready { engine, model } => (engine.clone(), model.clone()),
             _ => (String::new(), None),
         };
@@ -1940,8 +2081,9 @@ impl Run {
         // A refused worker has no engine to reuse: it is resolved again.
         let barred = slot.barred;
         let refusal = if reresolve || barred || slot.status == WorkerStatus::Refused {
-            let (task, prompt) = (slot.spec.task, slot.spec.prompt.clone());
-            let (spec, refusal) = self.resolve(task, &prompt, slot.spec.brief.clone());
+            let (task, role) = (slot.spec.task, slot.spec.role);
+            let prompt = slot.spec.prompt.clone();
+            let (spec, refusal) = self.resolve(task, role, &prompt, slot.spec.brief.clone());
             self.slots[index(worker)].spec = spec;
             self.slots[index(worker)].barred = false;
             // The queued workers refused with it are one failure, said once.
@@ -1976,16 +2118,21 @@ impl Run {
     /// `decide` replaces the whole roster: queued workers of OTHER tasks keep
     /// the spec they were spawned with, while later spawns use the new roster.
     fn reresolve_queued(&mut self, now: Instant, failed: WorkerId) -> usize {
-        let task = self.slots[index(failed)].spec.task;
+        let row = self.slots[index(failed)].spec.row;
         let queued: Vec<WorkerId> = self.queue.iter().copied().collect();
         let mut refused = Vec::new();
         for id in queued {
             let slot = &self.slots[index(id)];
-            if slot.spec.task != task {
+            if slot.spec.row != row {
                 continue;
             }
-            let (spec, refusal) =
-                self.resolve(task, &slot.spec.prompt.clone(), slot.spec.brief.clone());
+            let spec = &slot.spec;
+            let (spec, refusal) = self.resolve(
+                spec.task,
+                spec.role,
+                &spec.prompt.clone(),
+                spec.brief.clone(),
+            );
             self.slots[index(id)].spec = spec;
             if let Some(reason) = refusal {
                 self.enqueue(now, id, Some(reason), false);

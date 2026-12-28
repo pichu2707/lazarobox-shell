@@ -45,7 +45,7 @@ pub enum Target {
     /// `Set all tasks`: the choice is written to the five tasks of
     /// [`Task::SET_ALL`], never to `orchestrate`.
     All,
-    /// `Set all ODD + RDD roles`: the judges of [`Task::ROLES`].
+    /// `Set all ODD + RDD roles`: every role of [`Task::ROLES`].
     Roles,
     Task(Task),
 }
@@ -240,6 +240,7 @@ pub fn engine_rows(
     let current_engine = current.as_ref().and_then(|a| a.engine.as_deref());
     let clear_label = match target {
         Target::Roles | Target::Task(Task::JudgeA | Task::JudgeB) => "(default)",
+        Target::Task(task) if task.parent().is_some() => "(default)",
         Target::Task(task) if task != Task::General => "(default · use general)",
         _ => "none",
     };
@@ -807,7 +808,7 @@ fn is_cloud_cli(id: &str) -> bool {
 /// orchestrate, so a server engine on `orchestrate` is marked. Only a
 /// warning: the row stays selectable and the assignment is never changed.
 fn not_recommended(task: Task, engine: &str) -> bool {
-    task == Task::Orchestrate
+    matches!(task, Task::Orchestrate | Task::Coordinator)
         && CATALOG
             .iter()
             .any(|e| e.id == engine && matches!(e.kind, Kind::Server { .. }))

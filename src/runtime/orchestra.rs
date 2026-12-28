@@ -791,7 +791,7 @@ impl RunManager {
         pane: PaneId,
         scope: OrchScope,
     ) -> Result<(RunId, OrchHandle), String> {
-        if let Some(reason) = guidance(scope.roster.get(Task::Orchestrate)) {
+        if let Some(reason) = guidance(scope.roster.get(Task::Coordinator)) {
             return Err(reason);
         }
         let run = self.next_run(pane);
@@ -1422,6 +1422,9 @@ impl RunManager {
                 }
             };
             self.sync(pane, live);
+            if let Some(text) = live.run.role_note(id) {
+                self.send(pane, OrchestraEvent::Notice { text });
+            }
             let status = live.run.status(id).unwrap_or(WorkerStatus::Refused);
             if status == WorkerStatus::Refused {
                 // A refusal says why, so the coordinator can tell the user;
@@ -1840,6 +1843,9 @@ impl RunManager {
                 return;
             };
             live.run.set_roster(roster);
+            for text in live.run.role_notes() {
+                self.send(pane, OrchestraEvent::Notice { text });
+            }
             // The engine and model of each worker's own spec, as the save
             // judges them: a retry of one resolves again, a live one stops.
             let mut stale = Vec::new();
@@ -1960,6 +1966,7 @@ impl RunManager {
             run,
             id,
             kind: spec.task,
+            row: spec.row,
             engine: spec.engine.clone(),
             model: spec.model.clone(),
             status,

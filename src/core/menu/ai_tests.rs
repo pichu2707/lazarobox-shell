@@ -130,7 +130,7 @@ const SETTINGS_ORDER: [&str; 10] = [
     "Feedback",
 ];
 
-const MODELS_ORDER: [&str; 13] = [
+const MODELS_ORDER: [&str; 22] = [
     "Set all tasks",
     "general",
     "code",
@@ -140,6 +140,15 @@ const MODELS_ORDER: [&str; 13] = [
     "orchestrate",
     "simple",
     "Set all ODD + RDD roles",
+    "coordinator",
+    "implement-code",
+    "implement-simple",
+    "risk-lens",
+    "resilience-lens",
+    "readability-lens",
+    "reliability-lens",
+    "refuter",
+    "corrector",
     "judge-a",
     "judge-b",
     "Hugging Face",
@@ -332,7 +341,7 @@ fn ai_rows(menu: &MenuState) -> Vec<(&'static str, String)> {
             &mut Config::default(),
         );
         assert_eq!(menu.active_tab(), active);
-        let rows = menu.rows(&Config::default());
+        let rows = menu.tab_rows(&Config::default());
         // A section title is a row of the tab, never an item.
         let items = rows.iter().filter(|row| !matches!(row, Row::Title(_)));
         all.extend(items.map(|row| match row {
@@ -373,6 +382,15 @@ fn the_ai_section_lists_the_task_rows_and_the_static_rows_with_their_values() {
             "orchestrate=(default) · not recommended",
             "simple=(default)",
             "Set all ODD + RDD roles=(not set)",
+            "coordinator=(default) · not recommended",
+            "implement-code=(default)",
+            "implement-simple=(default)",
+            "risk-lens=(default)",
+            "resilience-lens=(default)",
+            "readability-lens=(default)",
+            "reliability-lens=(default)",
+            "refuter=(default)",
+            "corrector=(default)",
             "judge-a=(default)",
             "judge-b=(default)",
             "Hugging Face=not connected",

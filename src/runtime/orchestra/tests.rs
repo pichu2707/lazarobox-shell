@@ -387,8 +387,8 @@ fn roster(assigned: &[(Task, &str, &str)], engines: Vec<EngineState>, jail: Jail
         engines,
         ..Default::default()
     };
-    let each = Task::ALL.map(|task| (task, availability_for(task, &cfg, Some(&detection), jail)));
-    Roster::new(each.into())
+    let rule = crate::core::ai::chat::engine::global_rule(&cfg);
+    Roster::build(&cfg, &rule, Some(&detection), jail)
 }
 
 /// `orchestrate` on claude, `review` on codex, `general` on claude.
@@ -1197,6 +1197,7 @@ async fn a_review_worker_runs_on_the_review_assignment_and_ends_done() {
             run,
             id: WorkerId(1),
             kind: Task::Review,
+            row: Task::Review,
             engine: "codex".into(),
             model: Some("default".into()),
             status,
@@ -7035,6 +7036,7 @@ mod gates;
 mod guard;
 mod judges;
 mod parallel;
+mod roles;
 mod rounds;
 
 // Owner decision 2026-11-11 (W8a): on a read-only goal a `simple` worker is

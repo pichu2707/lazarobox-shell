@@ -13,6 +13,12 @@ use crate::core::ai::tools::registry::{Family, FamilySet};
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct WorkerSpec {
     pub task: Task,
+    /// What the worker is in the flow (#765): a lens, the refuter... The
+    /// kind itself for a worker with no role.
+    pub role: Task,
+    /// The menu row whose value gave `engine` and `model`: `role` when it has
+    /// its own, else `task`. An override of the run replaces it.
+    pub row: Task,
     pub prompt: String,
     pub engine: String,
     pub model: Option<String>,

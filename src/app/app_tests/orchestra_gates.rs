@@ -174,7 +174,8 @@ fn a_simple_worker_ends_the_gate_offer_like_a_code_worker() {
     assert!(offer(&a).is_some());
     let mut simple = row(RUN, 1, WorkerStatus::Running);
     if let OrchestraEvent::Worker(w) = &mut simple {
-        w.kind = crate::core::ai::config::Task::Simple;
+        let kind = crate::core::ai::config::Task::Simple;
+        (w.kind, w.row) = (kind, kind);
     }
     a.update(event(simple));
     assert!(offer(&a).is_none(), "a simple worker exists");
@@ -191,7 +192,8 @@ fn the_offer_ends_when_the_gate_passes_or_the_run_is_over() {
     a.update(event(refused(Gate::Finish, Step::Implement)));
     let mut code = row(RUN, 1, WorkerStatus::Running);
     if let OrchestraEvent::Worker(w) = &mut code {
-        w.kind = crate::core::ai::config::Task::Code;
+        let kind = crate::core::ai::config::Task::Code;
+        (w.kind, w.row) = (kind, kind);
     }
     a.update(event(code));
     assert!(offer(&a).is_none(), "a code worker exists");

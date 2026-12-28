@@ -197,7 +197,13 @@ pub(super) fn worker_line(row: &WorkerRow) -> String {
         (false, true) => " (default)",
         (false, false) => "",
     };
-    let mut line = format!("{}{marker} {}", worker_label(row), row.status.label());
+    let mut label = worker_label(row);
+    // A role on a model of its own is named next to the kind.
+    if row.row != row.kind {
+        let kind = row.kind.id();
+        label = label.replacen(kind, &format!("{kind} ({})", row.row.id()), 1);
+    }
+    let mut line = format!("{label}{marker} {}", row.status.label());
     if let Some(elapsed) = row.elapsed {
         line.push_str(&format!(" {:.1}s", elapsed.as_secs_f64()));
     }

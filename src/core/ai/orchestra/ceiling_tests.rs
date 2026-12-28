@@ -547,6 +547,8 @@ fn a_spec_with_exec_or_write_has_a_batch_key_and_a_reader_has_none() {
     use super::worker::WorkerSpec;
     let spec = |families: FamilySet| WorkerSpec {
         task: Task::Code,
+        role: Task::Code,
+        row: Task::Code,
         prompt: String::new(),
         engine: "ollama".into(),
         model: None,
