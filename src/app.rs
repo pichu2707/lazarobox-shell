@@ -668,9 +668,6 @@ pub enum Effect {
         call: CallId,
         text: ScreenText,
     },
-    /// The answer to the `memory_note` call `call` of turn `turn` of chat
-    /// `pane`, once its note was written or refused: the runtime claims the
-    /// wait and sends it. A call that ended meanwhile is owed nothing.
     /// The board a `board_read` call gets.
     ToolBoard {
         pane: PaneId,
@@ -678,6 +675,9 @@ pub enum Effect {
         call: CallId,
         board: BoardText,
     },
+    /// The answer to the `memory_note` call `call` of turn `turn` of chat
+    /// `pane`, once its note was written or refused: the runtime claims the
+    /// wait and sends it. A call that ended meanwhile is owed nothing.
     ToolNote {
         pane: PaneId,
         turn: u64,

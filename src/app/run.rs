@@ -855,10 +855,18 @@ impl App {
             }),
             ApprovalAsk::Board { read, .. } => read.as_ref().map(|(name, board)| {
                 let plural = if board.tasks == 1 { "" } else { "s" };
+                let count = if board.shown < board.tasks {
+                    format!("{} of {} tasks", board.shown, board.tasks)
+                } else {
+                    format!("{} task{plural}", board.tasks)
+                };
                 ApprovalPrompt {
                     whole_command: false,
                     target: "send the task board to the engine".to_owned(),
-                    command: format!("{name}: {} task{plural}, titles and notes", board.tasks),
+                    command: format!(
+                        "{name}: {count}: titles, notes, states, branches, \
+                         PR numbers, dependencies, live agents"
+                    ),
                     keys: PANES_KEYS,
                     armed,
                     why: None,

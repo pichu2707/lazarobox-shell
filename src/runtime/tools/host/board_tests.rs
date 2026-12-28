@@ -76,6 +76,7 @@ fn board(text: &str, tasks: usize) -> Answer {
     Answer::Board(BoardText {
         text: text.to_owned(),
         tasks,
+        shown: tasks,
     })
 }
 
@@ -111,6 +112,30 @@ async fn a_cloud_turn_asks_as_a_cloud_read() {
             read: None
         }]
     );
+}
+
+// An Ollama `*-cloud` model sits behind a local adapter: it asks only once
+// the conversation read GitHub text, as its file reads do.
+#[tokio::test]
+async fn an_ollama_cloud_model_asks_only_after_github_text() {
+    for read in [false, true] {
+        let (_dir, home, host) = fixture();
+        let approver = Arc::new(Noting(board("t", 1), Mutex::default()));
+        let (mut scope, _rx) = scope(Locality::Local, &home);
+        scope.approver = approver.clone();
+        scope.families = FamilySet::LEGACY.with(Family::Board);
+        scope.ollama_cloud = true;
+        scope.github_read.store(read, Ordering::Relaxed);
+        execute(host, Arc::new(scope), Call::BoardRead).await;
+        let asked = approver.1.lock().unwrap().clone();
+        assert_eq!(
+            asked,
+            [ApprovalAsk::Board {
+                cloud: read,
+                read: None
+            }]
+        );
+    }
 }
 
 #[tokio::test]

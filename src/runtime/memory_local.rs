@@ -256,7 +256,7 @@ fn tasks_reply(
     let (repo, plain, other, reply) = match task_folder::place(home, Path::new(cwd)) {
         Err(why) => (None, false, None, TasksReply::Refused(why)),
         Ok(at) if root.is_some_and(|root| root != at.root) => failed(MOVED.to_owned()),
-        Ok(at) => match task_folder::linked(&at.root).filter(|_| at.plain) {
+        Ok(at) => match task_folder::linked(&at.root) {
             Some(why) => failed(why),
             None => (Some(at.root.clone()), at.plain, at.other.clone(), run(&at)),
         },
@@ -280,16 +280,13 @@ fn tasks_load(at: &Place) -> TasksReply {
 }
 
 /// The store of a board: empty when the file is missing; a file that cannot be
-/// read whole, or that is not a valid tasks file, is `ReadOnly`. That of a
-/// plain folder is opened with no link followed below the folder.
+/// read whole, or that is not a valid tasks file, is `ReadOnly`. It is opened
+/// with no link followed below the root: a cloned repository can carry one
+/// that leads to another project's board.
 fn read_tasks(at: &Place) -> Result<Store, ReadOnly> {
     let file = Path::new(STORE_DIR).join(TASKS_FILE);
-    let read = if at.plain {
-        let opened = open_beneath(&at.root, &file, false).map(fs::File::from);
-        read_opened(opened, store::FILE_CAP)
-    } else {
-        read_regular(&at.root.join(file), store::FILE_CAP)
-    };
+    let opened = open_beneath(&at.root, &file, false).map(fs::File::from);
+    let read = read_opened(opened, store::FILE_CAP);
     match read {
         Err(ReadError::Missing) => Ok(Store::absent()),
         Err(_) => Err(ReadOnly::Unreadable),
@@ -306,8 +303,9 @@ fn tasks_save(at: &Place, mine: Store) -> TasksReply {
     let lzr = root.join(STORE_DIR);
     let file = lzr.join(TASKS_FILE);
     let run = || -> Result<TasksReply, Failure> {
-        if fs::symlink_metadata(&lzr).is_ok_and(|m| m.file_type().is_symlink()) {
-            return Err(Failure::Io(".lzr is a link; refused".to_owned()));
+        // Asked again here, as close to the write as it can be.
+        if let Some(why) = task_folder::linked(root) {
+            return Err(Failure::Io(why));
         }
         // With no `.lzr/` there is no file: a save that cannot write leaves
         // nothing behind, not even the folder.
@@ -3359,6 +3357,50 @@ mod tests {
                 assert_eq!((repo, reply), (None, TasksReply::Refused(why.to_owned())));
             }
             assert!(!at.home.join(".git").exists());
+        }
+
+        // A cloned repository can carry such a link to another project's board.
+        #[test]
+        fn a_repository_never_reads_or_writes_tasks_through_a_link() {
+            use std::os::unix::fs::symlink;
+            for (file, named) in [
+                (false, ".lzr is a link"),
+                (true, ".lzr/tasks.json is a link"),
+            ] {
+                let rig = Rig::new();
+                let other = rig._tmp.path().join("victim/.lzr");
+                fs::create_dir_all(&other).unwrap();
+                let target = other.join("tasks.json");
+                fs::write(&target, store::encode(&store(0, "stolen"))).unwrap();
+                if file {
+                    fs::create_dir_all(rig.repo.join(".lzr")).unwrap();
+                    symlink(&target, rig.repo.join(".lzr/tasks.json")).unwrap();
+                } else {
+                    symlink(&other, rig.repo.join(".lzr")).unwrap();
+                }
+                let before = fs::read(&target).unwrap();
+                for reply in [
+                    load(&rig, &rig.repo),
+                    save(&rig, &rig.repo, store(0, "mine")),
+                ] {
+                    let TasksReply::Failed(Failure::Io(why)) = reply else {
+                        panic!("{reply:?}");
+                    };
+                    assert_eq!(why, format!("{named}; refused"));
+                }
+                assert_eq!(fs::read(&target).unwrap(), before);
+            }
+        }
+
+        #[test]
+        fn a_linked_worktree_still_shares_its_repositorys_board() {
+            let rig = Rig::new();
+            let wt = rig.linked_worktree();
+            save(&rig, &rig.repo, store(0, "shared"));
+            let TasksReply::Loaded(seen) = load(&rig, &wt) else {
+                panic!("the board");
+            };
+            assert_eq!(seen.tasks[0].title, "shared");
         }
 
         #[test]

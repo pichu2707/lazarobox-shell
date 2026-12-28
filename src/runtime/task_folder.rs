@@ -70,14 +70,16 @@ fn has_board(dir: &Path) -> bool {
     kind(lzr.join(TASKS_FILE)).is_ok_and(|t| t.is_file()) && kind(lzr).is_ok_and(|t| t.is_dir())
 }
 
-/// Why the tasks of a plain `root` are not touched: a link would lead the read
-/// or the write out of the folder.
+/// Why the tasks of `root` are not touched: a link would lead the read or the
+/// write out of the folder.
 pub fn linked(root: &Path) -> Option<String> {
     let mut path = root.to_path_buf();
-    [STORE_DIR, TASKS_FILE].into_iter().find_map(|part| {
+    let file = format!("{STORE_DIR}/{TASKS_FILE}");
+    let parts = [(STORE_DIR, STORE_DIR), (TASKS_FILE, file.as_str())];
+    parts.into_iter().find_map(|(part, named)| {
         path.push(part);
         path.is_symlink()
-            .then(|| format!("{part} is a link; refused"))
+            .then(|| format!("{named} is a link; refused"))
     })
 }
 

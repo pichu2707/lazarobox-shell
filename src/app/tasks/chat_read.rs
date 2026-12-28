@@ -3,6 +3,7 @@
 //! may be closed; no other repository's board or agent is read.
 
 use super::*;
+use crate::app::tool::TOOLS_OFF;
 use crate::core::{
     ai::chat::{approval::ApprovalAsk, engine::CallId},
     tasks::board_view::{self, BoardText},
@@ -31,6 +32,7 @@ fn nothing(text: &str) -> BoardText {
     BoardText {
         text: text.to_owned(),
         tasks: 0,
+        shown: 0,
     }
 }
 
@@ -92,11 +94,28 @@ impl App {
         if !live {
             return Vec::new();
         }
+        // Turned off while the read was on its way: nothing goes.
+        if !self.ai.tools_enabled() {
+            return Self::deny(pane, turn, call, TOOLS_OFF);
+        }
+        // Never silent: a board that could not be read says why in the chat.
+        let why = match reply {
+            TasksReply::Failed(failure) => Some(failure_line(failure)),
+            TasksReply::ReadOnly(why) => Some(why.line().to_owned()),
+            TasksReply::Refused(why) => Some(format!("tasks: {why}")),
+            _ => None,
+        };
+        if let (Some(why), Some(chat)) =
+            (why, self.panes.get_mut(&pane).and_then(PaneState::chat_mut))
+        {
+            chat.push_system_line(why);
+        }
         let (board, name) = match (reply, repo) {
             (TasksReply::Loaded(store), Some(repo)) => {
                 let name = repo.file_name().unwrap_or_default().to_string_lossy();
                 let agents = self.live_agents_of(repo);
-                (board_view::render(&name, store, &agents), name.into_owned())
+                let board = board_view::render(&name, store, &agents);
+                (board, board_view::line(&name))
             }
             (TasksReply::Refused(_), _) => (nothing(NOT_HERE), String::new()),
             _ => (nothing(BROKEN), String::new()),

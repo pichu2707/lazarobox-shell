@@ -31,6 +31,8 @@ pub const EMPTY: &str = "The task board of this folder has no tasks yet. \
 pub struct BoardText {
     pub text: String,
     pub tasks: usize,
+    /// How many of them the text lists.
+    pub shown: usize,
 }
 
 // The size only: titles and notes never reach a log.
@@ -46,7 +48,7 @@ impl std::fmt::Debug for BoardText {
 }
 
 /// `text` as one clean line with its secrets masked.
-fn line(text: &str) -> String {
+pub fn line(text: &str) -> String {
     let visible: String = text
         .chars()
         .filter(|c| !is_filler(*c) && !('\u{e0000}'..='\u{e007f}').contains(c))
@@ -58,10 +60,19 @@ fn line(text: &str) -> String {
 /// task.
 pub fn render(name: &str, store: &Store, agents: &[(TaskId, String)]) -> BoardText {
     let tasks = store.tasks.len();
+    let skipped = store.skipped();
     if tasks == 0 {
+        let text = match skipped {
+            0 => EMPTY.to_owned(),
+            n => format!(
+                "The task board of this folder has no readable task: {n} unreadable \
+                 in .lzr/tasks.json. Ask the user to open the board (Ctrl+Space B)."
+            ),
+        };
         return BoardText {
-            text: EMPTY.to_owned(),
+            text,
             tasks,
+            shown: 0,
         };
     }
     let count = |state| store.tasks.iter().filter(|t| t.state == state).count();
@@ -72,6 +83,9 @@ pub fn render(name: &str, store: &Store, agents: &[(TaskId, String)]) -> BoardTe
         line(name),
         counts.join(", ")
     );
+    if skipped > 0 {
+        text.push_str(&format!(" {skipped} unreadable, not listed."));
+    }
     let graph = Graph::new(store);
     let mut shown = 0;
     // In the board's state order, so the done ones are the first left out.
@@ -92,7 +106,7 @@ pub fn render(name: &str, store: &Store, agents: &[(TaskId, String)]) -> BoardTe
             "\n{more} more task{plural} not shown; the board shows them all."
         ));
     }
-    BoardText { text, tasks }
+    BoardText { text, tasks, shown }
 }
 
 /// The lines of one task, each after a line break.
@@ -226,11 +240,36 @@ mod tests {
     }
 
     #[test]
+    fn characters_that_draw_as_nothing_are_removed() {
+        let mut store = board(&["a"]);
+        store.tasks[0].title = "a\u{3164}b\u{fe0f}c\u{2800}d".into();
+        let text = render("x\u{115f}y", &store, &[]).text;
+        assert!(text.contains("Task board of xy:"), "{text:?}");
+        assert!(text.ends_with(" abcd"), "{text:?}");
+    }
+
+    #[test]
+    fn unreadable_records_are_counted() {
+        let decode = crate::core::tasks::store::decode;
+        let bad = r#"{"id":2,"title":""}"#;
+        let good = r#"{"id":1,"title":"a","state":"todo","created":1,"updated":1}"#;
+        let file = |records: &str| format!(r#"{{"version":1,"tasks":[{records}]}}"#);
+        let both = decode(file(&format!("{good},{bad}")).as_bytes()).unwrap();
+        let out = render("x", &both, &[]);
+        assert!(out.text.contains("1 unreadable"), "{}", out.text);
+        let none = decode(file(bad).as_bytes()).unwrap();
+        let out = render("secret-project", &none, &[]);
+        assert_eq!((out.tasks, out.shown), (0, 0));
+        assert!(out.text.contains("1 unreadable"), "{}", out.text);
+        assert!(!out.text.contains("secret-project"), "{}", out.text);
+    }
+
+    #[test]
     fn past_the_caps_it_says_how_many_more() {
         let many: Vec<String> = (0..MAX_TASKS + 5).map(|n| format!("t{n}")).collect();
         let store = board(&many.iter().map(String::as_str).collect::<Vec<_>>());
         let out = render("x", &store, &[]);
-        assert_eq!(out.tasks, MAX_TASKS + 5);
+        assert_eq!((out.tasks, out.shown), (MAX_TASKS + 5, MAX_TASKS));
         assert!(
             out.text
                 .ends_with("\n5 more tasks not shown; the board shows them all."),

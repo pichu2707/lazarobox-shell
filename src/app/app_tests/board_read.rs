@@ -176,6 +176,91 @@ fn an_empty_or_unreadable_board_is_answered_at_once_with_a_next_step() {
 }
 
 #[test]
+fn the_question_names_all_that_goes_and_how_many_tasks_really_go() {
+    let (mut a, turn) = live();
+    let seq = asked(&mut a, turn, true);
+    let titles: Vec<String> = (0..45).map(|n| format!("t{n}")).collect();
+    let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
+    loaded(&mut a, seq, TasksReply::Loaded(store(&titles)));
+    let command = a.approval_prompt(id2()).expect("a prompt").command;
+    for said in [
+        "40 of 45 tasks",
+        "titles",
+        "notes",
+        "states",
+        "branches",
+        "PR numbers",
+        "dependencies",
+        "live agents",
+    ] {
+        assert!(command.contains(said), "{said}: {command}");
+    }
+}
+
+#[test]
+fn the_folder_name_is_cleaned_and_masked_in_the_question() {
+    let (mut a, turn) = live();
+    let seq = asked(&mut a, turn, true);
+    let mut reply = answer(seq, id2(), TasksReply::Loaded(store(&["a"])));
+    let AppEvent::LocalMemory(crate::core::ai::memory::local::port::LocalReply::Tasks {
+        repo, ..
+    }) = &mut reply
+    else {
+        panic!("a tasks reply");
+    };
+    *repo = Some("/w/a\nb\u{202e}\u{1b} token=abcdefgh12345678".into());
+    a.update(reply);
+    let command = a.approval_prompt(id2()).expect("a prompt").command;
+    assert!(
+        !command.contains(['\n', '\u{202e}', '\u{1b}']),
+        "{command:?}"
+    );
+    assert!(!command.contains("abcdefgh12345678"), "{command}");
+}
+
+#[test]
+fn a_linked_board_is_said_in_the_chat() {
+    let (mut a, turn) = live();
+    let seq = asked(&mut a, turn, false);
+    let why = ".lzr is a link; refused";
+    let failure = crate::core::ai::memory::local::port::Failure::Io(why.into());
+    let board = sent(&loaded(&mut a, seq, TasksReply::Failed(failure)));
+    assert_eq!(board.tasks, 0);
+    let lines = super::chat_history::systems(chat(&a, id2()));
+    assert!(lines.iter().any(|l| l.contains(why)), "{lines:?}");
+}
+
+#[test]
+fn tools_turned_off_while_the_read_is_on_its_way_stop_it() {
+    let (mut a, turn) = live();
+    let seq = asked(&mut a, turn, false);
+    a.ai.set_tools_enabled(false);
+    let effects = loaded(&mut a, seq, TasksReply::Loaded(store(&["a"])));
+    assert!(
+        matches!(
+            &effects[..],
+            [Effect::ToolDecision {
+                decision: Decision::Denied(_),
+                ..
+            }]
+        ),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn a_turn_that_ended_gets_no_board_and_no_question() {
+    for cloud in [false, true] {
+        let (mut a, turn) = live();
+        let seq = asked(&mut a, turn, cloud);
+        a.update(super::chat_history::finish(id2(), turn));
+        let effects = loaded(&mut a, seq, TasksReply::Loaded(store(&["a"])));
+        assert!(effects.is_empty(), "{effects:?}");
+        assert_eq!(chat(&a, id2()).approvals().pending(), None);
+    }
+}
+
+#[test]
 fn a_call_that_is_over_opens_no_prompt() {
     let (mut a, turn) = live();
     let seq = asked(&mut a, turn, true);
