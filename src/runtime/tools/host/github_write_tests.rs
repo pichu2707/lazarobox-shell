@@ -365,3 +365,64 @@ async fn an_origin_with_two_urls_is_refused() {
     assert!(out.text.contains("origin has 2 urls"), "{out:?}");
     assert!(asks.asked().is_empty() && rig.calls().is_empty());
 }
+
+/// A probe that answers `first` once and `then` from there on.
+fn turns(first: &str, then: &str) -> String {
+    let say = |v: &str| match v {
+        "" => "echo 'HTTP 502' >&2; exit 1".to_owned(),
+        v => format!("echo '{{\"nameWithOwner\":\"o/r\",\"visibility\":\"{v}\"}}'"),
+    };
+    format!(
+        "if [ -f \"$DIR/again\" ]; then {}; else : > \"$DIR/again\"; {}; fi",
+        say(then),
+        say(first)
+    )
+}
+
+// The user said yes to a comment that few could read.
+#[tokio::test]
+async fn a_comment_is_not_sent_when_more_people_can_read_it_after_the_yes() {
+    for (first, then) in [
+        ("PRIVATE", "PUBLIC"),
+        ("INTERNAL", "PUBLIC"),
+        ("PRIVATE", "INTERNAL"),
+        ("", "PUBLIC"),
+        // It cannot be known any more.
+        ("PRIVATE", ""),
+    ] {
+        let rig = rig(&posts(), &turns(first, then));
+        let (out, _, asks) = run(&rig, comment("hi"), Decision::Sent).await;
+        assert_eq!(asks.asked().len(), 1);
+        assert!(out.is_error, "{first} {then}: {out:?}");
+        assert!(
+            out.text.starts_with("not sent: ") && out.text.ends_with("ask again"),
+            "{}",
+            out.text
+        );
+        assert_eq!(rig.calls(), [PROBE, READ, PROBE], "{first} {then}");
+        assert!(body(&rig).is_none());
+    }
+    for (first, then) in [("PRIVATE", "PRIVATE"), ("PUBLIC", "PRIVATE"), ("", "")] {
+        let rig = rig(&posts(), &turns(first, then));
+        let (out, _, _) = run(&rig, comment("hi"), Decision::Sent).await;
+        assert!(!out.is_error, "{first} {then}: {out:?}");
+    }
+}
+
+// The second check of a tool that the parse already refuses: a worker never
+// writes to GitHub, even with both families in its scope.
+#[test]
+fn the_gate_refuses_a_worker_with_every_family() {
+    let rig = rig(&posts(), PUBLIC);
+    let (tx, _rx) = mpsc::channel(1);
+    let mut scope = TurnScope::new(tx, Locality::Local, rig.proj.clone());
+    scope.families = FamilySet::LEGACY.with(Family::Github).with(Family::Write);
+    assert!(super::files::gate(&scope, &comment("hi")).is_ok());
+    scope.read_scope = Some(crate::runtime::tools::WorkerScope {
+        handle: Arc::new(super::exec_tests::ThreeWorkers),
+        run: crate::core::ai::orchestra::RunId(1),
+        worker: crate::core::ai::orchestra::WorkerId(2),
+        label: "w".to_owned(),
+    });
+    assert!(super::files::gate(&scope, &comment("hi")).is_err());
+}

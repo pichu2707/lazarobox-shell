@@ -148,6 +148,23 @@ fn no_login(split: &Split, stderr: &str) -> Option<String> {
         .or_else(|| (stderr.contains("gh auth login")).then(|| LOGGED_OUT.to_owned()))
 }
 
+/// Why the comment must not go out now: more people than the question said may
+/// read the repository, or it cannot be told any more.
+async fn reopened(host: &ToolHost, ready: &Ready) -> Option<String> {
+    let facts = ready.review.facts();
+    if facts.visibility == Visibility::Public {
+        return None;
+    }
+    match visibility(host, &ready.planned).await {
+        Ok(now) if now == facts.visibility || now == Visibility::Private => None,
+        Ok(_) => Some(format!(
+            "not sent: who can read {} changed while the question was open, or cannot be told now; ask again",
+            facts.slug
+        )),
+        Err(why) => Some(why),
+    }
+}
+
 /// Sends the write the user read. Called only after their `y`.
 pub(in crate::runtime::tools::host) async fn send(
     host: &ToolHost,
@@ -157,6 +174,9 @@ pub(in crate::runtime::tools::host) async fn send(
 ) -> (Outcome, ToolStatus, String) {
     let (write, slug) = (ready.review.write(), &ready.review.facts().slug);
     let what = write.what();
+    if let Some(why) = reopened(host, &ready).await {
+        return ended(ToolStatus::Error, why.clone(), &why);
+    }
     // The row says it runs: a turn that ends from here on tells the user that
     // the write may have gone out.
     let live = StreamEvent::ToolLive {

@@ -334,6 +334,76 @@ fn ordinary_text_about_secrets_is_not_refused() {
     }
 }
 
+// A value that is no whole placeholder is never let through in silence.
+#[test]
+fn a_value_that_may_be_a_secret_is_at_least_a_warning() {
+    for text in [
+        "password: 12345678",
+        "password=123456",
+        "password: 1234",
+        "DB_PASSWORD=20261228",
+        "API_TOKEN=20261228",
+        "password=$ecretAAAA99zz",
+        "password: %Qw9!x7Lp",
+        "password: <AAAAzzzz11",
+        "password: {AAAAzzzz11",
+        "password: [AAAAzzzz11",
+        "password: <pw>AAAAzzzz11",
+        "password: ${PW}AAAAzzzz11",
+        "password: ${PW:-AAAAzzzz11}",
+        "password: ...AAAAzzzz11",
+        "the password is $ecretAAAA99",
+        "the password is 12345678",
+        "KEY=AAAAZZZZ",
+        "the password is AAAAZZZZ",
+        "| password | AAAAZZZZ |",
+        "| user | password |\n|---|---|\n| ana | AAAAZZZZ |",
+        "postgres://u:AA/A@h",
+    ] {
+        assert_ne!(comment(text).found(), Found::Nothing, "{text}");
+    }
+    for whole in [
+        "password: <your password>",
+        "password=<pw>",
+        "token: \"${TOKEN}\"",
+        "token: ${{ secrets.GITHUB_TOKEN }}",
+        "password: {{ vault.password }}",
+        "password: ****",
+        "password: ...",
+        "| password | <pw> |",
+        "tokens: 1200 in, 300 out",
+        "| password | REQUIRED |",
+        "http://h:8080/a@b",
+    ] {
+        assert_eq!(comment(whole).found(), Found::Nothing, "{whole}");
+    }
+}
+
+#[test]
+fn code_and_prose_with_the_name_of_a_secret_is_not_refused() {
+    for text in [
+        "Set `password: string` in the schema.",
+        "`password =` alone",
+        "let token = lexer.next_token()?;",
+        "if (token === undefined)",
+        "password_hash = bcrypt.hash(password, 12)",
+        "token=abc123 in the fixture is fake",
+        "password: { type: \"string\" }",
+    ] {
+        assert_eq!(comment(text).secret(), None, "{text}");
+    }
+    // The shape of a service is a secret in the same places.
+    for text in [
+        "let token = ghp_AAAAAAAAAAAAZZZZ;",
+        "token = f.call(\"ghp_AAAAAAAAAAAAZZZZ\")",
+        "password: {ghp_AAAAAAAAAAAAZZZZ}",
+        "password: <ghp_AAAAAAAAAAAAZZZZ>",
+        "token=glpat-AAAAAAAAZZZZ in the fixture is fake",
+    ] {
+        assert!(comment(text).secret().is_some(), "{text}");
+    }
+}
+
 #[test]
 fn a_reference_with_zeros_before_its_number_is_still_a_mention() {
     let text = "&#064;ana &#x0040;bob &#0000000064;carl &#x000040;dan &amp;#64;eve &#64 fay";
