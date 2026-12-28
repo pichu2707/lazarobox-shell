@@ -60,7 +60,7 @@ pub mod prompts;
 #[cfg(test)]
 pub(crate) mod refused_port;
 pub mod repo_policy;
-mod run_check;
+pub(crate) mod run_check;
 pub mod secrets_write;
 pub mod star;
 pub mod task_context;
@@ -4687,6 +4687,7 @@ mod tests {
             messages: Vec::new(),
             ollama: Default::default(),
             github_read: false,
+            shell_blocked: false,
             cloud: None,
         };
         let effects = vec![
@@ -6035,6 +6036,7 @@ mod tests {
             messages: Vec::new(),
             ollama: Default::default(),
             github_read: false,
+            shell_blocked: false,
             cloud: None,
         }
     }

@@ -5,6 +5,7 @@
 //!
 //! Applying goes through [`apply`]; this file holds no write API.
 
+use std::path::PathBuf;
 use std::{
     collections::{HashMap, HashSet, hash_map::Entry},
     path::Path,
@@ -49,6 +50,9 @@ pub fn disk_bytes(roots: &SecretRoots, real: &Path) -> Result<Option<Vec<u8>>, U
 /// The live batches, by key.
 #[derive(Debug, Default)]
 pub struct Stages {
+    /// The real paths the model's applied batches wrote, by writer: what a
+    /// command must not run unasked after.
+    edited: HashMap<StageKey, HashSet<PathBuf>>,
     batches: HashMap<StageKey, Batch>,
     /// The generation of the next batch. One counter for every key: it only
     /// grows, so a generation is never handed out twice.
@@ -204,6 +208,10 @@ impl Stages {
             return Err(StageError::NotProposed);
         }
         let result = apply::apply(ops, batch.entries());
+        // Partly applied counts too: what it may have written is what matters.
+        let written: Vec<PathBuf> = (batch.entries().iter())
+            .map(|entry| entry.target.real.clone())
+            .collect();
         // Drift, a refusal or a clean failure left the disk as it was: the
         // batch stays proposed. An apply or a failed undo closes it.
         let closed = match result {
@@ -213,6 +221,7 @@ impl Stages {
         };
         if let Some(outcome) = closed {
             batch.resolve(id, outcome)?;
+            self.edited.entry(id.key).or_default().extend(written);
             self.batches.remove(&id.key);
             self.labels.remove(&id.key);
             if outcome == Outcome::Applied {
@@ -231,6 +240,19 @@ impl Stages {
         self.labels.remove(&id.key);
         self.applied.remove(&id.key);
         Ok(())
+    }
+
+    /// What the model wrote on the pane of `key`, its workers included.
+    pub fn edited(&self, key: StageKey) -> Vec<PathBuf> {
+        (self.edited.iter())
+            .filter(|(writer, _)| writer.pane() == key.pane())
+            .flat_map(|(_, paths)| paths.iter().cloned())
+            .collect()
+    }
+
+    /// Forgets what the model wrote on `pane`: its conversation is over.
+    pub fn forget_edited(&mut self, pane: PaneId) {
+        self.edited.retain(|writer, _| writer.pane() != pane);
     }
 
     /// Whether the last batch `key` closed was applied, and none is open

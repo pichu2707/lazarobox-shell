@@ -384,6 +384,52 @@ pub fn toolchain_spec_listed(
     Ok(spec)
 }
 
+/// Of a Homebrew prefix, where programs and libraries are. Not the whole of
+/// it: `var` holds the data of its services and `etc` their settings.
+const BREW_PARTS: [&str; 5] = ["bin", "sbin", "Cellar", "opt", "lib"];
+
+fn join(into: &mut Vec<PathBuf>, from: Vec<PathBuf>) {
+    for path in from {
+        push_unique(into, path);
+    }
+}
+
+/// Adds what `more` grants to `into`: a command line may start any tool.
+pub fn join_grants(into: &mut JailSpec, more: JailSpec) {
+    join(&mut into.rx, more.rx);
+    join(&mut into.ro, more.ro);
+    join(&mut into.ro_files, more.ro_files);
+    join(&mut into.rw, more.rw);
+    join(&mut into.rw_files, more.rw_files);
+}
+
+/// Grants each Homebrew prefix that one of the `bins` of a `PATH` is in, part
+/// by part, then judges the joined rules again: never writable and executable.
+pub fn command_line_grants(
+    spec: &mut JailSpec,
+    home: &Path,
+    bins: &[PathBuf],
+    resolve: &dyn Fn(&Path) -> Option<PathBuf>,
+) -> Result<(), Refusal> {
+    for bin in bins {
+        let Some(prefix) = bin.parent().and_then(resolve) else {
+            continue;
+        };
+        // A prefix that is the home, or holds it, is no Homebrew prefix.
+        if home.starts_with(&prefix) || resolve(&prefix.join("bin/brew")).is_none() {
+            continue;
+        }
+        let parts = BREW_PARTS
+            .iter()
+            .filter_map(|part| resolve(&prefix.join(part)));
+        join(&mut spec.rx, parts.collect());
+    }
+    match writable_executable(spec, Os::Linux) {
+        Some((rx, rw)) => Err(Refusal::WritableExec { rx, rw }),
+        None => Ok(()),
+    }
+}
+
 /// What a run gets from a Homebrew prefix. Read and execute only.
 #[derive(Default)]
 struct Brewed {
