@@ -228,8 +228,9 @@ pub(super) struct Exec {
     /// The script lines the user approved a run of, by chat and folder.
     pub(super) approved: Mutex<HashSet<(StageKey, PathBuf, String)>>,
     /// The chats in which a command that may have changed what a build runs
-    /// started, until the user looks at the next such run.
-    pub(super) changed: Mutex<HashSet<StageKey>>,
+    /// started, by pane, each with the tools whose next run the user has
+    /// looked at since.
+    pub(super) changed: Mutex<HashMap<crate::runtime::PaneId, Vec<Program>>>,
     pub(super) gate: RunGate,
     /// What the jail probe says now.
     pub(super) jail: Box<dyn Fn() -> JailSupport + Send + Sync>,
@@ -278,6 +279,12 @@ impl Exec {
     /// The sink of `key`'s runs that were dropped before they ended (a shared
     /// handle): the next ask peeks at it for the user's notice, and every result drains
     /// it for the model.
+    /// A command of the chat of `key` may have written what a build runs.
+    pub(super) fn mark_changed(&self, key: StageKey) {
+        use crate::runtime::tools::host::files::lock_set;
+        lock_set(&self.changed).insert(key.pane(), Vec::new());
+    }
+
     pub(super) fn sink(&self, key: StageKey) -> Unreported {
         let mut sinks = self.sinks.lock().unwrap_or_else(PoisonError::into_inner);
         sinks.entry(key).or_default().clone()
@@ -1138,6 +1145,7 @@ async fn go(
         return Err(NO_SANDBOX.to_owned());
     };
     let unreported = host.exec.sink(plan.key);
+    host.exec.mark_changed(plan.key);
     let unprotected = plan.unprotected.clone();
     let locks = plan.locked.as_ref().is_some_and(|l| !l.is_empty());
     let contained = plan.locked.is_some();

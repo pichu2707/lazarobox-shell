@@ -38,10 +38,7 @@ pub fn places(root: &Path) -> Places {
                 places.locked.extend(pointed(root, &git));
             }
         }
-        // A command could make one, with a hook git would later run outside:
-        // [`Reserved`](super::scratch::Reserved) makes it empty, to be locked.
-        Err(e) if e.kind() == ErrorKind::NotFound => places.locked.push(git),
-        Err(_) => open.push(".git"),
+        Err(_) => {}
     }
     let lzr = root.join(LZR);
     match fs::symlink_metadata(&lzr) {

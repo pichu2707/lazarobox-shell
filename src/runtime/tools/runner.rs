@@ -433,12 +433,16 @@ pub async fn run_jailed_live(
     // Lazarobox's folder has to exist to be locked. Where it cannot be made,
     // the command cannot make it either.
     let mut reserved = Vec::new();
+    let mut no_repository = false;
     for name in [locked::LZR, ".git"] {
         let place = job.root.join(name);
         if job.spec.locked.contains(&place) {
             match Reserved::new(&place) {
                 // Held until the run ends.
-                Ok(made) => reserved.push(made),
+                Ok(made) => {
+                    no_repository |= name == ".git" && made.ours();
+                    reserved.push(made);
+                }
                 // A `.git` file of a linked worktree is there already.
                 Err(_) if place.is_file() => {}
                 Err(_) => job.spec.locked.retain(|path| *path != place),
@@ -449,6 +453,20 @@ pub async fn run_jailed_live(
     let mut cleanup = Cleanup(vec![job.scratch]);
     let mut env = scrub(read, &job.root, &tmp);
     env.extend(job.build_env);
+    // go would stop at an empty `.git` it cannot read a revision from. What
+    // the user set stays.
+    if no_repository {
+        let set = env.iter().rev().find(|(name, _)| name == "GOFLAGS");
+        let mut flags = set
+            .map(|(_, value)| value.clone())
+            .or_else(|| read("GOFLAGS"))
+            .unwrap_or_default();
+        if !flags.is_empty() {
+            flags.push(" ");
+        }
+        flags.push("-buildvcs=false");
+        env.push(("GOFLAGS".into(), flags));
+    }
     // Hook installers would fail on the read-only `.git`, and cargo-husky
     // fails the whole build: each is told not to try.
     if !job.spec.locked.is_empty() {

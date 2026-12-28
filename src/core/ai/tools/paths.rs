@@ -753,6 +753,7 @@ const BUILD_FILES: &[&str] = &[
     "conftest.py",
     "go.mod",
     "justfile",
+    "gnumakefile",
     "rakefile",
     "tox.ini",
     "noxfile.py",
@@ -831,6 +832,10 @@ pub(crate) fn is_build_file(rel: &Path) -> bool {
         ]
         .iter()
         .any(|head| name.starts_with(head))
+        // Settings that the tools load as code, or that name what they run.
+        || name.contains(".config.")
+        || (name.starts_with('.') && (name.ends_with("rc") || name.contains("rc.")))
+        || (name.starts_with("tsconfig") && name.ends_with(".json"))
         || [".sh", ".ps1", ".bat", ".cmd"]
             .iter()
             .any(|ext| name.ends_with(ext))

@@ -1453,11 +1453,20 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                     NOT_COMMAND,
                 ),
                 (Decision::Typed(number), Call::RunInPane { .. }) => ended(
-                    ToolStatus::Ok,
+                    // What runs in a pane writes what a later build runs too.
+                    {
+                        if let Some(key) = scope.stage_key {
+                            host.exec.mark_changed(key);
+                        }
+                        ToolStatus::Ok
+                    },
                     typed_text(None),
                     &format!("typed into pane {number} \u{2014} not run"),
                 ),
                 (Decision::Sent | Decision::SentNotRun(_), Call::RunInPane { .. }) => {
+                    if let Some(key) = scope.stage_key {
+                        host.exec.mark_changed(key);
+                    }
                     let why = match decision {
                         Decision::SentNotRun(why) => Some(why),
                         _ => None,

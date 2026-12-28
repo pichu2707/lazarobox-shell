@@ -20,6 +20,22 @@ use crate::runtime::run_check;
 use crate::runtime::tools::host::Locality;
 use crate::runtime::tools::host::files::lock_set;
 
+/// Whether `root` has a repository: an empty `.git` is what a killed run left.
+fn is_repository(root: &Path) -> bool {
+    let git = root.join(".git");
+    exists(&git) && fs::read_dir(&git).map_or(true, |mut entries| entries.next().is_some())
+}
+
+/// A command could make a repository where there is none, with a hook git
+/// would later run outside the sandbox: the name is locked too, and the
+/// runner makes it, empty, for the run.
+fn reserve_git(locked: &mut Vec<PathBuf>, root: &Path) {
+    let git = root.join(".git");
+    if !exists(&git) {
+        locked.push(git);
+    }
+}
+
 /// The tools whose folders a command line may use.
 const TOOLS: [Program; 8] = [
     Program::Cargo,
@@ -143,12 +159,16 @@ async fn attempt(
         return Err(CHANGED.to_owned());
     }
     let slot = (host.exec.gate.acquire(now.key).await).map_err(|why| why.text().to_owned())?;
+    // Told before the last look at the disk: the channel may be full.
+    if asked.class.effects.reads_github {
+        let _ = scope.events.send(StreamEvent::GithubStarted).await;
+    }
     // The wait for a slot may be long.
     let last = plan(host, scope, call).await;
     if !last.is_ok_and(|last| still(&last)) || !asked.folder.unchanged() {
         return Err(CHANGED.to_owned());
     }
-    remember(host, scope, &asked, prompted).await;
+    remember(host, scope, &asked, prompted);
     let why = permit.why();
     let mut done = start(host, permit, asked, now.locked, notices).await;
     drop(slot);
@@ -163,25 +183,25 @@ async fn attempt(
 
 /// What this run leaves behind for the next ones: the script lines the user
 /// approved, and what it may bring or change. Told before the start.
-async fn remember(host: &ToolHost, scope: &TurnScope, plan: &ShellPlan, prompted: bool) {
+fn remember(host: &ToolHost, scope: &TurnScope, plan: &ShellPlan, prompted: bool) {
     let key = plan.key;
     let work = plan.class.unasked();
-    let declared = work
-        .as_ref()
-        .is_some_and(|u| matches!(u.work(), Does::Parts(_)));
     if prompted {
         let mut approved = lock_set(&host.exec.approved);
         for line in script_lines_of(plan.shown.as_deref()) {
             approved.insert((key, plan.folder.cwd.clone(), line.to_owned()));
         }
-        // The user looked, and was told that something may have changed.
-        if declared {
-            lock_set(&host.exec.changed).remove(&key);
+        // The user looked, and was told that something may have changed: for
+        // these tools they did.
+        if let Some(Does::Parts(parts)) = work.as_ref().map(|u| u.work())
+            && let Some(cleared) = lock_set(&host.exec.changed).get_mut(&key.pane())
+        {
+            cleared.extend(parts.iter().map(|(program, _)| *program));
         }
     }
     // A command of any other kind may write what a later build runs.
     if work.is_none() {
-        lock_set(&host.exec.changed).insert(key);
+        host.exec.mark_changed(key);
     }
     if plan.class.effects.network {
         scope.fetched.store(true, Ordering::Relaxed);
@@ -190,7 +210,6 @@ async fn remember(host: &ToolHost, scope: &TurnScope, plan: &ShellPlan, prompted
     if plan.class.effects.reads_github {
         scope.github_read.store(true, Ordering::Relaxed);
         scope.shell_blocked.store(true, Ordering::Relaxed);
-        let _ = scope.events.send(StreamEvent::GithubStarted).await;
     }
 }
 
@@ -205,8 +224,14 @@ fn ask_for(host: &ToolHost, scope: &TurnScope, call: &ShellCall, plan: &ShellPla
     let note = |text: &str| Some(format!("{NOTE_MARK}{text}"));
     let scripts = script_lines_of(plan.shown.as_deref()).next().is_some();
     let again = scripts.then(|| note(SCRIPTS_AGAIN)).flatten();
-    let declared = (plan.class.unasked()).is_some_and(|u| matches!(u.work(), Does::Parts(_)));
-    let changed = (declared && lock_set(&host.exec.changed).contains(&plan.key))
+    let unseen = |work: &Does| match (work, lock_set(&host.exec.changed).get(&plan.key.pane())) {
+        (Does::Parts(parts), Some(cleared)) => {
+            parts.iter().any(|(program, _)| !cleared.contains(program))
+        }
+        _ => false,
+    };
+    let changed = (plan.class.unasked())
+        .is_some_and(|u| unseen(u.work()))
         .then(|| note(CHANGED_BEFORE))
         .flatten();
     let own = plan.locked.is_some().then(|| note(OWN_CACHES)).flatten();
@@ -258,7 +283,7 @@ async fn plan(host: &ToolHost, scope: &TurnScope, call: &ShellCall) -> Result<Sh
     let typed = scope.typed.clone();
     let fetched = scope.fetched.load(Ordering::Relaxed);
     let edited = lock(&host.stages).edited(key);
-    let changed = lock_set(&host.exec.changed).contains(&key);
+    let changed = lock_set(&host.exec.changed).get(&key.pane()).cloned();
     let approved: Vec<(PathBuf, String)> = (lock_set(&host.exec.approved).iter())
         .filter(|(chat, ..)| *chat == key)
         .map(|(_, cwd, line)| (cwd.clone(), line.clone()))
@@ -295,7 +320,12 @@ async fn plan(host: &ToolHost, scope: &TurnScope, call: &ShellCall) -> Result<Sh
                     && verb.is_none_or(|verb| rest.is_some_and(|w| w == verb))
             })
         };
-        if !exists(&root.join(".git")) && runs_git(Some("init")) {
+        // Only the root's own name is reserved: another folder may get one.
+        let init_here = parts.iter().any(|words| {
+            matches!(words.as_slice(), [git, init, rest @ ..] if git == "git" && init == "init"
+                && rest.iter().all(|w| w.starts_with('-') || w == "."))
+        });
+        if init_here && cwd == root && !is_repository(&root) {
             return Err(NO_REPOSITORY.into());
         }
         let (scripts, mut shown) = scripts_of(&command, &root, &cwd, timeout)?;
@@ -304,7 +334,8 @@ async fn plan(host: &ToolHost, scope: &TurnScope, call: &ShellCall) -> Result<Sh
             shown = Some(shown.map_or(note.clone(), |shown| format!("{shown}\n{note}")));
         }
         let folder = Folder::open(&root, &cwd).ok_or(Cow::Borrowed(REFUSED))?;
-        let places = locked::places(&folder.root);
+        let mut places = locked::places(&folder.root);
+        reserve_git(&mut places.locked, &folder.root);
         let tried = helper.and_then(|helper| {
             let scratch = Scratch::unique(parent.as_deref()?, "probe").ok()?;
             let tmp = scratch.path();
@@ -353,7 +384,7 @@ async fn plan(host: &ToolHost, scope: &TurnScope, call: &ShellCall) -> Result<Sh
                     shown: shown.as_deref(),
                     edited: &edited,
                     approved: &approved,
-                    changed,
+                    changed: changed.as_ref(),
                     fetched,
                 };
                 let from_root = folder.cwd.strip_prefix(&folder.root).ok()?.to_str()?;
@@ -392,7 +423,9 @@ struct Disk<'a> {
     edited: &'a [PathBuf],
     /// The script lines the user approved, by folder.
     approved: &'a [(PathBuf, String)],
-    changed: bool,
+    /// The tools the user has looked at since something may have changed;
+    /// `None` while nothing has.
+    changed: Option<&'a Vec<Program>>,
     fetched: bool,
 }
 
@@ -432,53 +465,46 @@ impl DiskChecks for Disk<'_> {
         let (root, cwd) = (&self.folder.root, &self.folder.cwd);
         pinned(program, args.to_vec(), root, cwd, self.timeout).is_ok_and(|pin| {
             let shown = pin.and_then(|pin| pin.shown);
-            script_lines_of(shown.as_deref())
-                .all(|line| (self.approved.iter()).any(|(at, seen)| at == cwd && seen == line))
+            // What is not shown was never approved.
+            let hidden = (shown.iter())
+                .flat_map(|text| text.split('\n'))
+                .any(|line| line.starts_with(NOTE_MARK) && line.contains("not shown"));
+            !hidden
+                && script_lines_of(shown.as_deref())
+                    .all(|line| (self.approved.iter()).any(|(at, seen)| at == cwd && seen == line))
         })
     }
 
-    fn model_edits(&self) -> bool {
-        !self.changed && !runs_edited(self.edited, &self.folder.root, self.shown)
+    fn model_edits(&self, program: Program) -> bool {
+        let seen = self
+            .changed
+            .is_none_or(|cleared| cleared.contains(&program));
+        seen && !runs_edited(self.edited, &self.folder.root, &self.folder.cwd, self.shown)
     }
 
     fn untainted(&self) -> bool {
         !self.fetched
     }
 
-    fn only_manager(&self, manager: &str) -> bool {
-        let mut found = HashSet::new();
-        for folder in [&self.folder.root, &self.folder.cwd] {
-            let has = |name: &str| exists(&folder.join(name));
-            let locks: [(&str, &[&str]); 4] = [
-                ("npm", &["package-lock.json", "npm-shrinkwrap.json"]),
-                ("pnpm", &["pnpm-lock.yaml"]),
-                ("yarn", &["yarn.lock"]),
-                ("bun", &["bun.lock", "bun.lockb"]),
-            ];
-            found.extend(
-                (locks.iter())
-                    .filter(|(_, files)| files.iter().any(|file| has(file)))
-                    .map(|(name, _)| *name),
-            );
-            if has("package.json") && !locks.iter().any(|(_, files)| files.iter().any(|f| has(f))) {
-                found.insert("an unnamed one of node");
-            }
-            found.extend(has("Cargo.toml").then_some("cargo"));
-            found.extend(has("go.mod").then_some("go"));
-        }
-        found.len() == 1 && found.contains(manager)
-    }
-
-    fn deletions(&self, paths: &[String]) -> bool {
-        may_delete(&self.folder.root, &self.folder.cwd, paths)
+    fn deletions(&self, paths: &[(String, bool)]) -> bool {
+        let cwd = &self.folder.cwd;
+        let spoken = paths
+            .iter()
+            .all(|(path, folder)| *folder || !cwd.join(path).is_dir());
+        let paths: Vec<String> = paths.iter().map(|(path, _)| path.clone()).collect();
+        spoken && may_delete(&self.folder.root, cwd, &paths)
     }
 }
 
 /// Whether the model wrote a file that a command would run: one that builds
 /// run, or one that a script line names, with or without its extension.
-fn runs_edited(edited: &[PathBuf], root: &Path, shown: Option<&str>) -> bool {
+fn runs_edited(edited: &[PathBuf], root: &Path, cwd: &Path, shown: Option<&str>) -> bool {
     let words: Vec<&str> = (shown.unwrap_or_default())
         .split(|c: char| !(c.is_alphanumeric() || "-_./".contains(c)))
+        .map(|word| word.trim_start_matches("./"))
+        .filter(|word| !matches!(*word, "" | "." | ".."))
+        .collect();
+    let named: Vec<&str> = (words.iter())
         .filter_map(|word| word.rsplit('/').find(|part| !part.is_empty()))
         .collect();
     edited.iter().any(|path| {
@@ -487,9 +513,13 @@ fn runs_edited(edited: &[PathBuf], root: &Path, shown: Option<&str>) -> bool {
         };
         let part = |part: Option<&OsStr>| {
             part.and_then(|name| name.to_str())
-                .is_some_and(|name| words.contains(&name))
+                .is_some_and(|name| named.contains(&name))
         };
-        is_build_file(rel) || part(rel.file_name()) || part(rel.file_stem())
+        // A folder a script names holds what it runs: `node scripts/check`.
+        let from = [Some(rel), path.strip_prefix(cwd).ok()];
+        let inside =
+            (from.into_iter().flatten()).any(|rel| words.iter().any(|word| rel.starts_with(word)));
+        is_build_file(rel) || inside || part(rel.file_name()) || part(rel.file_stem())
     })
 }
 
@@ -799,7 +829,10 @@ async fn start(
     let nonce = new_nonce().ok_or(COULD_NOT)?;
     let helper = host.exec.helper.clone().ok_or(NO_SANDBOX)?;
     let unreported = host.exec.sink(plan.key);
-    let locked = fresh_locked(locked, &plan.folder.root);
+    let mut locked = fresh_locked(locked, &plan.folder.root);
+    if let Some(locked) = &mut locked {
+        reserve_git(locked, &plan.folder.root);
+    }
     let (contained, locks) = (
         locked.is_some(),
         locked.as_ref().is_some_and(|l| !l.is_empty()),

@@ -25,13 +25,12 @@ pub trait DiskChecks {
     /// Every script body the part runs is one the user was shown and approved.
     fn script_bodies(&self, program: Program, args: &[String]) -> bool;
     /// Nothing that a build or a test runs was changed since the user looked.
-    fn model_edits(&self) -> bool;
+    fn model_edits(&self, program: Program) -> bool;
     /// No command of this turn may have brought text from outside.
     fn untainted(&self) -> bool;
-    /// `manager` is the only package manager of the project.
-    fn only_manager(&self, manager: &str) -> bool;
-    /// Each path is the project's own and reached by no link.
-    fn deletions(&self, paths: &[String]) -> bool;
+    /// Each path is the project's own and reached by no link, and a folder
+    /// among them is one the user spoke of as a folder.
+    fn deletions(&self, paths: &[(String, bool)]) -> bool;
 }
 
 /// What a command does when it may go unasked.
@@ -74,10 +73,9 @@ impl Unasked {
             ),
             Work::Parts(parts) => (
                 disk.untainted()
-                    && disk.model_edits()
-                    && parts
-                        .iter()
-                        .all(|(program, args)| disk.script_bodies(*program, args)),
+                    && parts.iter().all(|(program, args)| {
+                        disk.model_edits(*program) && disk.script_bodies(*program, args)
+                    }),
                 DECLARED,
             ),
         };

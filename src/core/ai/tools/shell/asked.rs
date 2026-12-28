@@ -1,6 +1,7 @@
 //! Whether the user asked, in what they typed this turn, for the package a
-//! command adds or the files it deletes. Only a whole sentence of one closed
-//! form counts, so that a longer request that mentions a name allows nothing.
+//! command adds or the files it deletes. Only a whole message of closed-form
+//! sentences counts, so that a longer request that mentions a name, or takes
+//! it back, allows nothing.
 //! Pure: the disk has its say in [`Asked::clear`]. Unsure is no.
 
 use super::permit::{DiskChecks, Permit, YOU_ASKED};
@@ -26,10 +27,11 @@ const QUOTES: [char; 9] = [
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 enum Wanted {
-    /// The manager, its arguments and the packages among them, as written.
-    Add(Program, Vec<String>, Vec<String>),
-    /// The paths as the command names them, from its folder.
-    Delete(Vec<String>),
+    /// The manager and its arguments: the verb, then the packages.
+    Add(Program, Vec<String>),
+    /// The paths as the command names them, from its folder, each with
+    /// whether the user spoke of it as a folder.
+    Delete(Vec<(String, bool)>),
 }
 
 /// A plain package addition or deletion whose every name the user asked for.
@@ -37,17 +39,13 @@ enum Wanted {
 pub struct Asked {
     command: String,
     wanted: Wanted,
-    /// Every sentence that asked named the manager too.
-    named: bool,
 }
 
 impl Asked {
     pub fn clear(self, disk: &impl DiskChecks) -> Option<Permit> {
         let clear = match &self.wanted {
-            Wanted::Add(program, args, _) => {
-                (self.named || disk.only_manager(program.name()))
-                    && disk.model_edits()
-                    && disk.script_bodies(*program, args)
+            Wanted::Add(program, args) => {
+                disk.model_edits(*program) && disk.script_bodies(*program, args)
             }
             Wanted::Delete(paths) => disk.deletions(paths),
         };
@@ -56,16 +54,18 @@ impl Asked {
 }
 
 /// What `command`, run in `cwd` (from the project's root, empty for the root),
-/// does when it is one plain package addition or deletion and every package or
-/// path of it is in a sentence of `typed`, the messages the user typed in this
-/// turn, that asks for exactly that.
+/// does when it is one plain package addition or deletion and `typed`, the
+/// messages the user typed in this turn, ask for exactly that and hold nothing
+/// else. A package also needs its manager named, or the command typed whole.
 pub fn user_asked(command: &str, cwd: &str, typed: &[String]) -> Option<Asked> {
     let words: Vec<&str> = command.split(' ').collect();
     if !words.iter().all(|word| exec::is_plain_word(word)) {
         return None;
     }
-    let wanted = match words.as_slice() {
-        ["rm" | "rmdir", rest @ ..] => Wanted::Delete(paths(rest)?),
+    let mut wanted = match words.as_slice() {
+        ["rm" | "rmdir", rest @ ..] => {
+            Wanted::Delete(paths(rest)?.into_iter().map(|path| (path, false)).collect())
+        }
         [
             manager @ ("cargo" | "pnpm" | "yarn" | "bun"),
             "add",
@@ -75,36 +75,60 @@ pub fn user_asked(command: &str, cwd: &str, typed: &[String]) -> Option<Asked> {
         ["go", "get", rest @ ..] => added("go", "get", rest)?,
         _ => return None,
     };
-    let (deletes, manager, names): (bool, &str, Vec<String>) = match &wanted {
-        Wanted::Add(program, _, names) => (false, program.name(), names.clone()),
-        Wanted::Delete(paths) => {
-            let from_root = |path: &String| match cwd {
-                "" | "." => path.clone(),
-                cwd => format!("{cwd}/{path}"),
-            };
-            (true, "", paths.iter().map(from_root).collect())
+    let mut whole = false;
+    let mut sentences_typed = Vec::new();
+    for message in typed {
+        let message = message.trim();
+        if message.strip_suffix(['.', '!']).unwrap_or(message) == command {
+            whole = true;
+            continue;
         }
-    };
-    let asked: Vec<Sentence> = (typed.iter())
-        .flat_map(|message| sentences(message))
-        .filter_map(|sentence| parse(&sentence))
-        .filter(|sentence| sentence.deletes == deletes)
-        .filter(|sentence| deletes || sentence.manager.is_none_or(|m| m == manager))
-        .collect();
-    let mut named = true;
-    for name in &names {
-        let holding: Vec<&Sentence> = (asked.iter())
-            .filter(|sentence| sentence.names.contains(name))
-            .collect();
-        if holding.is_empty() {
+        if message.contains(QUOTES) || message.contains(['?', '>']) {
             return None;
         }
-        named &= holding.iter().any(|sentence| sentence.manager.is_some());
+        for sentence in sentences(message) {
+            sentences_typed.push(parse(&sentence)?);
+        }
+    }
+    let (deletes, manager) = match &wanted {
+        Wanted::Add(program, _) => (false, Some(program.name())),
+        Wanted::Delete(_) => (true, None),
+    };
+    // A sentence of another kind may take back what one before it asked.
+    let contrary = |sentence: &Sentence| {
+        sentence.deletes != deletes || sentence.manager.is_some_and(|m| Some(m) != manager)
+    };
+    if sentences_typed.iter().any(contrary) || (!whole && sentences_typed.is_empty()) {
+        return None;
+    }
+    let asked = |name: &str| {
+        (sentences_typed.iter())
+            .filter(|sentence| sentence.manager == manager)
+            .flat_map(|sentence| &sentence.names)
+            .filter(|(said, _)| said == name)
+            .map(|(_, folder)| *folder)
+            .reduce(|a, b| a || b)
+    };
+    match &mut wanted {
+        Wanted::Add(_, args) => {
+            if !whole && args[1..].iter().any(|name| asked(name).is_none()) {
+                return None;
+            }
+        }
+        Wanted::Delete(paths) => {
+            for (path, folder) in paths {
+                let from_root = match cwd {
+                    "" | "." => path.clone(),
+                    cwd => format!("{cwd}/{path}"),
+                };
+                // The user's own command says what it removes.
+                *folder = if whole { true } else { asked(&from_root)? };
+            }
+        }
     }
     Some(Asked {
         command: command.to_owned(),
         wanted,
-        named,
     })
 }
 
@@ -112,13 +136,14 @@ fn added(manager: &str, verb: &str, specs: &[&str]) -> Option<Wanted> {
     let program = Program::parse(manager)?;
     let names = packages(specs, program == Program::Go)?;
     let args = std::iter::once(verb.to_owned()).chain(names.iter().cloned());
-    Some(Wanted::Add(program, args.collect(), names))
+    Some(Wanted::Add(program, args.collect()))
 }
 
 /// One sentence of the closed form.
 struct Sentence {
     deletes: bool,
-    names: Vec<String>,
+    /// Each name, with whether it was spoken of as a folder.
+    names: Vec<(String, bool)>,
     manager: Option<&'static str>,
 }
 
@@ -165,15 +190,31 @@ fn parse(sentence: &str) -> Option<Sentence> {
         manager = Some(*MANAGERS.iter().find(|m| is(Some(name), m))?);
         rest = head;
     }
-    let mut names = Vec::new();
+    let mut names: Vec<(String, bool)> = Vec::new();
     let mut wants_name = true;
+    // `the` may only lead to `folder`.
+    let (mut article, mut folder) = (false, false);
     for word in rest {
         let joins = matches!(word.as_str(), "," | "and" | "y");
+        let lower = word.to_lowercase();
         match (wants_name, joins) {
-            (true, false) => names.push(word.clone()),
+            (true, false) if !article && !folder && matches!(lower.as_str(), "the" | "la") => {
+                article = true;
+                continue;
+            }
+            (true, false) if !folder && matches!(lower.as_str(), "folder" | "carpeta") => {
+                folder = true;
+                continue;
+            }
+            (true, false) if !article || folder => {
+                let name = word.strip_suffix('/');
+                folder |= name.is_some();
+                names.push((name.unwrap_or(word).to_owned(), folder));
+                (article, folder) = (false, false);
+            }
             (false, true) => {}
             // `a, and b`.
-            (true, true) if word != "," && !names.is_empty() => continue,
+            (true, true) if word != "," && !names.is_empty() && !article && !folder => continue,
             _ => return None,
         }
         wants_name = joins;
@@ -185,26 +226,21 @@ fn parse(sentence: &str) -> Option<Sentence> {
     })
 }
 
-/// The sentences of a message that holds nothing quoted. A line break ends
-/// none, so a wrapped `do not` keeps its sentence whole.
+/// The sentences of a message. A line break ends none, so a wrapped `do not`
+/// keeps its sentence whole.
 fn sentences(message: &str) -> Vec<String> {
-    let quoted = message.contains(QUOTES)
-        || message
-            .lines()
-            .any(|line| line.trim_start().starts_with('>'));
-    if quoted {
-        return Vec::new();
-    }
     let mut out = Vec::new();
     let mut sentence = Vec::new();
     for word in message.split_whitespace() {
         sentence.push(word);
-        if word.ends_with(['.', '!', '?']) {
+        if word.ends_with(['.', '!']) {
             out.push(sentence.join(" "));
             sentence.clear();
         }
     }
-    out.push(sentence.join(" "));
+    if !sentence.is_empty() {
+        out.push(sentence.join(" "));
+    }
     out
 }
 
@@ -254,9 +290,8 @@ mod tests {
     use super::super::{ReadTarget, Verb};
     use super::*;
 
-    /// The answer of the disk: a project with `manager` alone, in which every
-    /// check passes.
-    struct Project(&'static str);
+    /// The answer of the disk: every check passes.
+    struct Project;
 
     impl DiskChecks for Project {
         fn cwd(&self) -> bool {
@@ -274,73 +309,75 @@ mod tests {
         fn script_bodies(&self, _: Program, _: &[String]) -> bool {
             true
         }
-        fn model_edits(&self) -> bool {
+        fn model_edits(&self, _: Program) -> bool {
             true
         }
         fn untainted(&self) -> bool {
             true
         }
-        fn only_manager(&self, manager: &str) -> bool {
-            manager == self.0
-        }
-        fn deletions(&self, _: &[String]) -> bool {
+        fn deletions(&self, _: &[(String, bool)]) -> bool {
             true
         }
     }
 
-    fn goes(command: &str, cwd: &str, text: &str, only: &'static str) -> bool {
-        user_asked(command, cwd, &[text.to_owned()])
-            .and_then(|asked| asked.clear(&Project(only)))
+    fn goes(command: &str, cwd: &str, typed: &[&str]) -> bool {
+        let typed: Vec<String> = typed.iter().map(|text| (*text).to_owned()).collect();
+        user_asked(command, cwd, &typed)
+            .and_then(|asked| asked.clear(&Project))
             .is_some()
     }
 
     #[test]
-    fn a_whole_sentence_of_the_closed_form_allows_the_package() {
+    fn a_whole_message_of_the_closed_form_allows_the_package() {
         for text in [
-            "add lodash",
-            "Add lodash.",
-            "please install lodash",
-            "install lodash, please",
-            "instala lodash por favor",
-            "por favor, instalar lodash",
-            "Añade lodash",
-            "agrega lodash",
             "add lodash with npm",
-            "instala lodash con npm!",
-            "The tests fail. Add lodash.",
+            "Add lodash with npm.",
+            "please install lodash with npm",
+            "install lodash with npm, please",
+            "instala lodash con npm por favor",
+            "por favor, instalar lodash con npm",
+            "A\u{f1}ade lodash con npm!",
+            "agrega lodash con npm",
+            "npm install lodash",
+            "npm install lodash.",
         ] {
-            assert!(goes("npm install lodash", "", text, "npm"), "{text}");
+            assert!(goes("npm install lodash", "", &[text]), "{text}");
         }
+        let serde = "cargo add serde tokio clap";
+        assert!(goes(serde, "", &["add serde, tokio y clap with cargo"]));
+        assert!(goes(serde, "", &[serde]));
         assert!(goes(
-            "cargo add serde tokio",
+            "npm i @types/node",
             "",
-            "add serde and tokio",
-            "cargo"
-        ));
-        assert!(goes(
-            "cargo add serde tokio clap",
-            "",
-            "add serde, tokio y clap",
-            "cargo"
-        ));
-        assert!(goes("npm i @types/node", "", "install @types/node", "npm"));
-        assert!(goes(
-            "npm install lodash@4.1.0",
-            "",
-            "add lodash@4.1.0",
-            "npm"
+            &["install @types/node with npm"]
         ));
         assert!(goes(
             "go get github.com/a/b",
             "",
-            "add github.com/a/b",
-            "go"
+            &["add github.com/a/b with go"]
         ));
     }
 
-    // What the security review got through with no prompt, in both languages.
+    // "install dependencies" or "add it" must not fetch a package of that name.
     #[test]
-    fn a_mention_inside_a_longer_request_allows_nothing() {
+    fn a_package_needs_its_manager_or_the_whole_command() {
+        for (command, text) in [
+            ("npm install dependencies", "install dependencies"),
+            ("npm install tests", "add tests"),
+            ("npm install it", "add it"),
+            ("npm install todo", "instala todo"),
+            ("npm install lodash", "add lodash"),
+            ("npm install lodash", "add lodash with pnpm"),
+            ("npm install lodash", "npm i lodash"),
+            ("npm install lodash", "npm install lodash lodash-es"),
+        ] {
+            assert!(!goes(command, "", &[text]), "{command}: {text}");
+        }
+    }
+
+    // What the security reviews got through with no prompt, in both languages.
+    #[test]
+    fn anything_else_in_the_message_allows_nothing() {
         for (command, text) in [
             (
                 "rm src/main.rs",
@@ -351,59 +388,73 @@ mod tests {
                 "quita los imports sin usar de src/main.rs",
             ),
             ("rm src/a.rs", "borra la l\u{ed}nea 3 de src/a.rs"),
-            ("rm src/a.rs", "delete line 3 of src/a.rs"),
             ("rm .gitignore", "remove dist from .gitignore"),
-            ("rm .gitignore", "quita dist de .gitignore"),
-            ("npm install button", "add a button to the page"),
+            ("npm install button", "add a button to the page with npm"),
+            ("npm install lodash", "add ramda instead of lodash with npm"),
+            ("npm install lodash", "do not add lodash with npm"),
+            ("npm install lodash", "add lodash with npm?"),
             (
-                "npm install button",
-                "a\u{f1}ade un button a la p\u{e1}gina",
+                "npm install lodash",
+                "the README says \"add lodash with npm\"",
             ),
-            ("npm install lodash", "add ramda instead of lodash"),
-            ("npm install lodash", "a\u{f1}ade ramda en vez de lodash"),
-            ("npm install lodash", "do not add lodash"),
-            ("npm install lodash", "no instales lodash"),
-            ("npm install lodash", "add lodash?"),
-            ("npm install lodash", "\u{bf}a\u{f1}ade lodash?"),
-            ("npm install lodash", "the README says \"add lodash\""),
-            ("npm install lodash", "\"it fails. add lodash. then\""),
-            ("npm install lodash", "el error dice 'instala lodash'"),
-            ("npm install lodash", "run `add lodash`"),
-            ("npm install lodash", "```\nadd lodash\n```"),
-            ("npm install lodash", "> add lodash"),
-            ("rm dist", "> they wrote:\ndelete dist"),
-            ("rm dist", "do not\ndelete dist"),
-            ("rm dist", "no\nborres dist. never; delete dist"),
-            ("npm install lodash", "add lodash with pnpm"),
-            ("npm install lodash", "add lodash and then run the tests"),
-            ("npm install lodash", "add lodash-es"),
-            ("npm install lodash", "remove lodash"),
+            ("npm install lodash", "run `npm install lodash`"),
+            ("npm install lodash", "```\nnpm install lodash\n```"),
+            ("npm install lodash", "> add lodash with npm"),
+            (
+                "npm install lodash",
+                "add lodash with npm. Wait, no, do not add lodash",
+            ),
+            (
+                "npm install lodash",
+                "a\u{f1}ade lodash con npm. No, no lo a\u{f1}adas",
+            ),
+            ("npm install lodash", "add lodash with npm. remove lodash"),
+            ("npm install lodash", "The tests fail. Add lodash with npm."),
+            ("rm a.txt", "delete a.txt. No, keep a.txt"),
+            ("rm a.txt", "borra a.txt. No, deja a.txt"),
+            ("rm a.txt", "do not\ndelete a.txt"),
+            ("rm a.txt", "delete a.txt. Really?"),
         ] {
-            assert!(!goes(command, "", text, "npm"), "{command}: {text}");
+            assert!(!goes(command, "", &[text]), "{command}: {text}");
         }
-    }
-
-    #[test]
-    fn the_manager_is_named_or_is_the_projects_only_one() {
-        assert!(!goes("npm install serde", "", "add serde", "cargo"));
-        assert!(!goes(
-            "npm install serde",
+        assert!(!goes("rm a.txt", "", &["delete a.txt", "no, keep it"]));
+        assert!(goes(
+            "rm a.txt b.txt",
             "",
-            "add serde with cargo",
-            "npm"
+            &["delete a.txt", "delete b.txt."]
         ));
-        assert!(goes("npm install serde", "", "add serde with npm", "cargo"));
     }
 
     #[test]
     fn a_path_is_compared_from_the_root_of_the_project() {
-        assert!(!goes("rm build", "sub", "delete build", ""));
-        assert!(goes("rm build", "sub", "delete sub/build", ""));
-        assert!(goes("rm -f a.txt b.txt", "", "borra a.txt y b.txt", ""));
-        assert!(goes("rm -rf dist", "", "remove dist", ""));
-        assert!(goes("rm .env.local", "", "elimina .env.local", ""));
-        assert!(goes("rmdir out", "", "quita out", ""));
-        assert!(!goes("rm a.txt b.txt", "", "delete a.txt", ""));
+        assert!(!goes("rm build", "sub", &["delete build"]));
+        assert!(goes("rm build", "sub", &["delete sub/build"]));
+        assert!(goes("rm -f a.txt b.txt", "", &["borra a.txt y b.txt"]));
+        assert!(goes("rm .env.local", "", &["elimina .env.local"]));
+        assert!(goes("rmdir out", "", &["quita out/"]));
+        assert!(!goes("rm a.txt b.txt", "", &["delete a.txt"]));
+    }
+
+    // Whether the user spoke of a folder goes to the disk with each path.
+    #[test]
+    fn a_folder_is_told_apart_from_a_file() {
+        let wanted = |text: &str| {
+            let asked = user_asked("rm -rf react", "", &[text.to_owned()]).unwrap();
+            let Wanted::Delete(paths) = asked.wanted else {
+                panic!("a deletion")
+            };
+            paths
+        };
+        for text in [
+            "delete react/",
+            "delete folder react",
+            "delete the folder react",
+            "borra la carpeta react",
+            "borra carpeta react",
+        ] {
+            assert_eq!(wanted(text), [("react".to_owned(), true)], "{text}");
+        }
+        assert_eq!(wanted("remove react"), [("react".to_owned(), false)]);
     }
 
     #[test]
@@ -427,7 +478,7 @@ mod tests {
             ("rm --no-preserve-root a", "delete a"),
             ("find . -delete", "delete ."),
         ] {
-            assert!(!goes(command, "", text, "npm"), "{command}: {text}");
+            assert!(!goes(command, "", &[text]), "{command}: {text}");
         }
     }
 }

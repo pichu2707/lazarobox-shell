@@ -319,7 +319,7 @@ impl Reserved {
         match DirBuilder::new().create(path) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                if !made.contains_key(path) {
+                if !made.contains_key(path) && !left_behind(path) {
                     return Ok(Self(None));
                 }
             }
@@ -327,6 +327,22 @@ impl Reserved {
         }
         *made.entry(path.to_path_buf()).or_default() += 1;
         Ok(Self(Some(path.to_path_buf())))
+    }
+}
+
+/// An empty `.git` is no repository: a lazarobox that was killed left the one
+/// it had reserved, and it goes as that one should have (an empty folder
+/// only).
+fn left_behind(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name == ".git")
+        && fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+        && fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none())
+}
+
+impl Reserved {
+    /// Whether this folder is one of lazarobox's, not the user's.
+    pub fn ours(&self) -> bool {
+        self.0.is_some()
     }
 }
 
