@@ -259,7 +259,7 @@ fn held(dir: &Path) -> Arc<OwnedFd> {
     Arc::new(std::fs::File::open(dir).unwrap().into())
 }
 
-// The lines are told while the command runs, whole ones only.
+// The lines are told while the command runs, the unfinished one too.
 #[tokio::test]
 async fn a_running_command_tells_its_lines_before_it_ends() {
     let fx = fixture();
@@ -272,16 +272,54 @@ async fn a_running_command_tells_its_lines_before_it_ends() {
         tokio::select! {
             _ = &mut run => panic!("it waits for the file"),
             Some(lines) = heard.recv() => {
-                if !lines.is_empty() && lines.last().unwrap() == "one" {
+                // The stand-in for the jail helper prints lines first.
+                if lines.ends_with(&["one".into(), "tw".into()]) {
                     break;
                 }
-                assert!(!lines.iter().any(|line| line == "tw"), "{lines:?}");
             }
         }
     }
     std::fs::write(fx.root.join("go"), "").unwrap();
     let done = run.await.unwrap().done;
     assert!(done.capture.text().ends_with("one\ntwo\n"));
+}
+
+// A bar that redraws and a prompt, from a real program under a pipe.
+#[tokio::test]
+async fn a_running_command_tells_its_redraws_and_its_prompt() {
+    let fx = fixture();
+    let script = "printf '10%%\\r'; sleep 0.3; printf '99%%\\r'; \
+                  while [ ! -e bar ]; do sleep 0.02; done; \
+                  printf '\\n%s: ' Password; while [ ! -e go ]; do sleep 0.02; done; \
+                  printf 'ok\\n'";
+    let (told, mut heard) = tokio::sync::mpsc::unbounded_channel();
+    let sink = move |lines: Vec<String>| told.send(lines).is_ok();
+    let run = run_jailed_live(fx.job(Program::Cargo, script), &parent, Some(&sink));
+    tokio::pin!(run);
+    let mut wanted = [(vec!["99%"], "bar"), (vec!["99%", "Password: "], "go")].into_iter();
+    let mut next = wanted.next();
+    let done = loop {
+        tokio::select! {
+            done = &mut run => break done.unwrap().done,
+            Some(lines) = heard.recv() => {
+                let ends = |want: &[&str]| {
+                    let tail = lines.len().checked_sub(want.len());
+                    tail.is_some_and(|from| lines[from..] == *want)
+                };
+                if let Some((_, file)) = next.as_ref().filter(|(want, _)| ends(want)) {
+                    std::fs::write(fx.root.join(file), "").unwrap();
+                    next = wanted.next();
+                }
+            }
+        }
+    };
+    assert!(next.is_none());
+    // The result glues the redraws.
+    let text = done.capture.text();
+    assert!(
+        text.ends_with(&format!("10%99%\n{}: [REDACTED]\n", "Password")),
+        "{text:?}"
+    );
 }
 
 #[tokio::test]

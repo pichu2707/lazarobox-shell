@@ -21,6 +21,7 @@ baseline.
 
 ### Fixed
 
+- **The live lines of a command show progress bars and prompts.** Output redrawn with carriage returns or from the first column (npm, cargo, pip, curl) shows its latest state instead of staying hidden or ending as `[long line not shown]`, and an unfinished line such as `Password: ` shows too. A last word that could still turn out to be a secret is held back. What the model receives does not change.
 - **A git question is about one folder.** If the chat's folder or its repository changes while `git_add`, `git_commit`, `git_identity_set`, `git_commit_reauthor`, `git_branch_delete`, `git_init`, fetch, pull or push waits for your `y`, nothing runs and the model is told to ask again. When the chat's folder is a link, the question names the real folder.
 - **An Ollama cloud model under another name is treated as one.** The idle memory summary gives it the budget of a cloud model.
 

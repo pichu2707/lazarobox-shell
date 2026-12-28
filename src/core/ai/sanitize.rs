@@ -107,8 +107,9 @@ enum State {
     /// intermediates and repeated ESCs swallowed.
     Esc { seen: usize },
     /// Inside CSI parameters, up to the final byte; `seen` counts the
-    /// parameter and intermediate characters swallowed.
-    Csi { seen: usize },
+    /// parameter and intermediate characters swallowed, and `first` is whether
+    /// they say the first column to a `G`.
+    Csi { seen: usize, first: bool },
     /// Inside a string sequence; `osc` also ends at BEL.
     Str { osc: bool },
     /// ESC seen inside a string: `\` ends it, anything else aborts it.
@@ -124,11 +125,23 @@ pub struct StreamSanitizer {
     /// It survives restarts (`ESC ] ESC ]`), so chaining sequences cannot get
     /// around `STRING_CAP`.
     swallowed: usize,
+    /// Carriage returns outside a sequence are kept, not dropped, and a jump to
+    /// the first column (`ESC [ G`, `ESC [ 1 G`) gives one.
+    returns: bool,
 }
 
 impl StreamSanitizer {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A sanitizer that keeps the carriage returns, for a view that reads
+    /// them as "this line is redrawn".
+    pub fn keeping_returns() -> Self {
+        Self {
+            returns: true,
+            ..Self::default()
+        }
     }
 
     pub fn push(&mut self, text: &str) -> String {
@@ -150,11 +163,18 @@ impl StreamSanitizer {
             State::Ground => match c {
                 '\u{1b}' => self.state = State::Esc { seen: 0 },
                 '\n' | '\t' => self.emit(c, out),
+                // Not ordinary text: the string budget is not refilled.
+                '\r' if self.returns => out.push(c),
                 _ if c.is_control() || is_format(c) => {}
                 _ => self.emit(c, out),
             },
             State::Esc { seen } => match c {
-                '[' => self.state = State::Csi { seen: 0 },
+                '[' => {
+                    self.state = State::Csi {
+                        seen: 0,
+                        first: true,
+                    }
+                }
                 ']' => self.open_string(true),
                 'P' | '_' | '^' | 'X' => self.open_string(false),
                 '\u{1b}' | '\u{20}'..='\u{2f}' if seen + 1 >= CSI_CAP => self.state = State::Ground,
@@ -165,9 +185,18 @@ impl StreamSanitizer {
                     self.step(c, out);
                 }
             },
-            State::Csi { seen } => match c {
+            State::Csi { seen, first } => match c {
                 '\u{20}'..='\u{3f}' if seen + 1 >= CSI_CAP => self.state = State::Ground,
-                '\u{20}'..='\u{3f}' => self.state = State::Csi { seen: seen + 1 },
+                '\u{20}'..='\u{3f}' => {
+                    self.state = State::Csi {
+                        seen: seen + 1,
+                        first: seen == 0 && matches!(c, '0' | '1'),
+                    }
+                }
+                'G' if first && self.returns => {
+                    self.state = State::Ground;
+                    out.push('\r');
+                }
                 '\u{40}'..='\u{7e}' => self.state = State::Ground,
                 _ => {
                     self.state = State::Ground;
