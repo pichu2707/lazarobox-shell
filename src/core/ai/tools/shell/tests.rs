@@ -466,3 +466,22 @@ fn letters_of_another_alphabet_are_marked() {
     assert!(!other("cat canci\u{f3}n.txt"));
     assert!(!other("ls"));
 }
+
+// A `#` bash does not read as a comment hides nothing from the checks.
+#[test]
+fn a_hash_that_starts_no_comment_hides_nothing() {
+    for command in [
+        "echo ${x:- #}; sudo -V",
+        "echo $(true)#; sudo -V",
+        "echo `true`#; sudo -V",
+        "echo `# x`; sudo ls",
+        "[[ a == \" #\" ]]; sudo ls",
+    ] {
+        assert_eq!(check_text(command), Err(Refusal::Sudo), "{command:?}");
+    }
+    assert_eq!(refusal("echo ${x:- #} <<EOF"), Some(Refusal::Heredoc));
+    assert_eq!(refusal("echo ${x:- #} 'open"), Some(Refusal::Quotes));
+    assert!(marks("echo ${x// #/}; npm i evil").0);
+    assert!(marks("(( 1 # )); rm x").1);
+    assert_eq!(refusal("echo `ls # it's` x"), None);
+}

@@ -76,8 +76,15 @@ pub(super) fn lex(command: &str) -> Result<Line, Refusal> {
         word: None,
         target: false,
     };
+    // Inside these a `#` may be no comment, and telling where they end takes a
+    // whole parser: once one appears, nothing is skipped. Reading more can
+    // only refuse or ask more.
+    let comments = !["${", "((", "[[", "$["].iter().any(|s| command.contains(s));
+    // Right after a `)` or a closing backtick, a `#` may continue a word.
+    let mut closed = false;
     let mut chars = command.chars().peekable();
     while let Some(c) = chars.next() {
+        let glued = std::mem::take(&mut closed);
         match (lexer.stack.last().copied(), c) {
             (Some(In::Single), '\'') | (Some(In::Ansi), '\'') | (Some(In::Double), '"') => {
                 lexer.stack.pop();
@@ -88,6 +95,7 @@ pub(super) fn lex(command: &str) -> Result<Line, Refusal> {
             (inside, '`') => {
                 if inside == Some(In::Backtick) {
                     lexer.stack.pop();
+                    closed = true;
                 } else {
                     lexer.stack.push(In::Backtick);
                 }
@@ -110,7 +118,7 @@ pub(super) fn lex(command: &str) -> Result<Line, Refusal> {
                 lexer.stack.push(In::Double);
                 lexer.word.get_or_insert_default();
             }
-            (inside, '#') if lexer.word.is_none() => {
+            (inside, '#') if comments && !glued && lexer.word.is_none() => {
                 // A comment: to the end of the line, or of the backticks.
                 while chars
                     .next_if(|&c| !(inside == Some(In::Backtick) && c == '`'))
@@ -146,6 +154,7 @@ pub(super) fn lex(command: &str) -> Result<Line, Refusal> {
                 if inside == Some(In::Paren) {
                     lexer.stack.pop();
                 }
+                closed = true;
                 lexer.operator();
             }
             (_, ' ') => lexer.end_word(),
