@@ -1,0 +1,685 @@
+use std::path::Path;
+
+use serde_json::json;
+
+use super::*;
+use crate::core::ai::config::Task;
+use crate::core::ai::orchestra::Toolset;
+use crate::core::ai::tools::allow::Program;
+use crate::core::ai::tools::exec::Verb;
+use crate::core::ai::tools::registry::{Family, FamilySet};
+use crate::core::ai::tools::{ToolError, parse_call_in, registry_with, servers};
+
+// Spec (background-commands, "The tool and who has it"): nothing holds the
+// family yet, and a worker or the coordinator never will.
+#[test]
+fn no_toolset_holds_the_shell_family() {
+    let kinds = Task::ALL.into_iter().map(Toolset::for_kind);
+    let toolsets = kinds.chain([Toolset::Orchestrator, Toolset::Simple]);
+    for toolset in toolsets {
+        assert!(!toolset.families().contains(Family::Shell), "{toolset:?}");
+        let capped = toolset.capped(FamilySet::ALL.with(Family::Shell));
+        assert!(!capped.contains(Family::Shell), "{toolset:?}");
+    }
+    assert!(!FamilySet::ALL.contains(Family::Shell));
+    assert!(!FamilySet::LEGACY.contains(Family::Shell));
+}
+
+#[test]
+fn no_list_offers_run_shell_and_a_forged_call_is_unknown() {
+    let args = json!({"command": "ls"});
+    let named = |set| {
+        registry_with(&[], set)
+            .iter()
+            .any(|t| t.name == "run_shell")
+    };
+    for set in [FamilySet::LEGACY, FamilySet::ALL] {
+        assert!(!named(set));
+        let call = parse_call_in("run_shell", &args, &servers::Qualified::default(), set);
+        assert_eq!(call, Err(ToolError::UnknownTool));
+    }
+    // Even a set that names the family parses no call: nothing runs it yet.
+    let set = FamilySet::ALL.with(Family::Shell);
+    let call = parse_call_in("run_shell", &args, &servers::Qualified::default(), set);
+    assert_eq!(call, Err(ToolError::UnknownTool));
+}
+
+#[test]
+fn the_definition_is_the_pinned_one() {
+    let set = FamilySet::EMPTY.with(Family::Shell);
+    let tools = registry_with(&[], set);
+    let [tool] = tools.as_slice() else {
+        panic!("{tools:?}")
+    };
+    assert_eq!(tool.name, "run_shell");
+    assert_eq!(
+        tool.description,
+        "Run one shell command line in the project folder, in the background, and receive its output. Use it for tests, builds, installs and file commands. The user approves it with one key (a read-only command may run at once). Never print a command for the user to copy or run: call this tool instead. It has no terminal and takes no input; a folder change does not last between calls."
+    );
+    assert_eq!(tool.schema["required"], json!(["command"]));
+    let names: Vec<&String> = tool.schema["properties"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .collect();
+    assert_eq!(names, ["command", "cwd", "timeout_secs"]);
+}
+
+fn refusal(command: &str) -> Option<Refusal> {
+    check_text(command).err()
+}
+
+// Spec (background-commands, "What runs is what is shown").
+#[test]
+fn shell_syntax_on_one_line_is_accepted() {
+    for command in [
+        "cargo test",
+        "printf 'b\\na\\n' | sort > out.txt && cat out.txt",
+        "ls *.rs || true; echo done",
+        "echo \"$(git rev-parse HEAD)\" >> log 2>&1",
+        "echo `date`",
+        "echo \"$(echo '\"')\"",
+        "echo \"a'b\" 'c\"d' e\\'f",
+        "echo $'it\\'s'",
+        "ls # it's a comment",
+        "echo a#'b'",
+        "wc -l <<< word",
+        "echo '<<EOF' \"<<\"",
+        "mkdir -p a/{b,c}",
+    ] {
+        assert_eq!(refusal(command), None, "{command:?}");
+    }
+    assert_eq!(refusal(&"a".repeat(4096)), None);
+}
+
+#[test]
+fn each_refusal_has_its_own_text() {
+    for (command, want) in [
+        ("", Refusal::Empty),
+        ("   ", Refusal::Empty),
+        ("ls\nrm -rf .", Refusal::Newline),
+        ("ls\r", Refusal::Newline),
+        ("ls\n", Refusal::Newline),
+        ("ls\u{2028}", Refusal::Invisible),
+        ("ls\t-l", Refusal::Control),
+        ("ls \u{1b}[2J", Refusal::Control),
+        ("ls\0", Refusal::Control),
+        ("ls\u{85}", Refusal::Control),
+        ("ls \u{202e}txt", Refusal::Invisible),
+        ("ls\u{a0}-l", Refusal::Invisible),
+        ("l\u{200b}s", Refusal::Invisible),
+        ("ls \u{3164}", Refusal::Invisible),
+        ("cat <<EOF", Refusal::Heredoc),
+        ("cat<<-'EOF'", Refusal::Heredoc),
+        ("echo \"$(cat <<EOF)\"", Refusal::Heredoc),
+        ("echo `cat <<EOF`", Refusal::Heredoc),
+        ("echo 'a", Refusal::Quotes),
+        ("echo \"a", Refusal::Quotes),
+        ("echo `a", Refusal::Quotes),
+        ("echo $'a\\'", Refusal::Quotes),
+        ("echo \"$(echo ')\"", Refusal::Quotes),
+    ] {
+        assert_eq!(refusal(command), Some(want), "{command:?}");
+    }
+    assert_eq!(refusal(&"a".repeat(4097)), Some(Refusal::TooLong));
+    let all = [
+        Refusal::Empty,
+        Refusal::TooLong,
+        Refusal::Newline,
+        Refusal::Control,
+        Refusal::Invisible,
+        Refusal::Heredoc,
+        Refusal::Quotes,
+    ];
+    let texts: std::collections::HashSet<_> = all.iter().map(|r| r.text()).collect();
+    assert_eq!(texts.len(), all.len());
+    assert!(texts.iter().all(|text| text.is_ascii()));
+}
+
+fn judge(command: &str, local: bool, cwd: &str) -> Result<Classified, Refusal> {
+    let place = Place {
+        home: Path::new("/home/u"),
+        root: Path::new("/home/u/p"),
+        cwd: Path::new(cwd),
+    };
+    let scripts = ["build", "test", "release"].map(String::from);
+    classify(command, &place, local, &scripts)
+}
+
+fn class(command: &str) -> Class {
+    judge(command, false, "")
+        .unwrap_or_else(|why| panic!("{command:?}: {why:?}"))
+        .class
+}
+
+fn listed(program: Program, args: &[&str]) -> Class {
+    let args = args.iter().map(|a| (*a).to_owned()).collect();
+    Class::Listed { program, args }
+}
+
+// Spec (background-commands, "Classes and approval").
+#[test]
+fn each_command_gets_its_class() {
+    for (command, verb) in [
+        ("pwd", Verb::Pwd),
+        ("ls -la src", Verb::Ls),
+        ("tree -L 2", Verb::Tree),
+        ("grep -rn 'fn main' src", Verb::Grep),
+        ("rg -n TODO", Verb::Rg),
+        ("find src -name Cargo.toml", Verb::Find),
+        ("cat Cargo.toml", Verb::Cat),
+        ("head -n 5 src/lib.rs", Verb::Head),
+        ("tail -20 src/lib.rs", Verb::Tail),
+        ("wc -l src/lib.rs", Verb::Wc),
+        ("git status --short", Verb::GitStatus),
+        ("git --no-pager log -n 5", Verb::GitLog),
+        ("git --no-pager diff --stat", Verb::GitDiff),
+        ("git --version", Verb::Version),
+        ("cat /home/u/p/src/lib.rs", Verb::Cat),
+        ("cat ~/p/src/lib.rs", Verb::Cat),
+    ] {
+        let got = class(command);
+        assert!(
+            matches!(got, Class::ReadOnly { verb: v, .. } if v == verb),
+            "{command:?}: {got:?}"
+        );
+    }
+    assert_eq!(class("cargo test"), listed(Program::Cargo, &["test"]));
+    assert_eq!(
+        class("cargo test --bail=2 -- --nocapture"),
+        listed(Program::Cargo, &["test", "--bail=2", "--", "--nocapture"])
+    );
+    assert_eq!(
+        class("npm run build"),
+        listed(Program::Npm, &["run", "build"])
+    );
+    assert_eq!(
+        class("python3 -m pytest -x"),
+        listed(Program::Python3, &["-m", "pytest", "-x"])
+    );
+    for command in [
+        // Shell syntax of any kind.
+        "git status; ls",
+        "cargo test && cargo publish",
+        "ls | wc -l",
+        "ls > out",
+        "ls $HOME",
+        "echo $(id)",
+        "cargo test 'a b'",
+        "cargo test ~",
+        // A "read-only" program made to write or run something.
+        "find . -delete",
+        "find . -exec rm {} +",
+        "find . -execdir sh -c x",
+        "find . -fprint out",
+        "find . -ok rm x",
+        "sort -o out in",
+        "sort in",
+        "uniq in out",
+        "git -c core.pager=x status",
+        "git -C sub status",
+        "git --no-pager diff --ext-diff --stat",
+        "git --no-pager diff",
+        "git --no-pager log -n 5 -p",
+        "git --no-pager log -n 5 --output=x",
+        "git log",
+        "git \"status\"",
+        "rg --pre cat x",
+        "rg -z x",
+        "rg --hidden x",
+        "env",
+        "env rm x",
+        "xargs rm",
+        "sed -n p x",
+        "sed w out",
+        "tree -o out",
+        "tail -f x",
+        // Assignments, paths to a program, quoting, look-alikes.
+        "FOO=1 ls",
+        "FOO=1 cargo test",
+        "/bin/ls",
+        "./ls",
+        "'ls'",
+        "\\ls",
+        "l\\s",
+        "LS",
+        "l\u{0455}",
+        "\u{0441}at x",
+        "ls  -l",
+        " ls",
+        "ls ",
+        // Secrets ask, even inside the project.
+        "cat .env",
+        "grep x sub/.env.local",
+        "cat .git/config",
+        "head server.key",
+        // Not on the run_command table.
+        "cargo publish",
+        "cargo fmt",
+        "cargo test --config=x",
+        "cargo test ../x",
+        "npm run deploy",
+        "npm install left-pad",
+        "make",
+        "rm -rf target",
+        "git commit -m x",
+    ] {
+        assert_eq!(class(command), Class::Free, "{command:?}");
+    }
+}
+
+#[test]
+fn a_local_engine_reads_alone_only_the_base_tier() {
+    let local = |command| judge(command, true, "").unwrap().class;
+    assert!(matches!(
+        local("ls"),
+        Class::ReadOnly { verb: Verb::Ls, .. }
+    ));
+    assert_eq!(local("cat x"), Class::Free);
+    assert_eq!(local("git status"), Class::Free);
+    assert_eq!(local("cargo test"), listed(Program::Cargo, &["test"]));
+}
+
+// No metacharacter, wherever it is put, leaves a command without a prompt.
+#[test]
+fn any_shell_metacharacter_gives_free() {
+    let samples = [
+        "ls -l src",
+        "cat a.txt",
+        "git status",
+        "cargo test",
+        "npm run build",
+    ];
+    let meta = [
+        ";", "&", "&&", "|", "||", "<", ">", ">>", "(", ")", "$", "$(x)", "${x}", "`", "\\", "{",
+        "}", "{a,b}", "*", "?", "[", "]", "!", "#", "^", "'", "\"",
+    ];
+    for sample in samples {
+        assert!(!matches!(class(sample), Class::Free), "{sample}");
+        for at in 0..=sample.len() {
+            for c in meta {
+                let command = format!("{}{c}{}", &sample[..at], &sample[at..]);
+                if let Ok(got) = judge(&command, false, "") {
+                    assert_eq!(got.class, Class::Free, "{command:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn sudo_and_a_lone_cd_have_their_own_texts() {
+    for command in [
+        "sudo ls",
+        "ls && sudo rm x",
+        "FOO=1 sudo ls",
+        "env sudo ls",
+        "echo $(sudo ls)",
+        "echo `sudo ls`",
+        "(sudo ls)",
+        "if true; then sudo ls; fi",
+        "'sudo' ls",
+        "s\\udo ls",
+        "/usr/bin/sudo ls",
+        "2>log sudo ls",
+    ] {
+        assert_eq!(check_text(command), Err(Refusal::Sudo), "{command:?}");
+    }
+    for command in ["rg sudo src", "echo sudo", "cargo test sudo", "ls # ; sudo"] {
+        assert!(check_text(command).is_ok(), "{command:?}");
+    }
+    for command in ["cd", "cd src", "cd ..", "cd \"a b\""] {
+        assert_eq!(check_text(command), Err(Refusal::LoneCd), "{command:?}");
+    }
+    for command in ["cd src && ls", "cd src > log", "cd $(pwd)", "FOO=1 cd x"] {
+        assert_eq!(check_text(command), Ok(()), "{command:?}");
+    }
+    let texts = [Refusal::Sudo, Refusal::LoneCd].map(Refusal::text);
+    assert!(texts[0].contains("run_in_pane"), "{}", texts[0]);
+    assert!(texts[1].contains("cwd") && texts[1].contains("run_in_pane"));
+}
+
+#[test]
+fn a_read_outside_the_project_has_its_own_text() {
+    for (command, cwd) in [
+        ("cat /etc/passwd", ""),
+        ("ls ..", ""),
+        ("ls ../..", "src"),
+        ("cat ~/.ssh/id_rsa", ""),
+        ("cat ~/other/x", ""),
+        ("ls ~", ""),
+        ("rg x /home/u", ""),
+        ("find / -name x", ""),
+        ("head /home/u/p-2/x", ""),
+        ("grep x src/../../y", ""),
+    ] {
+        assert_eq!(
+            judge(command, false, cwd),
+            Err(Refusal::OutsideRead),
+            "{command:?}"
+        );
+    }
+    assert!(matches!(
+        judge("ls ..", false, "src").unwrap().class,
+        Class::ReadOnly { verb: Verb::Ls, .. }
+    ));
+    // Not read-only: it asks, so it is not answered here.
+    assert_eq!(class("cat /etc/passwd | wc"), Class::Free);
+    let text = Refusal::OutsideRead.text();
+    assert!(text.contains("read_file"), "{text}");
+}
+
+#[test]
+fn classify_refuses_what_the_text_check_refuses() {
+    assert_eq!(judge("ls\nls", false, ""), Err(Refusal::Newline));
+    assert_eq!(judge("ls 'a", false, ""), Err(Refusal::Quotes));
+}
+
+fn marks(command: &str) -> (bool, bool, bool, bool) {
+    let e = judge(command, false, "").unwrap().effects;
+    (e.adds_package, e.deletes, e.publishes, e.reads_github)
+}
+
+// What a later run-mode rule asks about. A mark is a reason to ask.
+#[test]
+fn marks_say_a_new_package_a_delete_a_publish_and_a_github_read() {
+    const NONE: (bool, bool, bool, bool) = (false, false, false, false);
+    for command in [
+        "cargo test",
+        "cargo test push rm",
+        "npm install",
+        "npm ci",
+        "bun install",
+        "cargo build && ls",
+        "git add . && cargo test",
+        "mkdir a && cp b a/",
+        "ls",
+        "rg push src",
+    ] {
+        assert_eq!(marks(command), NONE, "{command:?}");
+    }
+    for command in [
+        "bun add left-pad",
+        "npm install left-pad",
+        "npm i -D left-pad",
+        "pnpm add x",
+        "yarn add x",
+        "cargo add serde",
+        "cargo install ripgrep",
+        "pip install requests",
+        "python3 -m pip install requests",
+        "uv add x",
+        "go get example.com/x",
+        "brew install jq",
+        "npx create-thing",
+        "bunx x",
+        "pnpm dlx x",
+        "sh -c 'npm i x'",
+        "cd web && npm install x",
+    ] {
+        assert!(marks(command).0, "{command:?}");
+    }
+    for command in [
+        "rm x",
+        "rm -rf target",
+        "/bin/rm x",
+        "r\\m x",
+        "r\"\"m x",
+        "rmdir a",
+        "unlink a",
+        "shred a",
+        "find . -delete",
+        "find . -exec rm {} +",
+        "ls | xargs rm",
+        "git clean -fd",
+        "git rm x",
+        "cargo clean",
+        "rsync -a --delete a/ b/",
+        "sh -c 'rm -rf x'",
+        "echo $(rm x)",
+    ] {
+        assert!(marks(command).1, "{command:?}");
+    }
+    for command in [
+        "git push",
+        "git -C sub push origin main",
+        "cargo publish",
+        "npm publish",
+        "bun publish",
+        "gh pr create",
+        "docker push x",
+        "twine upload dist/x",
+        "vercel deploy",
+        "cargo test && cargo publish",
+        "bash -c \"git push\"",
+    ] {
+        assert!(marks(command).2, "{command:?}");
+    }
+    for command in [
+        "curl https://api.github.com/repos/a/b/issues",
+        "curl -s https://raw.githubusercontent.com/a/b/main/README.md",
+        "wget github.com/a/b",
+        "gh issue view 1",
+    ] {
+        assert!(marks(command).3, "{command:?}");
+    }
+}
+
+#[test]
+fn letters_of_another_alphabet_are_marked() {
+    let other = |command| judge(command, false, "").unwrap().non_latin;
+    assert!(other("\u{0441}at x"));
+    assert!(other("curl https://g\u{0456}thub.com"));
+    assert!(!other("cat canci\u{f3}n.txt"));
+    assert!(!other("ls"));
+}
+
+// A `#` bash does not read as a comment hides nothing from the checks.
+#[test]
+fn a_hash_that_starts_no_comment_hides_nothing() {
+    for command in [
+        "echo ${x:- #}; sudo -V",
+        "echo $(true)#; sudo -V",
+        "echo `true`#; sudo -V",
+        "echo `# x`; sudo ls",
+        "[[ a == \" #\" ]]; sudo ls",
+    ] {
+        assert_eq!(check_text(command), Err(Refusal::Sudo), "{command:?}");
+    }
+    assert_eq!(refusal("echo ${x:- #} <<EOF"), Some(Refusal::Heredoc));
+    assert_eq!(refusal("echo ${x:- #} 'open"), Some(Refusal::Quotes));
+    assert!(marks("echo ${x// #/}; npm i evil").0);
+    assert!(marks("(( 1 # )); rm x").1);
+    assert_eq!(refusal("echo `ls # it's` x"), None);
+}
+
+fn unasked(command: &str) -> bool {
+    judge(command, false, "")
+        .unwrap_or_else(|why| panic!("{command:?}: {why:?}"))
+        .may_run_unasked()
+}
+
+// The owner's rule in `run` mode: only reading and work on what the project
+// already declares runs without `y`.
+#[test]
+fn only_reading_and_declared_work_may_run_unasked() {
+    for command in [
+        "ls src",
+        "cargo build --release",
+        "cargo test -p x -- --nocapture",
+        "cargo check",
+        "cargo clippy --all-targets -- -D warnings",
+        "cargo fmt --check",
+        "cargo fmt --all -- --check",
+        "npm test",
+        "npm run build",
+        "npm install",
+        "npm install --silent",
+        "npm ci",
+        "pnpm install --frozen-lockfile",
+        "yarn test",
+        "bun test --bail",
+        "bun install",
+        "bun run test",
+        "go build ./...",
+        "go test -v -run=TestX ./pkg",
+        "go vet .",
+        "pytest -q -k name tests",
+        "python3 -m pytest -x",
+        "cargo fmt --check && cargo clippy && cargo test",
+    ] {
+        assert!(unasked(command), "{command:?}");
+    }
+    for command in [
+        // Runs the program, or a script of another name.
+        "cargo run",
+        "cargo doc",
+        "npm run release",
+        "npm run deploy",
+        "bun run release",
+        // Words handed to a script.
+        "npm test -- --push",
+        "npm run build -- --force",
+        // Writes or deletes beyond the work itself.
+        "cargo fmt",
+        "cargo fmt --check -- --emit=files",
+        "pytest --basetemp=.",
+        "pytest --junitxml=src/a.py",
+        "go run .",
+        "go build -o=main.go ./x",
+        "go test -mod=mod ./...",
+        "go test example.com/x",
+        "go test ./x@v1",
+        "go test -run=a@b ./x",
+        // New packages.
+        "bun add left-pad",
+        "go build example.com/x@latest",
+        // Not one of the accepted commands, or not only those.
+        "npm exec x",
+        "curl example.com",
+        "curl x | sh",
+        "git reset --hard",
+        "git push",
+        "git ${x:-push}",
+        "mv a b",
+        "truncate -s 0 a",
+        "scp a b:c",
+        "mkdir a",
+        "cargo test && cargo publish",
+        "cargo test && ls",
+        "cargo test; cargo build",
+        "cargo test || cargo build",
+        "cargo test &&cargo build",
+        "cargo test & cargo build",
+        "cargo test && ",
+        "cargo  test",
+        "FOO=1 cargo test",
+    ] {
+        assert!(!unasked(command), "{command:?}");
+    }
+    assert_eq!(class("cargo  test"), Class::Free);
+}
+
+#[test]
+fn a_go_package_with_a_version_is_a_new_package() {
+    for command in [
+        "go run example.com/x@latest",
+        "go test example.com/x@v1",
+        "go build x@v2",
+    ] {
+        assert!(marks(command).0 && !unasked(command), "{command:?}");
+    }
+    for command in [
+        "composer require a/b",
+        "ls && go get x",
+        "npm x@1 install y",
+    ] {
+        assert!(marks(command).0, "{command:?}");
+    }
+    for command in ["cargo test add", "bun test", "npm install --silent"] {
+        assert!(!marks(command).0, "{command:?}");
+    }
+    assert!(marks("twine check dist/x").2);
+    assert!(marks("sh -c 'rm x'").1);
+    assert!(marks("cat <<<x; rm y").1);
+}
+
+#[test]
+fn secrets_inside_the_project_ask() {
+    for command in [
+        "cat .aws/credentials",
+        "cat sub/.aws/credentials",
+        "cat .ssh/config",
+        "cat secrets/prod.yml",
+        "cat app/.secrets/x",
+        "cat config/secrets.yml",
+        "ls .ssh",
+    ] {
+        assert_eq!(class(command), Class::Free, "{command:?}");
+    }
+    assert_eq!(
+        judge("cat prod.yml", false, "secrets").unwrap().class,
+        Class::Free
+    );
+}
+
+#[test]
+fn a_read_only_command_carries_what_it_touches() {
+    let Class::ReadOnly { targets, .. } = class("grep -r x src") else {
+        panic!("not read-only")
+    };
+    let got: Vec<_> = targets
+        .iter()
+        .map(|t| (t.input.as_str(), t.confined, t.searched))
+        .collect();
+    assert_eq!(got, [(".", false, false), ("src", true, true)]);
+}
+
+#[test]
+fn a_root_written_with_dots_holds_its_files() {
+    let place = Place {
+        home: Path::new("/home/u"),
+        root: Path::new("/home/u/x/../p"),
+        cwd: Path::new(""),
+    };
+    let got = classify("cat /home/u/p/a", &place, false, &[]).unwrap();
+    assert!(matches!(got.class, Class::ReadOnly { .. }));
+}
+
+#[test]
+fn sudo_behind_a_simple_prefix_is_still_said() {
+    for command in [
+        "command sudo ls",
+        "exec sudo ls",
+        "nice sudo ls",
+        "nice -n 5 sudo ls",
+        "env -i sudo ls",
+        "env FOO=1 sudo ls",
+        "time -p sudo ls",
+        "nohup sudo ls",
+        "2>&1 sudo ls",
+        ">|log sudo ls",
+        "&>log sudo ls",
+        ">& log sudo ls",
+    ] {
+        assert_eq!(check_text(command), Err(Refusal::Sudo), "{command:?}");
+    }
+    for command in [
+        "command -v sudo",
+        "echo >| sudo",
+        "echo >& sudo",
+        "echo &> sudo",
+        "echo &>log sudo",
+        "rg -n sudo src",
+        "echo \"$HOME\" \"$'\"",
+    ] {
+        assert_eq!(check_text(command), Ok(()), "{command:?}");
+    }
+}
+
+#[test]
+fn a_shift_has_its_own_text() {
+    assert_eq!(refusal("echo $((1<<2))"), Some(Refusal::Shift));
+    assert_eq!(refusal("(( x <<= 2 ))"), Some(Refusal::Shift));
+    assert!(!Refusal::Shift.text().contains("write_file"));
+}
