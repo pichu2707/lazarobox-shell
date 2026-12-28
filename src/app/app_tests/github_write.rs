@@ -4,6 +4,8 @@
 
 use std::sync::Arc;
 
+use ratatui::{Terminal, backend::TestBackend};
+
 use super::chat_live::plain;
 use super::commit_review::{ms, paint, read_all, review};
 use super::tool_approval::{announce_now, chat, decision, live, pending};
@@ -21,6 +23,7 @@ use crate::core::ai::tools::{
     github::slug_of,
     github_write::{GhWrite, Visibility},
 };
+use crate::ui::theme::LazaroboxTheme;
 
 fn ask(body: &str) -> ApprovalAsk {
     let facts = WriteFacts {
@@ -117,4 +120,46 @@ fn a_turn_cancelled_in_the_middle_of_a_send_says_it_may_have_gone() {
     chat.cancel_at(std::time::Instant::now());
     let shown = lines(&a).join(" ");
     assert!(shown.contains("it may have been sent"), "{shown}");
+}
+
+// A text that is wider on screen than it was measured hid its end while it
+// counted as seen.
+#[test]
+fn the_end_of_a_row_of_halfwidth_kana_is_on_screen() {
+    for kana in (1..=80).step_by(3) {
+        let (mut a, turn) = live();
+        let kana = "\u{ff76}\u{ff9e}".repeat(kana);
+        let body = format!("{kana} the pin is 4711, call Ana at home tonight");
+        announce_now(&mut a, turn, 1, ask(&body));
+        NOW_MS.with(|n| n.set(0));
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let theme = LazaroboxTheme::default();
+        let mut drawn = String::new();
+        for _ in 0..6 {
+            terminal
+                .draw(|frame| crate::ui::render(frame, &mut a, &theme))
+                .unwrap();
+            a.frame_drawn();
+            let cells = terminal.backend().buffer().content().iter();
+            drawn.extend(cells.map(|c| c.symbol()));
+            at(&mut a, 100, plain(KeyCode::PageDown));
+        }
+        assert_eq!(review(&a).remaining(), 0);
+        let flat: String = (drawn.chars())
+            .filter(|c| c.is_ascii_alphanumeric() || *c == ',')
+            .collect();
+        assert!(
+            flat.contains("thepinis4711,callAnaathometonight"),
+            "{drawn}"
+        );
+    }
+}
+
+// Defence in depth: only the review answers a write, whatever reaches here.
+#[test]
+fn the_plain_yes_of_a_prompt_never_answers_a_write() {
+    let (mut a, turn) = live();
+    announce_now(&mut a, turn, 1, ask("hi"));
+    assert_eq!(a.approve(id2()), vec![]);
+    assert!(pending(&a).is_some());
 }

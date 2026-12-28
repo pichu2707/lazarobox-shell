@@ -286,7 +286,7 @@ impl App {
     /// `y`: a run types the command; a read (or another tool) is allowed. Only
     /// when the prompt shows the whole path or command: a partly hidden text
     /// is never approved. The prompt stays, and `n` still denies.
-    fn approve(&mut self, id: PaneId) -> Vec<Effect> {
+    pub(super) fn approve(&mut self, id: PaneId) -> Vec<Effect> {
         let is_batch = (self.panes.get(&id))
             .and_then(PaneState::chat_state)
             .and_then(|chat| chat.approvals().pending())

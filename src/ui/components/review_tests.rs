@@ -5,14 +5,20 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, layout::Rect, widgets::Widget};
+use ratatui::{
+    Terminal,
+    backend::TestBackend,
+    buffer::{Buffer, CellWidth},
+    layout::Rect,
+    widgets::Widget,
+};
 
 use super::chat::ChatView;
 use crate::core::ai::chat::{
     ChatState,
     approval::ApprovalAsk,
     engine::CallId,
-    review::{ARM_DELAY, BatchReview, CommitReview},
+    review::{ARM_DELAY, BatchReview, CommitReview, layout},
     review_view::{
         Move, ReviewView,
         testing::{coarse_of, edit_of, numbered, review_of},
@@ -644,4 +650,69 @@ fn a_mark_with_no_letter_before_it_is_written_out() {
     assert_eq!(escape("a\u{200d}\u{301}"), "a<U+200D><U+0301>");
     assert_eq!(escape("a\u{1161}"), "a<U+1161>");
     assert_eq!(escape("a\u{180b}"), "a<U+180B>");
+}
+
+/// Draws every row of a review of `lines` as the real view does and compares
+/// the cells with the row: a cell the terminal does not show, or a text cut
+/// at the edge, makes them differ.
+fn assert_rows_are_drawn_whole(lines: &[String], width: u16) {
+    let review = CommitReview::new(&lines.join("\n"), None, &[], b"");
+    let rows = layout(review.review().doc(), width.into());
+    let height = u16::try_from(rows.rows().len() + 2).unwrap();
+    let size = (width.into(), height.into());
+    let view = ReviewView::new(review.review().clone(), size);
+    let area = Rect::new(0, 0, width, height);
+    let mut buf = Buffer::empty(area);
+    let keys = super::review::Keys::default();
+    let theme = LazaroboxTheme::default();
+    super::review::render(&view, keys, at(0), None, &theme, area, &mut buf);
+    for (y, row) in rows.rows().iter().enumerate() {
+        if !row.fits(width.into()) {
+            continue;
+        }
+        let (mut shown, mut x) = (String::new(), 0);
+        while x < width {
+            let cell = &buf[(x, u16::try_from(y).unwrap() + 1)];
+            shown.push_str(cell.symbol());
+            x += cell.cell_width().max(1);
+        }
+        let text = row.text_for_review_renderer_only();
+        assert_eq!(shown.trim_end(), text.trim_end(), "{width}: {text:?}");
+    }
+}
+
+// What counts as seen is what is on screen: the width a row is measured with
+// is the width ratatui draws it with, for every character and any mix.
+#[test]
+fn every_row_is_drawn_whole_for_every_character_and_any_mix() {
+    let all: Vec<char> = ('\0'..=char::MAX)
+        .filter(|c| !matches!(c, '\n' | '\r' | '\t'))
+        .collect();
+    for chunk in all.chunks(8000) {
+        let line = |cs: &[char]| cs.iter().fold("a".to_owned(), |s, c| format!("{s}{c}{c}b"));
+        let lines: Vec<String> = chunk.chunks(40).map(line).collect();
+        assert_rows_are_drawn_whole(&lines, 23);
+    }
+    // A fixed sequence of mixes, with more of the characters that join.
+    let joins: Vec<char> = "\u{ff9e}\u{ff9f}\u{ff76}\u{ff8a}\u{301}\u{3099}\u{200d}\u{fe0f}\u{1f468}\u{1f3fd}\u{1f1ea}\u{1100}\u{1161}\u{11a8}\u{915}\u{94d}\u{93f}\u{e33}\u{600}日a "
+        .chars()
+        .collect();
+    let mut seed = 1_u64;
+    let mut next = |n: usize| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        usize::try_from(seed >> 33).unwrap() % n
+    };
+    for width in [1, 2, 3, 7, 40, 80] {
+        let lines: Vec<String> = (0..200)
+            .map(|_| {
+                (0..60)
+                    .map(|_| match next(4) {
+                        0 => all[next(all.len())],
+                        _ => joins[next(joins.len())],
+                    })
+                    .collect()
+            })
+            .collect();
+        assert_rows_are_drawn_whole(&lines, width);
+    }
 }
