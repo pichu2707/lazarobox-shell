@@ -316,9 +316,9 @@ fn no_github_tool_is_listed_unless_the_family_is_in_the_set() {
         let names = list.iter().filter(|n| n.starts_with("gh_"));
         names.cloned().collect()
     };
-    // The write comes with `Write` only (#543).
+    // The writes come with `Write` only (#543).
     let mut both = NAMES.to_vec();
-    both.push("gh_issue_comment");
+    both.extend(["gh_issue_comment", "gh_pr_create"]);
     assert_eq!(gh(&with), both);
     let read_only = every_family_but_github()
         .without(Family::Write)

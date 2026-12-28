@@ -32,6 +32,7 @@ fn ask(body: &str) -> ApprovalAsk {
         target: None,
         github_read: true,
         restored: Vec::new(),
+        pull: None,
     };
     let write = GhWrite::Comment {
         number: 7,

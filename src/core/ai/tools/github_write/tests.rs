@@ -124,10 +124,12 @@ fn rows_and_debug_never_hold_the_body() {
 
 #[test]
 fn the_argv_is_fixed_and_the_body_is_not_in_it() {
+    let (argv, stdin) = comment("--web").request(&slug(), None).unwrap();
     assert_eq!(
-        comment("--web").argv(&slug()).join(" "),
+        argv.join(" "),
         "issue comment 7 --repo github.com/o/r --body-file -"
     );
+    assert_eq!(stdin, b"--web");
 }
 
 #[test]
@@ -206,11 +208,21 @@ fn mentions_name_everyone_who_may_be_notified() {
 fn the_probe_tells_who_reads_and_refuses_a_renamed_repository() {
     let read = |json: Value| read_repo(&json, &slug());
     let vis = |v: &str| read(json!({"nameWithOwner": "O/r", "visibility": v}));
-    assert_eq!(vis("PUBLIC"), Ok(Visibility::Public));
-    assert_eq!(vis("PRIVATE"), Ok(Visibility::Private));
-    assert_eq!(vis("INTERNAL"), Ok(Visibility::Internal));
-    assert_eq!(vis("?"), Ok(Visibility::Unknown));
-    assert_eq!(read(json!({})), Ok(Visibility::Unknown));
+    for (word, visibility) in [
+        ("PUBLIC", Visibility::Public),
+        ("PRIVATE", Visibility::Private),
+        ("INTERNAL", Visibility::Internal),
+        ("?", Visibility::Unknown),
+    ] {
+        assert_eq!(vis(word).unwrap().visibility, visibility);
+    }
+    let bare = read(json!({})).unwrap();
+    assert_eq!(
+        (bare.visibility, bare.default_branch),
+        (Visibility::Unknown, None)
+    );
+    let branch = read(json!({"defaultBranchRef": {"name": "main"}})).unwrap();
+    assert_eq!(branch.default_branch.as_deref(), Some("main"));
     let moved = read(json!({"nameWithOwner": "new/name", "visibility": "PUBLIC"}));
     let why = moved.unwrap_err();
     assert!(why.contains("now new/name"), "{why}");
@@ -238,6 +250,95 @@ fn only_a_proof_that_nothing_was_sent_counts_as_refused() {
         "connection reset by peer",
     ] {
         assert_eq!(left(unknown), Left::Unknown, "{unknown}");
+    }
+}
+
+fn pr(title: &str, body: &str) -> GhWrite {
+    GhWrite::PrCreate {
+        title: title.to_owned(),
+        body: body.to_owned(),
+        draft: false,
+    }
+}
+
+fn pull() -> Pull {
+    Pull {
+        head: "feat/x".to_owned(),
+        sha: "a".repeat(40),
+        base: "main".to_owned(),
+        commits: 1,
+        subjects: vec!["feat: x".to_owned()],
+    }
+}
+
+#[test]
+fn a_pull_request_takes_a_title_a_body_and_a_draft_flag_only() {
+    let call = |args: Value| parse_call_in("gh_pr_create", &args, &Default::default(), set());
+    assert_eq!(
+        call(json!({"title": "t", "body": " b\r\n"})),
+        Ok(Call::GithubWrite(pr("t", " b\r\n")))
+    );
+    let draft = call(json!({"title": "t", "body": "b", "draft": true})).unwrap();
+    assert_eq!(
+        (draft.name(), &*draft.argument()),
+        ("gh_pr_create", "draft")
+    );
+    for key in ["base", "head", "repo", "reviewer", "label", "web"] {
+        assert_eq!(
+            call(json!({"title": "t", "body": "b", key: "x"})),
+            Err(ToolError::ExtraArgument),
+            "{key}"
+        );
+    }
+    for (title, error) in [
+        (" ".to_owned(), ToolError::PostEmpty),
+        ("a\nb".to_owned(), ToolError::PostTitleLines),
+        ("a\u{1b}[1m".to_owned(), ToolError::PostTitleLines),
+        ("é".repeat(TITLE_MAX + 1), ToolError::PostTitleLong),
+    ] {
+        assert_eq!(call(json!({"title": title, "body": "b"})), Err(error));
+    }
+    assert!(call(json!({"title": "é".repeat(TITLE_MAX), "body": "b"})).is_ok());
+    assert_eq!(
+        call(json!({"title": "t", "body": ""})),
+        Err(ToolError::PostEmpty)
+    );
+    let github_only = FamilySet::LEGACY.with(Family::Github);
+    assert_eq!(
+        parse_call_in(
+            "gh_pr_create",
+            &json!({"title": "t", "body": "b"}),
+            &Default::default(),
+            github_only
+        ),
+        Err(ToolError::UnknownTool)
+    );
+}
+
+#[test]
+fn a_pull_request_goes_as_json_on_stdin_with_the_branches_of_the_host() {
+    let write = pr("--title \"x\"", "b\r\n\u{200b}");
+    assert_eq!(write.request(&slug(), None), None);
+    let (argv, stdin) = write.request(&slug(), Some(&pull())).unwrap();
+    assert_eq!(
+        argv.join(" "),
+        "api --hostname github.com --method POST repos/o/r/pulls --jq .html_url --input -"
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&stdin).unwrap(),
+        json!({
+            "title": "--title \"x\"", "body": "b\r\n\u{200b}", "draft": false,
+            "head": "feat/x", "base": "main",
+        })
+    );
+    let good = "https://github.com/o/r/pull/12\n";
+    assert_eq!(write.link(good, &slug()).as_deref(), Some(good.trim_end()));
+    for bad in [
+        "https://github.com/o/r/issues/12",
+        "https://github.com/o/r/pull/12/files",
+        "https://github.com/x/r/pull/12",
+    ] {
+        assert_eq!(write.link(bad, &slug()), None, "{bad}");
     }
 }
 
@@ -404,6 +505,34 @@ fn code_and_prose_with_the_name_of_a_secret_is_not_refused() {
         let text = made(text);
         assert!(comment(&text).secret().is_some(), "{text}");
     }
+}
+
+#[test]
+fn a_secret_in_the_title_counts_and_debug_holds_no_text() {
+    let write = pr(&made("§g§f"), "b");
+    assert_eq!(write.secret(), Some("a GitHub token"));
+    let debug = format!("{write:?}");
+    assert!(!debug.contains("AAAA"), "{debug}");
+}
+
+#[test]
+fn a_branch_name_in_a_path_is_never_a_query_or_a_placeholder() {
+    let argv = branch_argv(&slug(), "feat/a?b#c{owner}%");
+    assert_eq!(argv[5], "repos/o/r/branches/feat/a%3Fb%23c%7Bowner%7D%25");
+    let argv = ahead_argv(&slug(), "main", "abc");
+    assert_eq!(argv[5], "repos/o/r/compare/main...abc?per_page=50");
+}
+
+#[test]
+fn an_open_pull_request_of_a_fork_is_not_ours() {
+    let fork = json!([{"url": "u1", "isCrossRepository": true}]);
+    assert_eq!(open_link(&fork), None);
+    let both = json!([
+        {"url": "u1", "isCrossRepository": true},
+        {"url": "u2", "isCrossRepository": false}
+    ]);
+    assert_eq!(open_link(&both), Some("u2"));
+    assert_eq!(open_link(&json!([])), None);
 }
 
 #[test]
