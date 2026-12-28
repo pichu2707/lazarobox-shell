@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Added
+
+- **The chat can create a repository (`git_init`, #1085).** With Git write on, the model can create a repository in the chat's folder without a terminal pane. lazarobox runs it itself with an empty template and `core.hooksPath` turned off, so no hook is installed or run, on your `init.defaultBranch` or `main`, after you approve it. It is refused when the folder is already in a repository (a bare one too), has a `.git` that is a link or no complete repository, is too broad or outside your home, or your `init.defaultBranch` is not a valid branch name. `git_add` and `git_commit` work in the same turn, and the next message refreshes the chat's project line. Where a git tool finds no repository, it now names `git_init`. If git fails, nothing is deleted and the answer says what is left. Hooks named in your own git config (git 2.54 or later) may still run.
+
 ### Changed
 
 - **Limits of a contained command.** On Linux 5.14 or later it has at most 4096 processes and threads at once.
@@ -20,7 +24,6 @@ baseline.
 
 ### Added
 
-- **The chat can create a repository (`git_init`, #1085).** With Git write on, the model can create a repository in the chat's folder without a terminal pane. lazarobox runs it itself with an empty template and `core.hooksPath` turned off, so no hook is installed or run, on your `init.defaultBranch` or `main`, after you approve it. It is refused when the folder is already in a repository (a bare one too), has a `.git` that is no repository, is too broad or outside your home, or your `init.defaultBranch` is not a valid branch name. `git_add` and `git_commit` work in the same turn, and the next message refreshes the chat's project line. Where a git tool finds no repository, it now names `git_init`.
 - **A running command shows what it is doing.** Under the `run_command` call the chat shows how long the command has run and its last 5 lines, cleaned and redacted like the result, without a pane. The quit question names a command that is running, and a cancelled one says it was stopped. What the model receives does not change.
 
 ### Fixed

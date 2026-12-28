@@ -341,6 +341,72 @@ async fn a_git_entry_that_is_no_repository_is_called_what_it_is() {
     }
 }
 
+// git would write the whole repository wherever the link leads.
+#[tokio::test]
+async fn a_git_link_is_refused_whatever_it_leads_to() {
+    for filled in [false, true] {
+        let Some(w) = plain() else { return };
+        let target = w.home.join("elsewhere");
+        fs::create_dir(&target).unwrap();
+        if filled {
+            fs::write(target.join("notes"), "n").unwrap();
+        }
+        std::os::unix::fs::symlink(&target, w.proj.join(".git")).unwrap();
+        let text = refusal(&w).await;
+        assert!(text.contains(".git is a link"), "{text}");
+        let written = fs::read_dir(&target).unwrap().count();
+        assert_eq!(written, usize::from(filled), "{filled}");
+    }
+}
+
+// What a failed init leaves stays, and a later one says what it is.
+#[tokio::test]
+async fn a_half_made_git_folder_is_kept_and_named() {
+    let Some(w) = plain() else { return };
+    let dot_git = w.proj.join(".git");
+    fs::create_dir_all(dot_git.join("refs")).unwrap();
+    fs::write(dot_git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    let text = refusal(&w).await;
+    assert!(text.contains("not a complete git repository"), "{text}");
+    assert!(text.contains("removes"), "{text}");
+    assert!(dot_git.join("HEAD").is_file() && dot_git.join("refs").is_dir());
+}
+
+#[test]
+fn only_a_git_folder_with_something_in_it_is_told_as_left_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let dot_git = dir.path().join(".git");
+    assert_eq!(super::git::left_behind(dir.path()), "");
+    fs::create_dir(&dot_git).unwrap();
+    assert_eq!(super::git::left_behind(dir.path()), "");
+    fs::write(dot_git.join("config"), "x").unwrap();
+    let note = super::git::left_behind(dir.path());
+    assert!(note.contains("incomplete"), "{note}");
+    assert!(note.contains("nothing was deleted"), "{note}");
+    assert!(dot_git.join("config").is_file());
+}
+
+// The folder itself is judged, not only what runs before.
+#[test]
+fn a_folder_too_broad_or_outside_home_is_not_a_project() {
+    let Some(w) = plain() else { return };
+    let env = w.host.scope_env(&TurnScope::new(
+        mpsc::channel(1).0,
+        Locality::Local,
+        w.proj.clone(),
+    ));
+    let home = fs::canonicalize(&w.home).unwrap();
+    let above = home.parent().unwrap().to_path_buf();
+    let outside = above.join("elsewhere");
+    fs::create_dir(&outside).unwrap();
+    for dir in [home, above, outside] {
+        let why = super::git::init_refusal(&env, &dir).unwrap_err();
+        assert!(why.contains("too broad or outside"), "{dir:?}: {why}");
+    }
+    let proj = fs::canonicalize(&w.proj).unwrap();
+    assert_eq!(super::git::init_refusal(&env, &proj), Ok(()));
+}
+
 #[tokio::test]
 async fn a_dotfiles_repository_at_home_is_told_in_the_question() {
     for dotfiles in [false, true] {

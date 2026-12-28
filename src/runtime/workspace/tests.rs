@@ -618,18 +618,3 @@ fn the_home_comparison_falls_back_to_the_names_when_a_path_cannot_be_resolved() 
     let dir = real(tmp.path());
     assert!(same_dir(&dir.join("."), &dir));
 }
-
-#[test]
-fn a_half_made_git_folder_goes_and_the_users_own_stays() {
-    let dir = tempfile::tempdir().unwrap();
-    let dot_git = dir.path().join(".git");
-    for was_there in [false, true] {
-        std::fs::create_dir_all(dot_git.join("objects")).unwrap();
-        std::fs::write(dot_git.join("HEAD"), "x").unwrap();
-        std::fs::write(dir.path().join("mine.txt"), "m").unwrap();
-        super::drop_half_made_git(dir.path(), was_there);
-        assert_eq!(dot_git.exists(), was_there);
-        assert!(!dot_git.join("HEAD").exists());
-        assert!(dir.path().join("mine.txt").exists());
-    }
-}

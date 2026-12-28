@@ -545,7 +545,10 @@ pub async fn valid_branch(ctx: &Ctx, read: Read<'_>, name: &str) -> Result<bool,
 
 /// `git init` in the root, outside the jail. No template installs a hook, and
 /// no hooks folder of the user's config runs one: `init` updates refs, so a
-/// relative `core.hooksPath` would run a file of this very folder.
+/// relative `core.hooksPath` would run a file of this very folder. Git 2.54
+/// and later also runs hooks named in the config (`hook.<name>.command`),
+/// which may not obey `core.hooksPath`; they can only be turned off one name
+/// at a time, so those of the user's own config are left as they are.
 pub async fn init(ctx: &Ctx, read: Read<'_>, branch: &str) -> Result<Done, Fault> {
     let branch = format!("--initial-branch={branch}");
     let args = [

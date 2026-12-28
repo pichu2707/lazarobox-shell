@@ -274,7 +274,8 @@ enum Occupant {
 }
 
 /// What `dir` holds as a repository or in the place of one. An empty `.git`
-/// folder is nothing.
+/// folder is nothing; a `.git` link never is, as git would write wherever it
+/// leads.
 fn occupant(dir: &Path) -> Occupant {
     let is_bare =
         || dir.join("HEAD").is_file() && dir.join("objects").is_dir() && dir.join("refs").is_dir();
@@ -292,13 +293,22 @@ fn occupant(dir: &Path) -> Occupant {
             false => Occupant::Junk("is a file or folder that cannot be read"),
         };
     };
+    let complete = |git: &Path| {
+        git.join("HEAD").is_file() && git.join("objects").is_dir() && git.join("refs").is_dir()
+    };
+    if entry.is_symlink() {
+        return match meta.is_dir() && complete(&dot_git) {
+            true => Occupant::Repository,
+            false => Occupant::Junk("is a link"),
+        };
+    }
     if meta.is_dir() {
         if fs::read_dir(&dot_git).is_ok_and(|mut e| e.next().is_none()) {
             return none();
         }
-        return match dot_git.join("HEAD").is_file() {
+        return match complete(&dot_git) {
             true => Occupant::Repository,
-            false => Occupant::Junk("is a folder that is not a git repository"),
+            false => Occupant::Junk("is a folder that is not a complete git repository"),
         };
     }
     let named = meta
@@ -321,7 +331,10 @@ fn real_home(env: &crate::runtime::tools::ToolEnv) -> Option<PathBuf> {
 
 /// Why no repository can be created in `root`, the chat's real folder, and
 /// what to do.
-fn init_refusal(env: &crate::runtime::tools::ToolEnv, root: &Path) -> Result<(), String> {
+pub(super) fn init_refusal(
+    env: &crate::runtime::tools::ToolEnv,
+    root: &Path,
+) -> Result<(), String> {
     let here = super::files::chat_folder(env);
     let concrete = crate::runtime::folder::probe(env, root)
         .is_ok_and(|p| p.verdict == crate::core::ai::chat::folder::Verdict::Concrete);
@@ -345,7 +358,7 @@ fn init_refusal(env: &crate::runtime::tools::ToolEnv, root: &Path) -> Result<(),
             Occupant::Bare => format!("is in a bare repository at {at}"),
             Occupant::Junk(what) => {
                 return Err(format!(
-                    "{here} cannot take a repository: {at}/.git {what}; nothing was created: the user moves it away, then call git_init"
+                    "{here} cannot take a repository: {at}/.git {what}; nothing was created: the user moves it away or removes it, then call git_init"
                 ));
             }
         };
@@ -354,6 +367,19 @@ fn init_refusal(env: &crate::runtime::tools::ToolEnv, root: &Path) -> Result<(),
         ));
     }
     Ok(())
+}
+
+/// What to add to a failed `git_init` about the `.git` it left in `root`.
+/// Nothing is deleted: a folder there may no longer be the one git made.
+pub(super) fn left_behind(root: &Path) -> String {
+    let dot_git = root.join(".git");
+    if !fs::read_dir(&dot_git).is_ok_and(|mut entries| entries.next().is_some()) {
+        return String::new();
+    }
+    let at = flat(&dot_git.to_string_lossy(), INIT_SHOWN).0;
+    format!(
+        "; {at} is left incomplete and nothing was deleted: the user can remove it, then call git_init"
+    )
 }
 
 /// The folder at `root` as it is now: its path, device and inode.
@@ -434,7 +460,6 @@ async fn init(
     if flat(&now, INIT_SHOWN).0 != branch || folder_at(&ctx.root)? != at {
         return Err(INIT_NOT_ASKED.to_owned());
     }
-    let was_there = ctx.root.join(".git").is_dir();
     let done = runtime::init(&ctx, &*host.exec.read, &now).await;
     let failed = match &done {
         Ok(done) if done.ended.exit == Some(0) && !done.ended.timed_out => None,
@@ -442,8 +467,7 @@ async fn init(
         Err(_) => Some(COULD_NOT.to_owned()),
     };
     if let Some(why) = failed {
-        crate::runtime::workspace::drop_half_made_git(&ctx.root, was_there);
-        return Err(why);
+        return Err(why + &left_behind(&ctx.root));
     }
     let root = ctx.root.clone();
     let ignored = tokio::task::spawn_blocking(move || {
