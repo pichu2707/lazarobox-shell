@@ -10,6 +10,8 @@ baseline.
 
 ## [Unreleased]
 
+## [1.69.0] - 2026-12-28
+
 ### Added
 
 - **A model for each orchestrator role.** The **ODD + RDD roles** section of the Models tab now has `coordinator`, `implement-code`, `implement-simple`, one row per review lens, `refuter` and `corrector` next to the judges, and `Set all ODD + RDD roles` sets all of them. They are new optional `[ai.tasks.<role>]` tables: without one, a role runs as before. A role whose model cannot run, or that local only forbids, says so and runs on its task's model, but never from a local model to a cloud one (an Ollama cloud model under any name is one) or from one cloud provider to another: then it stops and names both models. The Models tab now scrolls. An earlier build reports the new tables as unknown keys and ignores them.
@@ -3764,7 +3766,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.68.0...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.69.0...HEAD
+[1.69.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.68.0...v1.69.0
 [1.68.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.67.0...v1.68.0
 [1.67.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.66.0...v1.67.0
 [1.66.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.65.2...v1.66.0
