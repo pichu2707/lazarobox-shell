@@ -245,7 +245,8 @@ const HOOKS_OFF: [(&str, &str); 3] = [
 /// abstract sockets are closed by Landlock's scope, which starts at ABI 6.
 pub fn abstract_note(support: JailSupport) -> Option<String> {
     match support {
-        JailSupport::Available { abi, .. } if abi < 6 => Some(
+        // Only Linux has them, and only there is the number Landlock's.
+        JailSupport::Available { abi, .. } if cfg!(target_os = "linux") && abi < 6 => Some(
             "this kernel is older than 6.12: abstract sockets of this system (X11, which may let a command type into your windows, or an older D-Bus) stay reachable"
                 .to_owned(),
         ),
