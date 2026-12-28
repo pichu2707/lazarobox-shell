@@ -246,7 +246,7 @@ async fn plan(host: &ToolHost, scope: &TurnScope, call: &ShellCall) -> Result<Sh
         let tried = helper.and_then(|helper| {
             let scratch = Scratch::unique(parent.as_deref()?, "probe").ok()?;
             let tmp = scratch.path();
-            let ((mut spec, _, env), _) = sandbox_of(&*read, home.clone(), &folder.root, tmp).ok()?;
+            let ((mut spec, _, env), _) = sandbox_of(&*read, home.clone(), &folder.root, tmp, &TOOLS).ok()?;
             spec.home = home.and_then(|home| fs::canonicalize(home).ok());
             spec.locked = places.locked.clone();
             let said = probe(&helper, &spec, &env, &folder.cwd);
@@ -458,6 +458,16 @@ fn scripts_of(
     Ok((scripts, (!lines.is_empty()).then(|| lines.join("\n"))))
 }
 
+/// Whose folders a run gets. Without the containment it writes the user's own
+/// caches, so a listed command gets its own tool's and nothing more.
+pub(in crate::runtime::tools::host) fn tools_of(contained: bool, class: &Class) -> Vec<Program> {
+    match class {
+        _ if contained => TOOLS.to_vec(),
+        Class::Listed { program, .. } => vec![*program],
+        _ => Vec::new(),
+    }
+}
+
 /// The rules of a command line: what every tool found here gets, added to what
 /// bash needs. Also the bash, the scrubbed environment and those tools.
 pub(in crate::runtime::tools::host) fn sandbox_of(
@@ -465,6 +475,7 @@ pub(in crate::runtime::tools::host) fn sandbox_of(
     home: Option<OsString>,
     root: &Path,
     tmp: &Path,
+    wanted: &[Program],
 ) -> Result<(Sandbox, Vec<Program>), String> {
     let canonical = |path: OsString| fs::canonicalize(path).ok();
     let home = home.and_then(canonical).ok_or(REFUSED)?;
@@ -489,7 +500,7 @@ pub(in crate::runtime::tools::host) fn sandbox_of(
     let mut spec = toolchain_spec_listed(&layout, &resolve, &crate::runtime::jail::list)
         .map_err(|why| sandbox_text(&why, Program::Cargo, &bash))?;
     let mut tools = Vec::new();
-    for tool in TOOLS {
+    for &tool in wanted {
         // A tool that is not here, or cannot be jailed, adds nothing.
         if let Ok((more, ..)) = sandbox(read, Some(home.clone().into()), root, tool, tmp) {
             join_grants(&mut spec, more);
@@ -554,6 +565,7 @@ async fn start(
             Some(home.clone().into()),
             &plan.folder.root,
             scratch.path(),
+            &tools_of(locked.is_some(), &plan.class.class),
         )?;
         if let Some(locked) = locked {
             spec.contain = true;
