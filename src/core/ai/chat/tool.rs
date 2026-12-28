@@ -102,12 +102,11 @@ impl ChatState {
                 row.live = None;
             })
         });
-        if done.is_some() {
-            if let Some((_, number)) = self.expected_typed.take_if(|(call, _)| *call == id)
-                && status == ToolStatus::Ok
-            {
-                self.typed_not_run = Some(number);
-            }
+        if done.is_some()
+            && let Some((_, number)) = self.expected_typed.take_if(|(call, _)| *call == id)
+            && status == ToolStatus::Ok
+        {
+            self.typed_not_run = Some(number);
         }
     }
 

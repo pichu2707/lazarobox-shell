@@ -378,18 +378,14 @@ fn a_live_line_is_cut_to_a_narrow_pane_with_wide_characters() {
 
 #[test]
 fn a_command_that_is_cancelled_or_cut_by_the_turn_says_it_was_stopped() {
-    let ends: [&dyn Fn(&mut ChatState, u64); 2] = [
-        &|state, _| {
-            state.cancel();
-        },
-        &|state, turn| {
-            state.apply(turn, StreamEvent::Error(ChatError::Interrupted));
-        },
-    ];
-    for end in ends {
+    for cancels in [true, false] {
         let mut state = chat();
         let (turn, _) = running(&mut state);
-        end(&mut state, turn);
+        if cancels {
+            state.cancel();
+        } else {
+            state.apply(turn, StreamEvent::Error(ChatError::Interrupted));
+        }
         assert_eq!(
             rows(&state)[0].result(),
             Some((ToolStatus::Error, tool::STOPPED))
