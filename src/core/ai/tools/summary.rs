@@ -45,6 +45,20 @@ pub fn clip_result(text: &str) -> String {
     cut(flat, cap)
 }
 
+/// The row of a result that may have failed: [`clip_result`], except that a
+/// failure that names its fix with no marker (the network failure of a fetch or
+/// a pull, [`Hint::unmarked`]) is kept whole up to [`HINT_CAP`] too.
+///
+/// [`Hint::unmarked`]: crate::core::ai::tools::hint::Hint::unmarked
+pub fn clip_row(failed: bool, text: &str) -> String {
+    let flat = flat(text);
+    if failed && flat.contains(". Fix: ") {
+        cut(flat, HINT_CAP)
+    } else {
+        clip_result(&flat)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -83,6 +97,33 @@ mod tests {
         }
         let other = format!("refused: not_a_condition: {}", "z".repeat(200));
         assert_eq!(clip_result(&other).chars().count(), SUMMARY_CAP);
+    }
+
+    // The network failure of a fetch or a pull has no marker: its row is whole
+    // too, and only as the row of an error.
+    #[test]
+    fn a_failed_row_with_a_fix_is_kept_whole() {
+        let hint = Hint::user(
+            Cond::HostTrusted,
+            "ssh does not know the key of example.com, the host of this repo's origin",
+            "try ssh once by hand, check the fingerprint, then ask again",
+        );
+        let notice = hint.unmarked();
+        assert!(notice.chars().count() > SUMMARY_CAP, "{notice}");
+        assert_eq!(clip_row(true, &notice), notice);
+        assert_eq!(clip_row(false, &notice), clip(&notice));
+        let plain = "x".repeat(300);
+        assert_eq!(clip_row(true, &plain), clip(&plain));
+        // The marker is the whole `. Fix: `, not the word.
+        for near in ["Fix", "Fix: a", ". Fixed", "prefix. Fix"] {
+            let text = format!("{near} {plain}");
+            assert_eq!(clip_row(true, &text), clip(&text), "{near}");
+        }
+        assert_eq!(clip_row(false, &hint.to_string()), hint.to_string());
+        let flood = format!("{notice}\u{1b}[31m\n{}", "y".repeat(HINT_CAP * 2));
+        let row = clip_row(true, &flood);
+        assert_eq!(row.chars().count(), HINT_CAP);
+        assert!(!row.chars().any(char::is_control), "{row}");
     }
 
     #[test]
