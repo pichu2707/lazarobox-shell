@@ -71,6 +71,7 @@ ci_jobs=(
   "$(job 'MSRV (1.88)' success)"
   "$(job 'Remote git on git 2.32' success)"
   "$(job 'Linux namespaces (Ubuntu 24.04)' success)"
+  "$(job 'Linux namespaces (Ubuntu 26.04)' success)"
 )
 arm="$(job 'macOS (arm64)' success)"
 intel="$(job 'macOS (Intel x86_64)' success)"
@@ -135,8 +136,12 @@ run_json 1 completed "${ci_jobs[@]:0:3}" "$(job 'Remote git on git 2.32' skipped
 blocks "skipped required CI job" "Remote git on git 2.32: skipped"
 
 new_case
-run_json 1 completed "${ci_jobs[@]:0:4}"
-blocks "missing Linux namespaces job" "Linux namespaces (Ubuntu 24.04): missing"
+run_json 1 completed "${ci_jobs[@]:0:4}" "${ci_jobs[5]}"
+blocks "missing Linux namespaces job on 24.04" "Linux namespaces (Ubuntu 24.04): missing"
+
+new_case
+run_json 1 completed "${ci_jobs[@]:0:5}"
+blocks "missing Linux namespaces job on 26.04" "Linux namespaces (Ubuntu 26.04): missing"
 
 new_case
 run_json 1 completed "${ci_jobs[@]}" "$(job 'A new job' failure)"
@@ -209,7 +214,7 @@ never_dispatch "unknown head: no dispatch suggested" "Could not read the head of
 # The required names are job names: renaming a job must fail here, not on
 # release day.
 for name in 'Linux (Ubuntu 24.04)' 'Linux (Ubuntu 26.04)' 'MSRV (1.88)' 'Remote git on git 2.32' \
-  'Linux namespaces (Ubuntu 24.04)'; do
+  'Linux namespaces (Ubuntu 24.04)' 'Linux namespaces (Ubuntu 26.04)'; do
   check "ci.yml has the job '$name'" "$(grep -qF -- "name: $name" "$workflows/ci.yml"; echo $?)"
 done
 for name in 'macOS (arm64)' 'macOS (Intel x86_64)'; do

@@ -35,7 +35,7 @@ check() {
     ci)
       workflow=ci.yml
       events='["push"]'
-      required='["Linux (Ubuntu 24.04)","Linux (Ubuntu 26.04)","MSRV (1.88)","Remote git on git 2.32","Linux namespaces (Ubuntu 24.04)"]'
+      required='["Linux (Ubuntu 24.04)","Linux (Ubuntu 26.04)","MSRV (1.88)","Remote git on git 2.32","Linux namespaces (Ubuntu 24.04)","Linux namespaces (Ubuntu 26.04)"]'
       ;;
     macos)
       workflow=macos.yml

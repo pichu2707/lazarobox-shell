@@ -78,9 +78,17 @@ jobs:
   # The namespace tests of `tests/jail.rs`, which the `check` job skips: this
   # job lifts AppArmor's restriction and fails if they cannot run.
   linux-namespaces:
-    name: Linux namespaces (Ubuntu 24.04)
-    runs-on: ubuntu-24.04
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux namespaces (Ubuntu 24.04)
+            os: ubuntu-24.04
+          - name: Linux namespaces (Ubuntu 26.04)
+            os: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -90,7 +98,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
-      # A stock Ubuntu 24.04, before the restriction is lifted: the most common
+      # A stock Ubuntu, before the restriction is lifted: the most common
       # system that refuses. A command must still run there, with the older
       # protections; taking the refusal for a failed setup would stop every
       # command. The first line and the last keep this from passing for nothing.
@@ -99,7 +107,9 @@ jobs:
         env:
           LAZAROBOX_EXPECT_USERNS_REFUSED: "1"
         run: |
-          test "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 1
+          restricted="$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)"
+          echo "kernel.apparmor_restrict_unprivileged_userns reads $restricted"
+          test "$restricted" = 1
           cargo build --locked
           cargo test --locked --lib -- --exact \
             runtime::tools::host::exec_tests::a_system_that_refuses_user_namespaces_still_runs_the_command |
