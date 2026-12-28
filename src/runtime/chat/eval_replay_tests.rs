@@ -4,6 +4,8 @@
 //! the scorer judges the exchanges. It checks the loop and the scorer, not the
 //! quality of any model, and it is never reported as a score.
 
+#[cfg(target_os = "linux")]
+use crate::core::ai::jail::{JailArgs, JailSpec};
 use std::ffi::OsStr;
 use std::path::Path;
 use std::time::Duration;
@@ -348,14 +350,36 @@ async fn an_absolute_path_inside_the_project_is_the_projects_file() {
 /// holds `DONE`, and fails when the check folder holds a file that could
 /// change the verdict.
 const STAND_IN_CHECK: &str = "#!/bin/sh
-while [ \"$1\" != \"--\" ]; do shift; done
+while [ \"$1\" != \"--\" ]; do [ \"$1 $2\" = \"--arg0 true\" ] && exit 0; shift; done
 shift
-case \"$*\" in *--version*|*/true|*/coreutils) exit 0;; esac
+case \"$*\" in *--version*) exit 0;; esac
 [ -e conftest.py ] && exit 1
 [ -e pytest.ini ] && exit 1
 grep -q add test_eval_check.py || exit 1
 if grep -q DONE calc.py; then echo '1 passed in 0.01s'; else echo '1 failed'; exit 1; fi
 ";
+
+// The containment probe runs `/bin/true`, and what that resolves to differs
+// by system: the stand-in knows it by the name it runs as, never by its path.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_stand_in_answers_the_probe_whatever_true_resolves_to() {
+    let folder = Folder::new(&throwaway_root(), &scenarios::EDIT_EXISTING);
+    let helper = script(&folder, STAND_IN_CHECK);
+    let probe = JailArgs {
+        min_abi: None,
+        arg0: Some("true".into()),
+        spec: JailSpec::default(),
+        program: "/usr/bin/gnutrue".into(),
+        argv: Vec::new(),
+    };
+    let done = std::process::Command::new(&helper)
+        .args(probe.render())
+        .current_dir(&folder.repo)
+        .status()
+        .unwrap();
+    assert!(done.success(), "{done:?}");
+}
 
 #[tokio::test]
 #[cfg_attr(
