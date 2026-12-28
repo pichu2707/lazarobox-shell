@@ -19,19 +19,120 @@ use super::tools::allow::Program;
 /// Read and execute: the system programs and libraries a toolchain starts.
 pub(crate) const SYSTEM_RX: [&str; 5] = ["/usr", "/bin", "/lib", "/lib64", "/usr/local"];
 
-/// Package caches under `$HOME` that are written when they exist.
-const HOME_CACHES: [&str; 7] = [
-    ".npm",
+/// Package caches under `$HOME` that are written when they exist. Only what
+/// holds downloads: never a folder with something that is run from outside
+/// (`~/.npm/_npx`, the hook environments of pre-commit). The pnpm store is never
+/// written; the Go modules hold such things too: see [`listed_go_caches`].
+const HOME_CACHES: [&str; 6] = [
+    ".npm/_cacache",
+    ".npm/_logs",
+    ".npm/_prebuilds",
     ".cache/pip",
     ".cache/yarn",
     ".cache/go-build",
-    ".cache/pre-commit",
-    "go/pkg/mod",
-    ".local/share/pnpm",
 ];
+
+/// The entries of a folder, each with whether it is a folder, links left out.
+pub type Entries = Vec<(PathBuf, bool)>;
+
+/// What of the Go module cache is written: `(folders, files)`. Landlock cannot
+/// take a part out of a grant, so around what `go` runs, the toolchains it
+/// downloads, the rest is granted one by one: neither they nor a folder they
+/// could be made in. A new host under `pkg/mod` or `cache/download` is then not
+/// writable either. Nothing is assumed about a folder that cannot be listed.
+fn listed_go_caches(
+    home: &Path,
+    list: &dyn Fn(&Path) -> Option<Entries>,
+) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let (mut folders, mut files) = (Vec::new(), Vec::new());
+    let named = |path: &Path, name: &str| path.file_name().is_some_and(|n| n == name);
+    let inside = |folder: &Path| list(folder).unwrap_or_default();
+    let toolchain = |path: &Path| {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        name == "toolchain" || name.starts_with("toolchain@")
+    };
+    let modules = home.join("go/pkg/mod");
+    for (host, folder) in inside(&modules) {
+        if named(&host, "golang.org") {
+            let extracted = inside(&host).into_iter();
+            folders.extend(extracted.filter_map(|(p, f)| (f && !toolchain(&p)).then_some(p)));
+        } else if folder && !named(&host, "cache") {
+            folders.push(host);
+        }
+    }
+    for (part, folder) in inside(&modules.join("cache")) {
+        if !named(&part, "download") {
+            if folder { &mut folders } else { &mut files }.push(part);
+            continue;
+        }
+        for (host, folder) in inside(&part) {
+            if !named(&host, "golang.org") {
+                if folder { &mut folders } else { &mut files }.push(host);
+                continue;
+            }
+            let downloaded = inside(&host).into_iter();
+            folders.extend(downloaded.filter_map(|(p, f)| (f && !toolchain(&p)).then_some(p)));
+        }
+    }
+    (folders, files)
+}
+
+/// Where `cache` really is. One that is a link is taken only when it leads to a
+/// folder of the same name, a cache moved elsewhere, never to anything else.
+pub fn cache_target(resolve: &dyn Fn(&Path) -> Option<PathBuf>, cache: &Path) -> Option<PathBuf> {
+    resolve(cache).filter(|real| real.file_name() == cache.file_name())
+}
 
 /// Caches under `$CARGO_HOME`.
 const CARGO_CACHES: [&str; 2] = ["registry", "git"];
+
+/// The folders a project keeps a private copy of. Whole: what is left out of
+/// the user's holds what is run from outside, and a private one is only ever
+/// this project's.
+const PRIVATE_HOME: [&str; 6] = [
+    ".npm",
+    ".local/share/pnpm/store",
+    ".cache/pip",
+    ".cache/yarn",
+    ".cache/go-build",
+    "go/pkg/mod",
+];
+
+/// Takes every grant on a shared cache out of `spec` (all it writes but `tmp`
+/// and `/dev/null`) and grants each whole cache that exists instead. The caller
+/// mounts the project's own folder over every path returned, before the grant
+/// reaches anything.
+pub fn private_grants(
+    spec: &mut JailSpec,
+    tmp: &Path,
+    home: &Path,
+    cargo_home: &Path,
+    resolve: &dyn Fn(&Path) -> Option<PathBuf>,
+) -> Vec<PathBuf> {
+    // Not by where the caches are: a link leads a grant anywhere.
+    spec.rw.retain(|path| path == tmp);
+    spec.rw_files.retain(|path| path == Path::new(DEV_RW_FILE));
+    let caches = PRIVATE_HOME
+        .map(|c| home.join(c))
+        .into_iter()
+        .chain(CARGO_CACHES.map(|c| cargo_home.join(c)));
+    let mut granted: Vec<PathBuf> = Vec::new();
+    for cache in caches.filter_map(|cache| cache_target(resolve, &cache)) {
+        // The same rule as for the user's: never writable and executable.
+        if !spec
+            .exec_paths()
+            .iter()
+            .any(|x| x.starts_with(&cache) || cache.starts_with(x))
+        {
+            push_unique(&mut granted, cache);
+        }
+    }
+    spec.rw.extend(granted.iter().cloned());
+    granted
+}
 
 /// Places no run may touch, under `$HOME`.
 const NEVER_IN_HOME: [&str; 4] = [".ssh", ".gnupg", ".aws", ".gitconfig"];
@@ -113,6 +214,16 @@ pub enum Refusal {
 pub fn toolchain_spec(
     layout: &Layout,
     resolve: &dyn Fn(&Path) -> Option<PathBuf>,
+) -> Result<JailSpec, Refusal> {
+    toolchain_spec_listed(layout, resolve, &|_| None)
+}
+
+/// [`toolchain_spec`] with the folders it may list: the only way to grant the
+/// Go modules around what is run from them.
+pub fn toolchain_spec_listed(
+    layout: &Layout,
+    resolve: &dyn Fn(&Path) -> Option<PathBuf>,
+    list: &dyn Fn(&Path) -> Option<Entries>,
 ) -> Result<JailSpec, Refusal> {
     let vars = &layout.vars;
     let given = [&layout.home, &layout.root, &layout.program, &layout.tmp]
@@ -228,21 +339,30 @@ pub fn toolchain_spec(
     }
     spec.rw_files.push(PathBuf::from(DEV_RW_FILE));
     spec.rw.push(layout.tmp.clone());
+    let (folders, files) = listed_go_caches(&layout.home, list);
     let caches = HOME_CACHES
         .map(|c| layout.home.join(c))
         .into_iter()
-        .chain(CARGO_CACHES.map(|c| cargo_home.join(c)));
+        .chain(CARGO_CACHES.map(|c| cargo_home.join(c)))
+        .chain(folders);
     for cache in caches {
         // A cache in, over or equal to an execute place would be writable and
         // executable at once (R29, as on macOS): it is dropped, and the tool
         // then runs without that cache.
-        if let Some(real) = resolve(&cache)
+        if let Some(real) = cache_target(resolve, &cache)
             && !spec
                 .exec_paths()
                 .iter()
                 .any(|x| x.starts_with(&real) || real.starts_with(x))
         {
             push_unique(&mut spec.rw, real);
+        }
+    }
+    for file in files {
+        if let Some(real) = cache_target(resolve, &file)
+            && !spec.exec_paths().iter().any(|x| x.starts_with(&real))
+        {
+            push_unique(&mut spec.rw_files, real);
         }
     }
     if let Some((rx, rw)) = writable_executable(&spec, Os::Linux) {

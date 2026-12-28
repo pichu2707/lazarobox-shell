@@ -2201,3 +2201,208 @@ fn a_limit_of_the_process_is_a_failure_never_a_refusal() {
         );
     }
 }
+
+// ---- private caches (slice 1) ----
+
+#[test]
+fn a_cache_is_the_project_s_own_at_the_same_path() {
+    if !private_proc_available() {
+        return;
+    }
+    let project = Contained::new();
+    let base = project.root.parent().unwrap().to_path_buf();
+    let (real, own) = (base.join("real"), base.join("own"));
+    fs::create_dir(&real).unwrap();
+    fs::create_dir(&own).unwrap();
+    fs::write(real.join("theirs"), "x").unwrap();
+    let mut job = project.job(&format!(
+        "cd '{}' || exit 9; ls; echo y > mine && cat mine",
+        real.display()
+    ));
+    job.spec.rw.push(real.clone());
+    job.spec.cache_from.push(own.clone());
+    job.spec.cache_onto.push(real.clone());
+    job.spec.rx.push(PathBuf::from("/usr"));
+    let out = run(&job);
+    assert_eq!(stdout(&out), "y\n", "{}", stderr(&out));
+    assert!(own.join("mine").is_file());
+    assert!(!real.join("mine").exists());
+}
+
+#[test]
+fn a_cache_that_cannot_be_mounted_runs_nothing() {
+    if !private_proc_available() {
+        return;
+    }
+    let project = Contained::new();
+    let base = project.root.parent().unwrap().to_path_buf();
+    let mut job = project.job("echo ran");
+    job.spec.cache_from.push(base.join("missing"));
+    job.spec.cache_onto.push(base.clone());
+    let out = run(&job);
+    assert_eq!(out.status.code(), Some(125));
+    assert_eq!(stdout(&out), "");
+    assert!(
+        stderr(&out).contains("jail not enforced"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+// A cache the user does not have: the folder to mount on is made in the cover,
+// never in the home itself.
+#[test]
+fn a_cache_that_does_not_exist_is_made_only_in_the_command_s_home() {
+    if !private_proc_available() {
+        return;
+    }
+    let project = Contained::new();
+    let home = project.root.parent().unwrap().to_path_buf();
+    let (cache, own) = (home.join(".cargo/registry"), home.join("own"));
+    fs::create_dir(&own).unwrap();
+    let mut job = project.job(&format!(
+        "cd '{}' && echo y > mine && cat mine",
+        cache.display()
+    ));
+    job.spec.home = Some(home.clone());
+    job.spec.rw.push(cache.clone());
+    job.spec.cache_from.push(own.clone());
+    job.spec.cache_onto.push(cache.clone());
+    job.spec.rx.push(PathBuf::from("/usr"));
+    let out = run_with(&job, &[("HOME", &home)]);
+    assert_eq!(stdout(&out), "y\n", "{}", stderr(&out));
+    assert!(own.join("mine").is_file());
+    assert!(!home.join(".cargo").exists());
+}
+
+#[test]
+fn a_missing_cache_of_a_linked_cargo_home_is_reached_through_the_link() {
+    if !private_proc_available() {
+        return;
+    }
+    let project = Contained::new();
+    let home = project.root.parent().unwrap().to_path_buf();
+    let (real, own) = (home.join("data/cargo"), home.join("own"));
+    fs::create_dir_all(&real).unwrap();
+    fs::create_dir(&own).unwrap();
+    std::os::unix::fs::symlink("data/cargo", home.join(".cargo")).unwrap();
+    let cache = real.join("registry");
+    let mut job = project.job(&format!(
+        "cd '{}' && echo y > mine && cat mine",
+        home.join(".cargo/registry").display()
+    ));
+    job.spec.home = Some(home.clone());
+    job.spec.rw.push(cache.clone());
+    job.spec.cache_from.push(own.clone());
+    job.spec.cache_onto.push(cache.clone());
+    job.spec.rx.push(PathBuf::from("/usr"));
+    let out = run_with(&job, &[("HOME", &home)]);
+    assert_eq!(stdout(&out), "y\n", "{}", stderr(&out));
+    assert!(own.join("mine").is_file());
+    assert!(!cache.exists());
+}
+
+#[test]
+fn the_links_of_a_homebrew_prefix_in_the_home_still_lead_to_the_grant() {
+    if !private_proc_available() {
+        return;
+    }
+    let project = Contained::new();
+    let home = project.root.parent().unwrap().to_path_buf();
+    let keg = home.join(".linuxbrew/Cellar/ssl/3");
+    fs::create_dir_all(&keg).unwrap();
+    fs::write(keg.join("lib"), "library\n").unwrap();
+    for folder in ["opt", "etc"] {
+        let folder = home.join(".linuxbrew").join(folder);
+        fs::create_dir_all(&folder).unwrap();
+        std::os::unix::fs::symlink(&keg, folder.join("ssl@3")).unwrap();
+    }
+    let script = format!(
+        "cat '{h}/.linuxbrew/opt/ssl@3/lib' '{h}/.linuxbrew/etc/ssl@3/lib'",
+        h = home.display()
+    );
+    let mut job = project.job(&script);
+    job.spec.rx.push(keg);
+    let out = run_with(&job, &[("HOME", &home)]);
+    assert_eq!(stdout(&out), "library\nlibrary\n", "{}", stderr(&out));
+}
+
+// pnpm 11 and later open a lock under `/tmp`, whatever `TMPDIR` says.
+#[test]
+fn pnpm_s_lock_folder_is_the_command_s_own_and_tmp_stays_closed() {
+    if !private_proc_available() {
+        return;
+    }
+    let project = Contained::new();
+    let name = format!("lazarobox-test-{}", std::process::id());
+    let script = format!(
+        "d=/tmp/pnpm-store-operation-locks-$(id -u); echo x > $d/{name} && echo locked; \
+         echo x > /tmp/{name} 2>/dev/null || echo closed"
+    );
+    let out = run_with(&project.job(&script), &[]);
+    assert_eq!(stdout(&out), "locked\nclosed\n", "{}", stderr(&out));
+    let own = fs::read_to_string("/proc/self/status").unwrap();
+    let uid = own.lines().find_map(|l| l.strip_prefix("Uid:")).unwrap();
+    let uid = uid.split_whitespace().next().unwrap();
+    assert!(!Path::new(&format!("/tmp/pnpm-store-operation-locks-{uid}/{name}")).exists());
+}
+
+// Where the caches are the user's own (no namespaces), Go must not find a
+// place for a toolchain it would later run outside.
+#[tokio::test]
+async fn a_shared_go_cache_takes_modules_and_no_toolchain() {
+    use lazarobox_shell::core::ai::toolchain::{Layout, Vars, toolchain_spec_listed};
+    use lazarobox_shell::core::ai::tools::allow::Program;
+    use lazarobox_shell::runtime::jail::{list, resolve};
+    use lazarobox_shell::runtime::tools::runner;
+    use lazarobox_shell::runtime::tools::scratch::Scratch;
+    use std::ffi::OsString;
+    use std::sync::Arc;
+
+    if !jail_available() {
+        return;
+    }
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let base = fs::canonicalize(dir.path()).unwrap();
+    let (home, root) = (base.join("home"), base.join("proj"));
+    let download = home.join("go/pkg/mod/cache/download");
+    fs::create_dir_all(download.join("github.com")).unwrap();
+    fs::create_dir_all(&root).unwrap();
+    let shell = fs::canonicalize("/bin/sh").unwrap();
+    let scratch = Scratch::unique(&base.join("run"), "run").unwrap();
+    let layout = Layout {
+        tool: Program::Npm,
+        home: home.clone(),
+        root: root.clone(),
+        program: shell.clone(),
+        tmp: scratch.path().to_path_buf(),
+        vars: Vars::default(),
+        started: Vec::new(),
+    };
+    let spec = toolchain_spec_listed(&layout, &resolve, &list).unwrap();
+    let script = format!(
+        "cd '{}'; mkdir github.com/new && echo module; \
+         mkdir -p golang.org/toolchain/@v || echo no-toolchain",
+        download.display()
+    );
+    let job = runner::Job {
+        helper: PathBuf::from(env!("CARGO_BIN_EXE_lazarobox-shell")),
+        spec,
+        tool: Program::Npm,
+        program: shell,
+        argv: ["-c", &script].map(OsString::from).to_vec(),
+        root: root.clone(),
+        cwd: root.clone(),
+        dir: Arc::new(fs::File::open(&root).unwrap().into()),
+        scratch,
+        timeout: std::time::Duration::from_secs(60),
+        build_env: Vec::new(),
+        unreported: runner::Unreported::default(),
+    };
+    let read = |name: &str| (name == "HOME").then(|| home.clone().into_os_string());
+    let ran = runner::run_jailed(job, &read).await.unwrap();
+    let said = ran.done.capture.text();
+    assert!(said.contains("module\n"), "{said}");
+    assert!(said.ends_with("no-toolchain\n"), "{said}");
+    assert!(!download.join("golang.org").exists(), "{said}");
+}

@@ -151,6 +151,8 @@ pub fn render(spec: &JailSpec) -> Result<Profile, SbplError> {
         || spec.contain
         || !spec.locked.is_empty()
         || spec.home.is_some()
+        || !spec.cache_from.is_empty()
+        || !spec.cache_onto.is_empty()
     {
         return Err(SbplError::Rwx);
     }

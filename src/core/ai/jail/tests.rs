@@ -3320,3 +3320,22 @@ fn the_containment_argument_error_is_one_that_may_be_shown() {
         Some(ARG_BAD_CONTAIN)
     );
 }
+
+#[test]
+fn cache_mounts_travel_as_pairs_in_order() {
+    let spec = JailSpec {
+        contain: true,
+        cache_from: vec!["/own/a".into(), "/own/b".into()],
+        cache_onto: vec!["/real/a".into(), "/real/b".into()],
+        ..JailSpec::default()
+    };
+    let job = JailArgs {
+        min_abi: None,
+        arg0: None,
+        spec: spec.clone(),
+        program: "/bin/true".into(),
+        argv: Vec::new(),
+    };
+    let args = job.render();
+    assert_eq!(parse_args(&args[1..]).unwrap().spec, spec);
+}

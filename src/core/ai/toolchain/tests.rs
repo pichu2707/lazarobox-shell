@@ -65,7 +65,7 @@ fn cargo_gets_its_bin_and_rustup_home_and_the_registry_caches() {
     let exist = [
         "/home/u/.cargo/registry",
         "/home/u/.cargo/git",
-        "/home/u/.npm",
+        "/home/u/.npm/_cacache",
     ];
     let spec = build(&l, &exist).unwrap();
     assert_eq!(spec.rwx, paths(&[ROOT]));
@@ -77,7 +77,7 @@ fn cargo_gets_its_bin_and_rustup_home_and_the_registry_caches() {
         spec.rw,
         paths(&[
             TMP,
-            "/home/u/.npm",
+            "/home/u/.npm/_cacache",
             "/home/u/.cargo/registry",
             "/home/u/.cargo/git"
         ])
@@ -118,9 +118,9 @@ fn the_node_root_of_nvm_volta_and_fnm_is_executable() {
         ),
     ];
     for (program, root) in cases {
-        let spec = build(&layout(Program::Pnpm, program), &["/home/u/.npm"]).unwrap();
+        let spec = build(&layout(Program::Pnpm, program), &["/home/u/.npm/_cacache"]).unwrap();
         assert_eq!(spec.rx, system_plus(&[root]), "{program}");
-        assert_eq!(spec.rw, paths(&[TMP, "/home/u/.npm"]), "{program}");
+        assert_eq!(spec.rw, paths(&[TMP, "/home/u/.npm/_cacache"]), "{program}");
     }
 }
 
@@ -185,13 +185,10 @@ fn a_node_outside_the_known_managers_is_refused() {
 #[test]
 fn go_runs_from_goroot_or_from_the_folder_above_its_bin() {
     let mut l = layout(Program::Go, "/home/u/sdk/go1.22/bin/go");
-    let exist = ["/home/u/go/pkg/mod", "/home/u/.cache/go-build"];
+    let exist = ["/home/u/go/pkg/mod/cache", "/home/u/.cache/go-build"];
     let spec = build(&l, &exist).unwrap();
     assert_eq!(spec.rx, system_plus(&["/home/u/sdk/go1.22"]));
-    assert_eq!(
-        spec.rw,
-        paths(&[TMP, "/home/u/.cache/go-build", "/home/u/go/pkg/mod"])
-    );
+    assert_eq!(spec.rw, paths(&[TMP, "/home/u/.cache/go-build"]));
     l.vars.goroot = Some(p("/home/u/sdk/go1.22"));
     let spec = build(&l, &[]).unwrap();
     assert_eq!(spec.rx, system_plus(&["/home/u/sdk/go1.22"]));
@@ -776,4 +773,181 @@ fn a_first_line_leads_only_to_the_interpreters_of_the_covered_tools() {
         assert_eq!(granted(&spec.rx), ["lib/node_modules/npm"], "{other}");
         assert_eq!(granted(&spec.ro), Vec::<String>::new(), "{other}");
     }
+}
+
+// ---- what a writable cache may hold: only what nothing runs from outside ----
+
+/// A file system of `dirs` and `files` under the home, listed and resolved.
+fn built(tool: Program, program: &str, dirs: &[&str], files: &[&str]) -> JailSpec {
+    let under = |name: &&str| p(&format!("/home/u/{name}"));
+    let dirs: Vec<PathBuf> = dirs.iter().map(under).collect();
+    let files: Vec<PathBuf> = files.iter().map(under).collect();
+    let resolve = |path: &Path| {
+        (dirs.iter().chain(&files))
+            .any(|known| known.starts_with(path))
+            .then(|| path.to_path_buf())
+    };
+    let list = |folder: &Path| {
+        let mut out: Vec<(PathBuf, bool)> = (dirs.iter().chain(&files))
+            .filter_map(|known| {
+                let below = known.strip_prefix(folder).ok()?;
+                let first = folder.join(below.components().next()?);
+                let dir = !files.contains(&first);
+                Some((first, dir))
+            })
+            .collect();
+        out.sort();
+        out.dedup();
+        Some(out)
+    };
+    toolchain_spec_listed(&layout(tool, program), &resolve, &list).unwrap()
+}
+
+const NODE: &str = "/home/u/.nvm/versions/node/v20.1.0/bin/node";
+
+fn written(spec: &JailSpec) -> Vec<String> {
+    (spec.rw.iter().chain(&spec.rw_files))
+        .filter_map(|path| path.strip_prefix("/home/u").ok())
+        .map(|path| path.display().to_string())
+        .collect()
+}
+
+#[test]
+fn npm_writes_its_cache_and_never_what_npx_runs() {
+    let dirs = [
+        ".npm/_cacache",
+        ".npm/_logs",
+        ".npm/_npx",
+        ".npm/_prebuilds",
+    ];
+    let spec = built(Program::Npm, NODE, &dirs, &[]);
+    let want = [".npm/_cacache", ".npm/_logs", ".npm/_prebuilds"];
+    assert_eq!(written(&spec), want);
+}
+
+// The user's store is linked into projects outside and holds what global
+// installs run: a project keeps its own, so none of it is granted.
+#[test]
+fn nothing_of_the_user_s_pnpm_store_is_written() {
+    let dirs = [
+        ".local/share/pnpm/bin",
+        ".local/share/pnpm/store/v10/files",
+        ".local/share/pnpm/store/v11/links",
+    ];
+    let files = [".local/share/pnpm/store/v11/index.db"];
+    let spec = built(Program::Pnpm, NODE, &dirs, &files);
+    assert_eq!(written(&spec), Vec::<String>::new());
+}
+
+// Go runs a downloaded toolchain from `download/golang.org/toolchain`, so
+// neither it nor any folder it could be made in is granted.
+#[test]
+fn go_writes_its_modules_and_never_a_downloaded_toolchain() {
+    let dirs = [
+        "go/bin",
+        "go/pkg/mod/cache/download/github.com",
+        "go/pkg/mod/cache/download/golang.org/x",
+        "go/pkg/mod/cache/download/golang.org/toolchain",
+        "go/pkg/mod/cache/download/sumdb",
+        "go/pkg/mod/cache/vcs",
+        "go/pkg/mod/github.com",
+        "go/pkg/mod/golang.org/x",
+        "go/pkg/mod/golang.org/toolchain@v0.0.1-go1.25.10.linux-amd64",
+    ];
+    let files = ["go/pkg/mod/cache/lock"];
+    let spec = built(Program::Go, "/usr/bin/go", &dirs, &files);
+    let want = [
+        "go/pkg/mod/github.com",
+        "go/pkg/mod/golang.org/x",
+        "go/pkg/mod/cache/download/github.com",
+        "go/pkg/mod/cache/download/golang.org/x",
+        "go/pkg/mod/cache/download/sumdb",
+        "go/pkg/mod/cache/vcs",
+        "go/pkg/mod/cache/lock",
+    ];
+    assert_eq!(written(&spec), want);
+}
+
+#[test]
+fn a_go_cache_without_golang_org_gets_no_place_to_make_it_in() {
+    let dirs = ["go/pkg/mod/cache/download/github.com"];
+    let spec = built(Program::Go, "/usr/bin/go", &dirs, &[]);
+    assert_eq!(written(&spec), dirs);
+}
+
+// A cache that is a link leads where the user keeps that cache, not anywhere.
+#[test]
+fn a_cache_linked_to_something_else_is_not_granted() {
+    let l = layout(Program::Cargo, "/usr/bin/cargo");
+    let linked = |to: &'static str| {
+        move |p: &Path| {
+            if p == Path::new("/home/u/.cache/pip") {
+                Some(PathBuf::from(to))
+            } else {
+                None
+            }
+        }
+    };
+    let spec = toolchain_spec(&l, &linked("/home/u/tools")).unwrap();
+    assert_eq!(written(&spec), Vec::<String>::new());
+    let spec = toolchain_spec(&l, &linked("/mnt/disk/pip")).unwrap();
+    assert!(spec.rw.contains(&PathBuf::from("/mnt/disk/pip")));
+    let mut spec = JailSpec::default();
+    let (home, cargo) = (Path::new("/home/u"), Path::new("/home/u/.cargo"));
+    assert_eq!(
+        private_grants(
+            &mut spec,
+            Path::new(TMP),
+            home,
+            cargo,
+            &linked("/home/u/tools")
+        ),
+        Vec::<PathBuf>::new()
+    );
+}
+
+#[test]
+fn no_tool_writes_hooks_bins_or_what_cannot_be_listed() {
+    let dirs = [
+        ".cache/pre-commit",
+        ".bun/bin",
+        ".yarn/bin",
+        ".cargo/bin",
+        "go/pkg/mod/golang.org",
+    ];
+    let spec = built(Program::Cargo, "/usr/bin/cargo", &dirs, &[]);
+    assert_eq!(written(&spec), Vec::<String>::new());
+    // Without a listing nothing is assumed about what a folder holds.
+    let exist = [
+        "/home/u/.local/share/pnpm/store",
+        "/home/u/go/pkg/mod/cache",
+    ];
+    let spec = build(&layout(Program::Go, "/usr/bin/go"), &exist).unwrap();
+    assert_eq!(written(&spec), Vec::<String>::new());
+}
+
+// A link can lead a narrow grant out of the cache it belongs to, where no
+// private folder would cover it: a contained run keeps no shared grant at all.
+#[test]
+fn a_contained_run_keeps_no_grant_on_the_user_s_caches() {
+    let mut spec = JailSpec {
+        rw: paths(&[
+            TMP,
+            "/home/u/data/npm/_cacache",
+            "/home/u/data/gomod/github.com",
+        ]),
+        rw_files: paths(&["/dev/null", "/home/u/data/gomod/cache/lock"]),
+        ..JailSpec::default()
+    };
+    let resolve = |path: &Path| match path.to_str()? {
+        "/home/u/.npm" => Some(p("/home/u/data/npm")),
+        "/home/u/go/pkg/mod" => Some(p("/home/u/data/gomod")),
+        "/home/u/.cache/pip" => Some(path.to_path_buf()),
+        _ => None,
+    };
+    let (home, cargo) = (Path::new("/home/u"), Path::new("/home/u/.cargo"));
+    let granted = private_grants(&mut spec, Path::new(TMP), home, cargo, &resolve);
+    assert_eq!(granted, paths(&["/home/u/.cache/pip"]));
+    assert_eq!(spec.rw, paths(&[TMP, "/home/u/.cache/pip"]));
+    assert_eq!(spec.rw_files, paths(&["/dev/null"]));
 }

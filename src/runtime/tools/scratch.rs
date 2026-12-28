@@ -4,9 +4,12 @@
 //! [`Reserved`], the folder of a project that is made only to be locked.
 
 use std::collections::HashMap;
-use std::fs::{self, DirBuilder};
+use std::ffi::{CStr, CString};
+use std::fs::{self, DirBuilder, File};
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, PoisonError};
@@ -81,65 +84,223 @@ impl Drop for Scratch {
     }
 }
 
-/// Removes `path` and everything below it. A program leaves read-only folders
-/// behind (a module cache is one), which `remove_dir_all` cannot empty: the
-/// tree's folders (never a link) get `0700` and the removal is tried once
-/// more. Returns `[path]` when something is still there.
-fn remove(path: &Path) -> Vec<PathBuf> {
-    // A program that swapped the folder for a link loses only the link:
-    // `remove_dir_all` does not follow it.
-    if fs::remove_dir_all(path).is_ok() {
-        return Vec::new();
-    }
-    make_removable(path);
-    match fs::remove_dir_all(path) {
+/// Removes `path` and everything below it, and returns `[path]` when something
+/// is still there. A program decides what the tree looks like, so nothing here
+/// depends on its shape: no recursion, at most a few open folders, every step
+/// taken from a folder's descriptor, and no link is ever followed.
+pub(crate) fn remove(path: &Path) -> Vec<PathBuf> {
+    match delete_tree(path) {
         Ok(()) => Vec::new(),
         Err(_) if fs::symlink_metadata(path).is_err() => Vec::new(),
         Err(_) => vec![path.to_path_buf()],
     }
 }
 
-/// How deep and how many entries [`make_removable`] goes: a path cannot be
-/// deeper than `PATH_MAX` allows anyway, and a program must not be able to
-/// make this walk last.
-const WALK_DEPTH: usize = 4096;
-const WALK_ENTRIES: usize = 1_000_000;
+/// The most entries one removal handles, so that a program still making them
+/// cannot keep it going for ever.
+const REMOVALS: u64 = 20_000_000;
 
-/// `0700` on every folder under `path` and on `path` itself, with
-/// `symlink_metadata`: a link is never entered and never changed.
-fn make_removable(path: &Path) {
-    walk(path, WALK_DEPTH, WALK_ENTRIES);
-}
-
-/// [`make_removable`] with its bounds. An explicit stack, no recursion: a
-/// program decides how deep the tree is.
-fn walk(path: &Path, max_depth: usize, max_entries: usize) {
-    let mut stack = vec![(path.to_path_buf(), 0usize)];
-    let mut seen = 0usize;
-    while let Some((dir, depth)) = stack.pop() {
-        let Ok(meta) = fs::symlink_metadata(&dir) else {
-            continue;
-        };
-        if !meta.file_type().is_dir() {
-            continue;
+/// Empties the folder one level at a time: what is in a subfolder moves up to
+/// the top, and the subfolder goes. The depth of the tree never adds an open
+/// folder or a stack frame. A link is unlinked, never entered.
+fn delete_tree(path: &Path) -> io::Result<()> {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    };
+    let parent = File::open(parent)?;
+    let name = CString::new(name.as_bytes())?;
+    match unlink(&parent, &name, 0) {
+        Ok(()) => return Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => {}
+    }
+    let top = open_folder(&parent, &name)?;
+    let (mut moved, mut left) = (0u64, REMOVALS);
+    loop {
+        let names = entries(&top)?;
+        if names.is_empty() {
+            break;
         }
-        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
-        if depth >= max_depth {
-            continue;
+        let mut progress = false;
+        for entry in names {
+            left = left.checked_sub(1).ok_or(io::ErrorKind::TimedOut)?;
+            if unlink(&top, &entry, 0).is_ok() {
+                progress = true;
+                continue;
+            }
+            let Ok(folder) = open_folder(&top, &entry) else {
+                continue;
+            };
+            for child in entries(&folder)? {
+                left = left.checked_sub(1).ok_or(io::ErrorKind::TimedOut)?;
+                if unlink(&folder, &child, 0).is_ok() {
+                    progress = true;
+                    continue;
+                }
+                if elsewhere(&folder, &child) {
+                    continue;
+                }
+                // Moving a folder writes its `..`.
+                writable(&folder, &child);
+                progress |= move_up(&folder, &child, &top, &mut moved);
+            }
+            progress |= unlink(&top, &entry, libc::AT_REMOVEDIR).is_ok();
         }
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            seen += 1;
-            if seen > max_entries {
-                return;
-            }
-            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                stack.push((entry.path(), depth + 1));
-            }
+        if !progress {
+            return Err(io::Error::from(io::ErrorKind::DirectoryNotEmpty));
         }
     }
+    unlink(&parent, &name, libc::AT_REMOVEDIR)
+}
+
+/// `0700` on the folder `name`; a link is never followed to change its target.
+fn writable(folder: &File, name: &CStr) {
+    // SAFETY: the descriptor is open and `name` is a C string. A refusal
+    // shows again when the folder is opened or removed.
+    unsafe {
+        libc::fchmodat(
+            folder.as_raw_fd(),
+            name.as_ptr(),
+            0o700,
+            libc::AT_SYMLINK_NOFOLLOW,
+        );
+    }
+}
+
+/// Whether `name` in `folder` is another file system, or (on Linux) a mount of
+/// this one: what is in it is not part of the tree and stays. A btrfs
+/// subvolume reads as another file system, so it stays too.
+fn elsewhere(folder: &File, name: &CStr) -> bool {
+    // SAFETY: `stat` is plain data, filled by the call that follows.
+    let mut found: libc::stat = unsafe { std::mem::zeroed() };
+    let flags = libc::AT_SYMLINK_NOFOLLOW;
+    // SAFETY: the descriptor is open, `name` is a C string and `found` has room.
+    let asked = unsafe { libc::fstatat(folder.as_raw_fd(), name.as_ptr(), &mut found, flags) };
+    let own = folder.metadata().map(|meta| meta.dev());
+    // `st_dev` has another width on macOS.
+    #[allow(clippy::unnecessary_cast)]
+    let other = asked == 0 && own.is_ok_and(|own| own != found.st_dev as u64);
+    other || mounted(folder, name)
+}
+
+/// A mount of the same file system has the same `st_dev`: `openat2` is asked
+/// not to cross one. Where it cannot be asked, only the device tells.
+#[cfg(target_os = "linux")]
+fn mounted(folder: &File, name: &CStr) -> bool {
+    /// `struct open_how`.
+    #[repr(C)]
+    struct How {
+        flags: u64,
+        mode: u64,
+        resolve: u64,
+    }
+    /// `RESOLVE_NO_XDEV`.
+    const NO_XDEV: u64 = 0x01;
+    let flags = libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let how = How {
+        flags: flags as u64,
+        mode: 0,
+        resolve: NO_XDEV,
+    };
+    // SAFETY: `name` and `how` outlive the call and the size is the real one.
+    let fd = unsafe {
+        libc::syscall(
+            libc::SYS_openat2,
+            folder.as_raw_fd(),
+            name.as_ptr(),
+            &how as *const How,
+            std::mem::size_of::<How>(),
+        )
+    };
+    match i32::try_from(fd) {
+        Ok(fd) if fd >= 0 => {
+            // SAFETY: the call just returned it, and nothing else owns it.
+            drop(unsafe { File::from_raw_fd(fd) });
+            false
+        }
+        _ => io::Error::last_os_error().raw_os_error() == Some(libc::EXDEV),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn mounted(_: &File, _: &CStr) -> bool {
+    false
+}
+
+fn open_folder(parent: &File, name: &CStr) -> io::Result<File> {
+    if elsewhere(parent, name) {
+        return Err(io::Error::from(io::ErrorKind::CrossesDevices));
+    }
+    writable(parent, name);
+    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // SAFETY: the descriptor is open and `name` is a C string.
+    let fd = unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(), flags) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `openat` just returned it, and nothing else owns it.
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+fn unlink(folder: &File, name: &CStr, flags: libc::c_int) -> io::Result<()> {
+    // SAFETY: the descriptor is open and `name` is a C string.
+    match unsafe { libc::unlinkat(folder.as_raw_fd(), name.as_ptr(), flags) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// Moves the folder `name` of `from` into `top` under a name not taken there.
+fn move_up(from: &File, name: &CStr, top: &File, moved: &mut u64) -> bool {
+    for _ in 0..TRIES {
+        *moved += 1;
+        let Ok(fresh) = CString::new(format!("removing-{moved}")) else {
+            return false;
+        };
+        // SAFETY: both descriptors are open and both names are C strings.
+        let done = unsafe {
+            libc::renameat(
+                from.as_raw_fd(),
+                name.as_ptr(),
+                top.as_raw_fd(),
+                fresh.as_ptr(),
+            )
+        };
+        if done == 0 {
+            return true;
+        }
+    }
+    false
+}
+
+/// The names in `folder`, `.` and `..` left out.
+fn entries(folder: &File) -> io::Result<Vec<CString>> {
+    // Its own descriptor for the listing, which `closedir` closes.
+    let own = open_folder(folder, c".")?.into_raw_fd();
+    // SAFETY: `own` is an open folder that `fdopendir` takes over.
+    let list = unsafe { libc::fdopendir(own) };
+    if list.is_null() {
+        let refused = io::Error::last_os_error();
+        // SAFETY: `fdopendir` failed, so `own` is still ours to close.
+        unsafe { libc::close(own) };
+        return Err(refused);
+    }
+    let mut out = Vec::new();
+    loop {
+        // SAFETY: `list` is open; the entry is read before the next call.
+        let entry = unsafe { libc::readdir(list) };
+        if entry.is_null() {
+            break;
+        }
+        // SAFETY: `d_name` is a C string inside the entry.
+        let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
+        if name != c"." && name != c".." {
+            out.push(name.to_owned());
+        }
+    }
+    // SAFETY: `list` is open and not used again.
+    unsafe { libc::closedir(list) };
+    Ok(out)
 }
 
 /// How many runs of this process hold each folder that one of them made.
