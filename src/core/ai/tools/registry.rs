@@ -36,7 +36,7 @@ pub enum Family {
     PaneRead,
     /// The orchestrator's `spawn_agent`, `wait`, `collect` and `cancel`.
     Orchestra,
-    /// The three read-only GitHub tools, run through `gh` on the host.
+    /// The read-only GitHub tools, run through `gh` on the host.
     Github,
     /// `gh_issue_draft`: opens the Feedback form with the model's draft. It
     /// runs no `gh`: only the user's Ctrl+S in the form sends anything.
@@ -47,6 +47,10 @@ pub enum Family {
     /// `memory_note`: the model saves a note of the project memory. Chat
     /// only, like `Pane`: never a worker, never the coordinator.
     Memory,
+    /// `gh_issue_comment` (#543): the writes to GitHub, each one approved by
+    /// the user. It comes with `Github` ([`FamilySet::with`]) and is offered
+    /// only while `Write` is on too: reading issues never lets a chat write.
+    GithubWrite,
     /// `run_shell`: a whole shell command line in the background. In no
     /// menu set and no toolset: nothing offers it yet, and only a chat will.
     Shell,
@@ -58,6 +62,15 @@ pub enum Family {
 /// The bits `GitWrite` brings and takes away with it.
 const LINKED: u32 =
     1 << Family::GitBranch as u32 | 1 << Family::GitStage as u32 | 1 << Family::GitRemote as u32;
+
+/// The bits `family` brings and takes away with it.
+const fn linked(family: Family) -> u32 {
+    match family {
+        Family::GitWrite => LINKED,
+        Family::Github => 1 << Family::GithubWrite as u32,
+        _ => 0,
+    }
+}
 
 /// Which families are on: a bitset, one bit per [`Family`]. The single gate
 /// for what is offered and what a call may name.
@@ -87,25 +100,17 @@ impl FamilySet {
 
     /// This set minus `family`.
     /// Taking `GitWrite` away takes `GitBranch`, `GitStage` and `GitRemote` with it, as
-    /// [`Self::with`] brought them.
+    /// [`Self::with`] brought them, and `Github` takes `GithubWrite`.
     pub const fn without(self, family: Family) -> FamilySet {
-        let extra = match family {
-            Family::GitWrite => LINKED,
-            _ => 0,
-        };
-        FamilySet(self.0 & !(1 << family as u32) & !extra)
+        FamilySet(self.0 & !(1 << family as u32) & !linked(family))
     }
 
     /// This set plus `family`. `GitWrite` brings `GitBranch` (#979),
     /// `GitStage` (#986) and `GitRemote` (#973) with it: a chat that may write git may add, commit
     /// and delete a merged branch, and a worker never holds `GitWrite`, only
-    /// those two by themselves.
+    /// those two by themselves. `Github` brings `GithubWrite` (#543).
     pub const fn with(self, family: Family) -> FamilySet {
-        let extra = match family {
-            Family::GitWrite => LINKED,
-            _ => 0,
-        };
-        FamilySet(self.0 | 1 << family as u32 | extra)
+        FamilySet(self.0 | 1 << family as u32 | linked(family))
     }
 
     /// The families in either set.
@@ -120,13 +125,17 @@ impl FamilySet {
 
     /// Whether `family` is on. The remote verbs need both git rows (#973), so
     /// `GitRemote` counts only with `Git` beside it: one gate for the list,
-    /// the parse and the host, however the set was made.
+    /// the parse and the host, however the set was made. The GitHub writes
+    /// need `Github` and `Write` in the same way (#543).
     pub const fn contains(self, family: Family) -> bool {
         const fn bit(f: Family) -> u32 {
             1 << f as u32
         }
         let want = match family {
             Family::GitRemote => bit(Family::GitRemote) | bit(Family::Git),
+            Family::GithubWrite => {
+                bit(Family::GithubWrite) | bit(Family::Github) | bit(Family::Write)
+            }
             other => bit(other),
         };
         self.0 & want == want
@@ -505,7 +514,7 @@ mod tests {
         assert!(without["properties"].get("timeout_secs").is_none());
     }
 
-    const EVERY_FAMILY: [Family; 18] = [
+    const EVERY_FAMILY: [Family; 19] = [
         Family::Read,
         Family::Search,
         Family::Write,
@@ -522,6 +531,7 @@ mod tests {
         Family::IssueDraft,
         Family::Clarify,
         Family::Memory,
+        Family::GithubWrite,
         Family::Shell,
         Family::Board,
     ];
@@ -537,8 +547,13 @@ mod tests {
         assert_eq!(a.intersect(FamilySet::ALL), a);
         assert_eq!(a.intersect(FamilySet::EMPTY), FamilySet::EMPTY);
         for family in EVERY_FAMILY {
-            // `Git` rides along: the remote family reports itself only with it.
-            let meet = FamilySet::ALL.intersect(FamilySet::EMPTY.with(Family::Git).with(family));
+            // `Git`, `Github` and `Write` ride along: the remote verbs and the
+            // GitHub writes report themselves only with them.
+            let beside = FamilySet::EMPTY
+                .with(Family::Git)
+                .with(Family::Github)
+                .with(Family::Write);
+            let meet = FamilySet::ALL.intersect(beside.with(family));
             assert_eq!(meet.contains(family), FamilySet::ALL.contains(family));
         }
     }
@@ -554,8 +569,9 @@ mod tests {
                 // `GitStage` (#986).
                 let linked = family == Family::GitWrite
                     && matches!(other, Family::GitBranch | Family::GitStage);
-                // The remote verbs report themselves only beside `Git`.
-                let alone = other == Family::GitRemote;
+                // The remote verbs report themselves only beside `Git`, the
+                // GitHub writes only beside `Github` and `Write`.
+                let alone = matches!(other, Family::GitRemote | Family::GithubWrite);
                 assert_eq!(
                     only.contains(other),
                     (other == family || linked) && !alone,
@@ -625,6 +641,26 @@ mod tests {
         assert!(!alone.contains(Family::GitWrite));
         assert!(FamilySet::ALL.contains(Family::GitRemote));
         assert!(!FamilySet::LEGACY.contains(Family::GitRemote));
+    }
+
+    // #543: writing to GitHub needs the GitHub tools and the write tools, and
+    // either one off takes it away.
+    #[test]
+    fn github_writes_need_github_and_write() {
+        let both = FamilySet::EMPTY.with(Family::Github).with(Family::Write);
+        assert!(both.contains(Family::GithubWrite));
+        for one in [Family::Github, Family::Write, Family::GithubWrite] {
+            let only = FamilySet::EMPTY.with(one);
+            assert!(!only.contains(Family::GithubWrite), "{one:?}");
+        }
+        for off in [Family::Github, Family::Write] {
+            assert!(!both.without(off).contains(Family::GithubWrite), "{off:?}");
+        }
+        // Turning GitHub off and Write on again leaves nothing behind.
+        let back = both.without(Family::Github).with(Family::Write);
+        assert!(!back.contains(Family::GithubWrite));
+        assert!(!FamilySet::LEGACY.contains(Family::GithubWrite));
+        assert!(FamilySet::ALL.contains(Family::GithubWrite));
     }
 
     // The set was a `u16` with one spare bit left; the remote family takes it

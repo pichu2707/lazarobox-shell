@@ -16,6 +16,10 @@ pub const NO_RESULT: &str = "the turn ended first";
 /// The same for a command that was running: the end of its turn kills it.
 pub const STOPPED: &str = "the turn ended first; the command was stopped";
 
+/// The same for a write to GitHub that had started: nobody knows if it went.
+pub const MAYBE_SENT: &str =
+    "the turn ended first; it may have been sent: check GitHub before you ask again";
+
 /// A command that runs: since when, and the last lines it printed.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Live {
@@ -55,6 +59,11 @@ impl ToolRow {
             .as_ref()
             .map(|(status, text)| (*status, &**text))
     }
+}
+
+/// Whether the tool `name` writes to GitHub.
+fn is_github_write(name: &str) -> bool {
+    matches!(name, "gh_issue_comment")
 }
 
 impl ChatState {
@@ -138,7 +147,13 @@ impl ChatState {
 
     /// The line of the command the chat runs now.
     pub fn running_command(&self) -> Option<&str> {
-        Some(self.running_row()?.summary())
+        let row = self.running_row()?;
+        // The row of a GitHub write is only its number.
+        Some(if is_github_write(row.name()) {
+            row.name()
+        } else {
+            row.summary()
+        })
     }
 
     fn running_row(&self) -> Option<&ToolRow> {
@@ -179,6 +194,7 @@ impl ChatState {
                 && row.result.is_none()
             {
                 let why = match row.live.take() {
+                    Some(_) if is_github_write(&row.name) => MAYBE_SENT,
                     Some(_) => STOPPED,
                     None => NO_RESULT,
                 };

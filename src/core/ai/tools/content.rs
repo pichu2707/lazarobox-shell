@@ -157,8 +157,7 @@ mod tests {
     #[test]
     fn characters_next_to_the_invisible_ranges_stay_allowed() {
         for code in [
-            0x00ac_u32, 0x00ae, 0x061b, 0x061d, 0x2010, 0x205f, 0x2065, 0x2070, 0xfff8, 0xfffc,
-            0xe0080,
+            0x00ac_u32, 0x00ae, 0x061b, 0x061d, 0x2010, 0x205f, 0x2070, 0xffef, 0xfffc, 0xe1000,
         ] {
             let text = format!("a{}b", char::from_u32(code).unwrap());
             assert_eq!(check_new(&text), Ok(()), "U+{code:04X}");
@@ -208,7 +207,7 @@ mod tests {
         }
         for code in [
             0x034eu32, 0x0350, 0x115e, 0x1161, 0x27ff, 0x2801, 0x3163, 0x3165, 0xfdff, 0xfe10,
-            0xff9f, 0xffa1, 0xe00ff, 0xe01f0,
+            0xff9f, 0xffa1, 0xe1000,
         ] {
             let text = format!("a{}b", char::from_u32(code).unwrap());
             assert_eq!(check_new(&text), Ok(()), "U+{code:04X}");

@@ -1,6 +1,5 @@
 ---
 source: src/ui/components/menu.rs
-assertion_line: 1767
 expression: text(&buf)
 ---
          ┌ Menu ──────────────────────────────────────────────────────┐         
@@ -18,7 +17,7 @@ expression: text(&buf)
          │ Orchestrator                                           off │         
          │                                                            │         
          │                                                            │         
-         │ Issues and PRs in chat, or /github; locks auto-run         │         
+         │ Issues, PRs, /github; with Write also posts, asking        │         
          │                                                            │         
          │ j/k move · h/l change · s save · Esc cancel                │         
          └────────────────────────────────────────────────────────────┘
