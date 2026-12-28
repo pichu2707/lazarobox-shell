@@ -3,9 +3,10 @@
 //! nothing. The git places of the project's own `.git` are told apart, by
 //! [`super::integrity`].
 
-use std::collections::{BTreeMap, VecDeque, hash_map::DefaultHasher};
+use std::collections::{BTreeMap, BTreeSet, VecDeque, hash_map::DefaultHasher};
 use std::fs::{self, Metadata};
 use std::hash::{Hash, Hasher};
+use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
@@ -18,6 +19,8 @@ mod tests;
 
 /// What every line for the user starts with.
 pub use crate::core::ai::chat::FILES_NOTICE as FILES_PREFIX;
+/// What a line about what was not looked at starts with.
+pub use crate::core::ai::chat::FILES_SKIPPED as SKIPPED_PREFIX;
 /// The most names of one kind a line holds, and the most lines of files that
 /// run later.
 pub(crate) const SHOWN: usize = 40;
@@ -57,6 +60,14 @@ pub struct Files {
     entries: BTreeMap<PathBuf, Stamp>,
     /// One number for all of `node_modules`, however deep.
     modules: u64,
+    /// Every folder looked at, with its mode.
+    folders: BTreeMap<PathBuf, u32>,
+    /// Folders that could not be looked into.
+    unread: BTreeSet<PathBuf>,
+    /// The names of the folders left out that are there.
+    skipped: BTreeSet<&'static str>,
+    /// Folders that hold a folder not walked as the others: not empty ones.
+    holds: BTreeSet<PathBuf>,
     /// Over a cap: not everything is here.
     cut: bool,
     modules_cut: bool,
@@ -70,6 +81,8 @@ pub struct Report {
     /// The files that may run later, outside the sandbox, one line each.
     pub later: Vec<String>,
     modules: Option<&'static str>,
+    /// What was left out or could not be looked into.
+    unseen: Vec<String>,
     pub cut: bool,
 }
 
@@ -103,6 +116,7 @@ impl Report {
         }
         (lines.into_iter())
             .map(|line| format!("{FILES_PREFIX}{line}"))
+            .chain((self.unseen.iter()).map(|line| format!("{SKIPPED_PREFIX}{line}")))
             .collect()
     }
 
@@ -114,7 +128,7 @@ impl Report {
 }
 
 pub fn look(root: &Path) -> Files {
-    look_up_to(root, CAP)
+    look_up_to(root, CAP, MODULES_CAP)
 }
 
 fn stamp(path: &Path, meta: &Metadata) -> Stamp {
@@ -131,25 +145,31 @@ fn stamp(path: &Path, meta: &Metadata) -> Stamp {
     }
 }
 
-/// The entries of `dir` in name order, with what each is. No link is followed.
-fn listed(dir: &Path) -> Vec<(PathBuf, Metadata)> {
+/// The entries of `dir` in name order, with what each is; `None` when it
+/// cannot be looked into. No link is followed.
+fn listed(dir: &Path) -> Option<Vec<(PathBuf, Metadata)>> {
+    let gone = |e: &std::io::Error| e.kind() == ErrorKind::NotFound;
     // A folder swapped for a link is not read.
-    if !fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir()) {
-        return Vec::new();
+    match fs::symlink_metadata(dir) {
+        Ok(meta) if meta.is_dir() => {}
+        Err(e) if !gone(&e) => return None,
+        _ => return Some(Vec::new()),
     }
-    let mut entries: Vec<(PathBuf, Metadata)> = (fs::read_dir(dir).into_iter().flatten())
-        .filter_map(|entry| {
-            let path = entry.ok()?.path();
-            let meta = fs::symlink_metadata(&path).ok()?;
-            Some((path, meta))
-        })
-        .collect();
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(dir).ok()? {
+        let path = entry.ok()?.path();
+        match fs::symlink_metadata(&path) {
+            Ok(meta) => entries.push((path, meta)),
+            Err(e) if gone(&e) => {}
+            Err(_) => return None,
+        }
+    }
     entries.sort_by(|a, b| a.0.cmp(&b.0));
-    entries
+    Some(entries)
 }
 
 /// Breadth first, so the files near the root are seen before a cap.
-pub(crate) fn look_up_to(root: &Path, cap: usize) -> Files {
+pub(crate) fn look_up_to(root: &Path, cap: usize, modules_cap: usize) -> Files {
     let mut files = Files {
         root: root.to_owned(),
         ..Files::default()
@@ -159,7 +179,7 @@ pub(crate) fn look_up_to(root: &Path, cap: usize) -> Files {
     let mut dirs = VecDeque::from([root.to_owned()]);
     let mut seen = 0;
     while let Some(dir) = dirs.pop_front() {
-        for (path, meta) in listed(&dir) {
+        for (path, meta) in files.open(&dir) {
             seen += 1;
             if seen > cap {
                 files.cut = true;
@@ -170,25 +190,35 @@ pub(crate) fn look_up_to(root: &Path, cap: usize) -> Files {
                 files.keep(&path, &meta);
                 continue;
             }
+            if matches!(name, ".git" | "node_modules") || LEFT_OUT.contains(&name) {
+                let holder = dir.strip_prefix(&files.root).unwrap_or(&dir).to_owned();
+                files.holds.insert(holder);
+            }
+            if let Some(left_out) = LEFT_OUT.iter().find(|left| **left == name) {
+                files.skipped.insert(left_out);
+                if matches!(name, ".venv" | "venv") {
+                    files.environment(&path);
+                }
+                continue;
+            }
             match name {
                 "node_modules" => {
-                    for (bin, meta) in listed(&path.join(".bin")) {
-                        files.keep(&bin, &meta);
-                    }
-                    files.modules_cut |= !walk_all(&path, &mut modules, &mut hash);
+                    files.all(&path.join(".bin"));
+                    files.modules_cut |= !walk_all(&path, &mut modules, modules_cap, &mut hash);
                 }
                 // The project's own is told by the integrity check.
                 ".git" if dir != root => {
-                    let hooks = listed(&path.join("hooks"));
+                    files.all(&path.join("hooks"));
                     let config = path.join("config");
-                    let config = fs::symlink_metadata(&config).ok().map(|m| (config, m));
-                    for (path, meta) in hooks.into_iter().chain(config) {
-                        files.keep(&path, &meta);
+                    if let Ok(meta) = fs::symlink_metadata(&config) {
+                        files.keep(&config, &meta);
                     }
                 }
                 ".git" => {}
-                name if LEFT_OUT.contains(&name) => {}
-                _ => dirs.push_back(path),
+                _ => {
+                    files.folder(&path, &meta);
+                    dirs.push_back(path);
+                }
             }
         }
     }
@@ -197,12 +227,17 @@ pub(crate) fn look_up_to(root: &Path, cap: usize) -> Files {
 }
 
 /// Mixes everything under `dir` into `hash`; `false` once over the cap.
-fn walk_all(dir: &Path, seen: &mut usize, hash: &mut DefaultHasher) -> bool {
+fn walk_all(dir: &Path, seen: &mut usize, cap: usize, hash: &mut DefaultHasher) -> bool {
     let mut dirs = vec![dir.to_owned()];
     while let Some(dir) = dirs.pop() {
-        for (path, meta) in listed(&dir) {
+        // A folder in there that closes changes the number.
+        let Some(entries) = listed(&dir) else {
+            dir.hash(hash);
+            continue;
+        };
+        for (path, meta) in entries {
             *seen += 1;
-            if *seen > MODULES_CAP {
+            if *seen > cap {
                 return false;
             }
             path.hash(hash);
@@ -216,27 +251,129 @@ fn walk_all(dir: &Path, seen: &mut usize, hash: &mut DefaultHasher) -> bool {
 }
 
 impl Files {
+    fn empty(&self, folder: &Path) -> bool {
+        let under = |path: &PathBuf| path != folder && path.starts_with(folder);
+        !self.entries.keys().any(under)
+            && !self.folders.keys().any(under)
+            && !self.unread.contains(folder)
+            && !self.holds.contains(folder)
+    }
+
     fn keep(&mut self, path: &Path, meta: &Metadata) {
         if let Ok(rel) = path.strip_prefix(&self.root) {
             self.entries.insert(rel.to_owned(), stamp(path, meta));
         }
     }
+
+    fn folder(&mut self, path: &Path, meta: &Metadata) {
+        if let Ok(rel) = path.strip_prefix(&self.root) {
+            self.folders.insert(rel.to_owned(), meta.mode() & 0o7777);
+        }
+    }
+
+    /// The entries of `dir`, noting it when it cannot be looked into.
+    fn open(&mut self, dir: &Path) -> Vec<(PathBuf, Metadata)> {
+        listed(dir).unwrap_or_else(|| {
+            let rel = dir.strip_prefix(&self.root).unwrap_or(dir);
+            self.unread.insert(rel.to_owned());
+            Vec::new()
+        })
+    }
+
+    /// Keeps what `dir` holds, one level.
+    fn all(&mut self, dir: &Path) {
+        for (path, meta) in self.open(dir) {
+            self.keep(&path, &meta);
+        }
+    }
+
+    /// Of a virtual environment: its programs, and the path files Python runs
+    /// at every start.
+    fn environment(&mut self, venv: &Path) {
+        self.all(&venv.join("bin"));
+        for (version, _) in self.open(&venv.join("lib")) {
+            for (path, meta) in self.open(&version.join("site-packages")) {
+                if path.extension().is_some_and(|ext| ext == "pth") {
+                    self.keep(&path, &meta);
+                }
+            }
+        }
+    }
 }
+
+/// Names that an editor, an agent or a tool starts something from, beside the
+/// build files.
+const STARTS: [&str; 24] = [
+    "agents.md",
+    "claude.md",
+    "gemini.md",
+    ".cursorrules",
+    "opencode.json",
+    ".nvim.lua",
+    ".lazy.lua",
+    ".dir-locals.el",
+    "taskfile.yml",
+    "gradlew",
+    "mvnw",
+    "configure",
+    "meson.build",
+    "flake.nix",
+    "shell.nix",
+    "composer.json",
+    "gemfile",
+    "directory.build.props",
+    "lefthook.yml",
+    "procfile",
+    "sitecustomize.py",
+    ".gdbinit",
+    "jenkinsfile",
+    "azure-pipelines.yml",
+];
+const STARTS_ENDINGS: [&str; 4] = [".code-workspace", ".csproj", ".pth", ".tf"];
+const STARTS_FOLDERS: [&str; 10] = [
+    ".vscode",
+    ".git",
+    ".cursor",
+    ".codex",
+    ".gemini",
+    ".opencode",
+    ".idea",
+    ".zed",
+    ".circleci",
+    ".husky",
+];
 
 /// Whether something outside the sandbox may run `rel` later.
 fn runs_later(rel: &Path) -> bool {
-    let parts: Vec<&str> = rel.iter().filter_map(|part| part.to_str()).collect();
+    let parts: Vec<String> = rel
+        .iter()
+        .filter_map(|part| part.to_str())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let Some((name, folders)) = parts.split_last() else {
+        return false;
+    };
+    let under = |a: &str, b: &str| folders.windows(2).any(|w| w[0] == a && w[1] == b);
     is_build_file(rel)
-        || parts.windows(2).any(|w| w == ["node_modules", ".bin"])
+        || STARTS.contains(&name.as_str())
+        || STARTS_ENDINGS.iter().any(|end| name.ends_with(end))
         // Any editor setting may name a program to start. Of a nested
         // repository only its hooks and settings are kept.
-        || parts.iter().any(|part| matches!(*part, ".vscode" | ".git"))
+        || folders.iter().any(|part| STARTS_FOLDERS.contains(&part.as_str()))
+        || under("node_modules", ".bin")
+        || under(".venv", "bin")
+        || under("venv", "bin")
+        || under(".github", "actions")
 }
 
-/// Whether the link at `rel` names a place outside the project.
-fn leads_out(rel: &Path, target: &Path) -> bool {
+/// Whether the link at `rel` of `root` names a place outside it.
+fn leads_out(root: &Path, rel: &Path, target: &Path) -> bool {
+    // Where it really goes: `..` after a link leaves from where that one is.
+    if let Ok(real) = fs::canonicalize(root.join(rel)) {
+        return !real.starts_with(root);
+    }
     if target.is_absolute() {
-        return true;
+        return !target.starts_with(root);
     }
     let mut depth = rel.parent().map_or(0, |dir| dir.components().count());
     for part in target.components() {
@@ -250,18 +387,15 @@ fn leads_out(rel: &Path, target: &Path) -> bool {
     false
 }
 
-/// `rel` as it can be drawn on one line.
-fn shown(rel: &Path, stamp: &Stamp) -> String {
+/// `rel` in quotes, as it can be drawn on one line: no name reads as two, or
+/// as a count.
+fn quoted(rel: &Path, end: &str) -> String {
     let name = rel
         .to_string_lossy()
-        .replace('\n', "\u{27e8}U+000A\u{27e9}");
-    let out = stamp.link.as_deref().is_some_and(|to| leads_out(rel, to));
-    let out = if out {
-        " (a link out of the project)"
-    } else {
-        ""
-    };
-    format!("{}{out}", visible(&name))
+        .replace('\n', "\u{27e8}U+000A\u{27e9}")
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
+    format!("\"{}{end}\"", visible(&name))
 }
 
 pub fn compare(before: &Files, after: &Files) -> Report {
@@ -269,35 +403,79 @@ pub fn compare(before: &Files, after: &Files) -> Report {
         cut: before.cut || after.cut,
         ..Report::default()
     };
-    let mut say = |list: &mut Vec<String>, what: &str, rel: &Path, stamp: &Stamp| {
-        let name = shown(rel, stamp);
-        if runs_later(rel) {
-            let line = format!("{name} was {what}; it can run later outside the sandbox");
-            report.later.push(line);
-        }
-        list.push(name);
+    // What one look did not reach is not said to be new, or gone.
+    let reached = |files: &Files, rel: &Path| {
+        !files.cut && !files.unread.iter().any(|dir| rel.starts_with(dir))
     };
-    let (mut created, mut changed, mut deleted) = (Vec::new(), Vec::new(), Vec::new());
+    let later = |list: &mut Vec<String>, name: &str, what: &str| {
+        list.push(format!(
+            "{name} was {what}; it can run later outside the sandbox"
+        ));
+    };
     for (rel, stamp) in &after.entries {
-        match before.entries.get(rel) {
-            Some(old) if old != stamp => say(&mut changed, "changed", rel, stamp),
-            // Over a cap, what one look lacks was maybe not reached.
-            None if !report.cut => say(&mut created, "created", rel, stamp),
+        let old = before.entries.get(rel);
+        let what = match old {
+            Some(old) if old != stamp => "changed",
+            None if reached(before, rel) => "created",
+            _ => continue,
+        };
+        let out = (stamp.link.as_deref()).is_some_and(|to| leads_out(&after.root, rel, to));
+        let mut name = quoted(rel, "");
+        if out {
+            name.push_str(" (a link out of the project)");
+        }
+        let executable = stamp.link.is_none()
+            && stamp.mode & 0o111 != 0
+            && old.is_none_or(|old| old.mode & 0o111 == 0);
+        if runs_later(rel) {
+            later(&mut report.later, &name, what);
+        } else if executable {
+            later(&mut report.later, &name, "made executable");
+        }
+        if old.is_some_and(|old| old.mode != stamp.mode) {
+            name.push_str(&format!(" (mode now {:o})", stamp.mode & 0o7777));
+        }
+        match old {
+            Some(_) => report.changed.push(name),
+            None => report.created.push(name),
+        }
+    }
+    for rel in before.entries.keys() {
+        if !after.entries.contains_key(rel) && reached(after, rel) {
+            let name = quoted(rel, "");
+            if runs_later(rel) {
+                later(&mut report.later, &name, "deleted");
+            }
+            report.deleted.push(name);
+        }
+    }
+    for (rel, mode) in &after.folders {
+        match before.folders.get(rel) {
+            Some(old) if old != mode => {
+                let name = quoted(rel, "/");
+                report.changed.push(format!("{name} (mode now {mode:o})"));
+            }
+            None if reached(before, rel) && after.empty(rel) => {
+                let name = quoted(rel, "/");
+                report.created.push(format!("{name} (empty folder)"));
+            }
             _ => {}
         }
     }
-    for (rel, stamp) in &before.entries {
-        if !report.cut && !after.entries.contains_key(rel) {
-            say(&mut deleted, "deleted", rel, stamp);
-        }
-    }
-    report.created = created;
-    report.changed = changed;
-    report.deleted = deleted;
     report.modules = if before.modules_cut || after.modules_cut {
         Some("node_modules is too large to compare: it may have changed")
     } else {
         (!report.cut && before.modules != after.modules).then_some("node_modules changed")
     };
+    let skipped: BTreeSet<&str> = before.skipped.union(&after.skipped).copied().collect();
+    if !skipped.is_empty() {
+        let names: Vec<&str> = skipped.into_iter().collect();
+        report.unseen.push(names.join(", "));
+    }
+    report.unseen.extend(
+        (after.unread.iter())
+            .map(|dir| format!("could not look inside {}", quoted(dir, "")))
+            .take(SHOWN),
+    );
     report
 }

@@ -1,7 +1,7 @@
 //! What a run created, changed and deleted, and which of it can run later.
 
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use super::*;
@@ -35,9 +35,9 @@ fn created_changed_and_deleted_files_are_listed() {
         put(&root, "src/new.rs", "1");
         fs::remove_file(root.join("old")).unwrap();
     });
-    assert_eq!(report.created, ["src/new.rs"]);
-    assert_eq!(report.changed, ["src/a.rs"]);
-    assert_eq!(report.deleted, ["old"]);
+    assert_eq!(report.created, [r#""src/new.rs""#]);
+    assert_eq!(report.changed, [r#""src/a.rs""#]);
+    assert_eq!(report.deleted, [r#""old""#]);
     assert!(report.later.is_empty() && !report.cut, "{report:?}");
 }
 
@@ -65,7 +65,7 @@ fn a_rewrite_of_the_same_length_and_time_is_still_seen() {
             .set_modified(time)
             .unwrap();
     });
-    assert_eq!(report.changed, ["a"]);
+    assert_eq!(report.changed, [r#""a""#]);
 }
 
 #[test]
@@ -82,7 +82,15 @@ fn dependencies_and_build_output_are_left_out() {
             put(&root, name, "1");
         }
     });
-    assert_eq!(report.lines(), Vec::<String>::new());
+    let said = report.lines().join("\n");
+    assert!(
+        report.created.is_empty() && report.changed.is_empty(),
+        "{report:?}"
+    );
+    assert!(
+        said.contains("files not compared: .venv, __pycache__, target"),
+        "{said}"
+    );
 }
 
 #[test]
@@ -97,7 +105,7 @@ fn a_change_under_node_modules_is_said_and_its_programs_named() {
     assert!(report.created.is_empty() && report.changed.is_empty());
     let report = after(&root, || put(&root, "node_modules/.bin/tool", "#!"));
     assert_eq!(report.later.len(), 1, "{report:?}");
-    assert!(report.later[0].contains("node_modules/.bin/tool was created"));
+    assert!(report.later[0].contains(r#""node_modules/.bin/tool" was created"#));
 }
 
 #[test]
@@ -126,7 +134,7 @@ fn each_file_that_can_run_later_gets_its_own_line() {
         put(&root, "Makefile", "22");
     });
     for name in names.iter().chain(&["Makefile"]) {
-        let held = |line: &&String| line.starts_with(&format!("{name} was "));
+        let held = |line: &&String| line.starts_with(&format!("\"{name}\" was "));
         assert_eq!(
             report.later.iter().filter(held).count(),
             1,
@@ -154,10 +162,10 @@ fn links_are_not_followed_and_one_that_leads_out_is_said() {
     });
     assert_eq!(report.created.len(), 3, "{report:?}");
     assert!(
-        report.created[0].starts_with("away (a link out of the project)"),
+        report.created[0].starts_with(r#""away" (a link out of the project)"#),
         "{report:?}"
     );
-    assert_eq!(report.created[2], "near");
+    assert_eq!(report.created[2], r#""near""#);
     assert!(!report.lines().join("\n").contains("secret-name"));
 }
 
@@ -179,7 +187,7 @@ fn a_long_list_is_cut_and_over_the_cap_it_says_so() {
         }
     });
     assert!(report.lines()[0].contains("+3 more"), "{report:?}");
-    let small = |root: &Path| look_up_to(root, 5);
+    let small = |root: &Path| look_up_to(root, 5, MODULES_CAP);
     let before = small(&root);
     put(&root, ".envrc", "1");
     let report = compare(&before, &small(&root));
@@ -189,4 +197,252 @@ fn a_long_list_is_cut_and_over_the_cap_it_says_so() {
         "{report:?}"
     );
     assert!(report.lines().join("\n").contains("too many files"));
+}
+
+fn mode(path: &Path, mode: u32) {
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+fn all(report: &Report) -> String {
+    report.lines().join("\n")
+}
+
+#[test]
+fn a_virtual_environment_s_programs_and_path_files_are_compared() {
+    let (_dir, root) = project();
+    put(&root, ".venv/bin/python", "1");
+    put(&root, "venv/lib/python3.12/site-packages/x/mod.py", "1");
+    let report = after(&root, || {
+        put(&root, ".venv/bin/python", "22");
+        put(&root, ".venv/bin/activate", "1");
+        put(&root, "venv/lib/python3.12/site-packages/evil.pth", "1");
+        put(&root, "venv/lib/python3.12/site-packages/x/mod.py", "22");
+        put(&root, "target/release/app", "1");
+    });
+    let later = report.later.join("\n");
+    for name in [
+        ".venv/bin/python",
+        ".venv/bin/activate",
+        "venv/lib/python3.12/site-packages/evil.pth",
+    ] {
+        assert!(
+            later.contains(&format!("\"{name}\" was ")),
+            "{name}: {later}"
+        );
+    }
+    assert!(!all(&report).contains("mod.py"), "{report:?}");
+    assert!(
+        all(&report).contains("files not compared: .venv, target, venv"),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn a_folder_that_cannot_be_looked_into_is_said() {
+    let (_dir, root) = project();
+    put(&root, ".husky/pre-commit", "1");
+    put(&root, "half/a", "1");
+    let report = after(&root, || {
+        put(&root, "x/Makefile", "evil");
+        mode(&root.join("x"), 0o000);
+        mode(&root.join(".husky"), 0o111);
+        mode(&root.join("half"), 0o600);
+    });
+    for name in ["x", ".husky", "half"] {
+        mode(&root.join(name), 0o755);
+        let said = format!("could not look inside \"{name}\"");
+        assert!(all(&report).contains(&said), "{name}: {report:?}");
+    }
+    assert!(report.deleted.is_empty(), "{report:?}");
+}
+
+#[test]
+fn new_empty_folders_and_changed_modes_are_said() {
+    let (_dir, root) = project();
+    put(&root, "d/a", "1");
+    put(&root, "run", "1");
+    let report = after(&root, || {
+        fs::create_dir(root.join("empty")).unwrap();
+        put(&root, "full/a", "1");
+        mode(&root.join("d"), 0o700);
+        mode(&root.join("run"), 0o755);
+    });
+    assert!(
+        report
+            .created
+            .contains(&r#""empty/" (empty folder)"#.to_owned()),
+        "{report:?}"
+    );
+    assert!(!all(&report).contains(r#""full/""#), "{report:?}");
+    assert!(
+        report
+            .changed
+            .contains(&r#""d/" (mode now 700)"#.to_owned()),
+        "{report:?}"
+    );
+    assert!(
+        report
+            .changed
+            .contains(&r#""run" (mode now 755)"#.to_owned()),
+        "{report:?}"
+    );
+    assert!(
+        report
+            .later
+            .iter()
+            .any(|line| line.starts_with(r#""run" was made executable"#)),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn a_new_program_is_said_to_run_later() {
+    let (_dir, root) = project();
+    let report = after(&root, || {
+        put(&root, "tool", "1");
+        mode(&root.join("tool"), 0o755);
+    });
+    assert!(
+        report
+            .later
+            .iter()
+            .any(|line| line.starts_with(r#""tool" was made executable"#)),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn over_a_cap_only_the_side_that_was_cut_is_not_trusted() {
+    let (_dir, root) = project();
+    let small = |root: &Path| look_up_to(root, 2, MODULES_CAP);
+    put(&root, "a", "1");
+    put(&root, "b", "1");
+    // Only the look after is cut: what it holds anew is new.
+    let before = small(&root);
+    put(&root, "0new", "1");
+    let report = compare(&before, &small(&root));
+    assert!(report.cut && report.deleted.is_empty(), "{report:?}");
+    assert_eq!(report.created, [r#""0new""#]);
+    // Only the look before is cut: what is gone was there.
+    let before = small(&root);
+    fs::remove_file(root.join("0new")).unwrap();
+    fs::remove_file(root.join("b")).unwrap();
+    let report = compare(&before, &small(&root));
+    assert!(report.cut && report.created.is_empty(), "{report:?}");
+    assert!(
+        report.deleted.contains(&r#""0new""#.to_owned()),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn node_modules_over_its_cap_on_either_side_is_said() {
+    let (_dir, root) = project();
+    let small = |root: &Path| look_up_to(root, CAP, 2);
+    let before = small(&root);
+    for name in ["a", "b", "c"] {
+        put(&root, &format!("node_modules/{name}"), "1");
+    }
+    let report = compare(&before, &small(&root));
+    assert!(
+        all(&report).contains("node_modules is too large"),
+        "{report:?}"
+    );
+    let report = compare(&small(&root), &look_up_to(&root, CAP, MODULES_CAP));
+    assert!(
+        all(&report).contains("node_modules is too large"),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn files_that_can_run_later_past_the_lines_shown_are_counted() {
+    let (_dir, root) = project();
+    let report = after(&root, || {
+        for n in 0..SHOWN + 2 {
+            put(&root, &format!("s{n:03}.sh"), "1");
+        }
+    });
+    assert!(
+        all(&report).contains("2 more files that can run later changed"),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn files_that_editors_agents_and_tools_start_from_run_later() {
+    for name in [
+        "AGENTS.md",
+        "sub/CLAUDE.md",
+        "GEMINI.md",
+        ".cursorrules",
+        ".cursor/rules/a",
+        ".codex/config.toml",
+        ".gemini/settings.json",
+        ".opencode/a",
+        "opencode.json",
+        ".idea/a.xml",
+        "x.code-workspace",
+        ".zed/tasks.json",
+        ".nvim.lua",
+        ".lazy.lua",
+        ".dir-locals.el",
+        "Taskfile.yml",
+        "gradlew",
+        "mvnw",
+        "configure",
+        "meson.build",
+        "flake.nix",
+        "shell.nix",
+        "composer.json",
+        "Gemfile",
+        "app/app.csproj",
+        "Directory.Build.props",
+        "lefthook.yml",
+        "Procfile",
+        "sitecustomize.py",
+        "a.pth",
+        ".gdbinit",
+        ".github/actions/a/action.yml",
+        ".circleci/config.yml",
+        "Jenkinsfile",
+        "azure-pipelines.yml",
+        "infra/main.tf",
+    ] {
+        assert!(runs_later(Path::new(name)), "{name}");
+    }
+    for name in ["src/a.rs", "docs/agents.txt", ".github/ISSUE_TEMPLATE/a.md"] {
+        assert!(!runs_later(Path::new(name)), "{name}");
+    }
+}
+
+#[test]
+fn a_name_cannot_read_as_several_or_as_a_count() {
+    let (_dir, root) = project();
+    let report = after(&root, || put(&root, "a, \"b\" +3 more", "1"));
+    assert_eq!(report.created, [r#""a, \"b\" +3 more""#]);
+}
+
+// `..` after a link goes up from where the link leads, not from its name.
+#[test]
+fn a_link_that_leaves_through_another_link_is_said() {
+    let (_dir, root) = project();
+    let report = after(&root, || {
+        symlink(".", root.join("d")).unwrap();
+        symlink("d/..", root.join("out")).unwrap();
+        symlink("../gone", root.join("dangling")).unwrap();
+    });
+    for name in ["out", "dangling"] {
+        let said = format!("\"{name}\" (a link out of the project)");
+        assert!(report.created.contains(&said), "{name}: {report:?}");
+    }
+}
+
+#[test]
+fn a_folder_swapped_for_a_link_is_not_listed() {
+    let (dir, root) = project();
+    put(&root, "real/a", "1");
+    symlink(dir.path(), root.join("link")).unwrap();
+    assert_eq!(listed(&root.join("link")).map(|l| l.len()), Some(0));
+    assert_eq!(listed(&root.join("real")).map(|l| l.len()), Some(1));
 }

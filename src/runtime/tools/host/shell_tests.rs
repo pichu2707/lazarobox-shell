@@ -975,7 +975,11 @@ async fn a_run_tells_the_user_and_the_model_what_it_changed() {
     let command = "echo x > new; rm old; echo 'export A=1' > .envrc";
     let (out, events) = call(&w, User::yes(), line(command)).await;
     let said = notices(&events).join("\n");
-    for part in ["created .envrc, new", "deleted old", ".envrc was created"] {
+    for part in [
+        r#"created ".envrc", "new""#,
+        r#"deleted "old""#,
+        r#"".envrc" was created"#,
+    ] {
         assert!(said.contains(part), "{part}: {said}");
         assert!(out.text.contains(part), "{part}: {}", out.text);
     }
@@ -989,7 +993,7 @@ async fn a_run_that_reaches_the_limit_still_tells_what_it_changed() {
         ..line("echo x > made; sleep 30")
     };
     let (out, _) = call(&w, User::yes(), call_it).await;
-    assert!(out.text.contains("created made"), "{}", out.text);
+    assert!(out.text.contains(r#"created "made""#), "{}", out.text);
 }
 
 #[tokio::test]
@@ -1004,12 +1008,12 @@ async fn what_a_dropped_run_changed_is_told_by_the_next_one() {
     let user = User::yes();
     let (out, events) = call(&w, user.clone(), line("true")).await;
     let script = shown(&user).1.unwrap_or_default();
-    assert!(script.contains("created made"), "{script}");
-    assert!(out.text.contains("created made"), "{}", out.text);
-    assert!(notices(&events).join("\n").contains("created made"));
+    assert!(script.contains(r#"created "made""#), "{script}");
+    assert!(out.text.contains(r#"created "made""#), "{}", out.text);
+    assert!(notices(&events).join("\n").contains(r#"created "made""#));
     let (out, _) = call(&w, User::yes(), line("true")).await;
     assert!(
-        !out.text.contains("created made"),
+        !out.text.contains(r#"created "made""#),
         "told once: {}",
         out.text
     );
