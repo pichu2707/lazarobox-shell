@@ -1804,6 +1804,93 @@ fn shown(ask: ApprovalAsk) -> crate::core::ai::chat::approval::ApprovalPrompt {
     a.approval_prompt(id2()).unwrap()
 }
 
+// A command line is shown byte for byte, never quoted, and it asks in every
+// mode.
+#[test]
+fn a_shell_command_is_shown_as_it_is_with_its_folder_scripts_and_notices() {
+    let line = "echo  'two  spaces' | wc -c && npm test";
+    let ask = ApprovalAsk::Shell {
+        command: line.into(),
+        cwd: "my dir".into(),
+        script: Some("test: vitest\n\u{1}package caches are this project's own".into()),
+        timeout_secs: 30,
+        cloud: true,
+        earlier: None,
+        unprotected: Some("sockets stay reachable".into()),
+        effects: crate::core::ai::tools::shell::Effects {
+            publishes: true,
+            ..Default::default()
+        },
+        non_latin: true,
+        unasked: None,
+    };
+    let prompt = shown(ask);
+    assert_eq!(
+        prompt.command,
+        format!("{line}\nin 'my dir'\nscript test: vitest\npackage caches are this project's own")
+    );
+    assert!(prompt.whole_command);
+    let notice = prompt.notice.unwrap();
+    for part in [
+        "limit 30 s",
+        "use the network",
+        "provider",
+        "sockets stay reachable",
+    ] {
+        assert!(notice.contains(part), "{part}: {notice}");
+    }
+}
+
+// Spec (background-commands 6.1, 6.2): a command the host marked goes by
+// itself in `run` only, within the limit shared with the pane, and not once
+// the conversation is blocked.
+#[test]
+fn a_marked_shell_command_is_answered_alone_in_run_mode_only() {
+    use crate::core::ai::config::ApprovalMode;
+    let marked = |unasked| ApprovalAsk::Shell {
+        command: "cargo test".into(),
+        cwd: ".".into(),
+        script: None,
+        timeout_secs: 30,
+        cloud: false,
+        earlier: None,
+        unprotected: None,
+        effects: Default::default(),
+        non_latin: false,
+        unasked,
+    };
+    let (mut a, turn) = live();
+    super::tool_run::chat_mut(&mut a).set_approval_mode(ApprovalMode::Run);
+    for call in 1..=u64::from(crate::core::ai::chat::approval::MAX_AUTO_PER_TURN) {
+        assert_eq!(
+            announce(&mut a, turn, call, marked(Some("it only reads"))),
+            vec![decision(turn, call, Decision::Unprompted)]
+        );
+    }
+    assert_eq!(
+        announce(&mut a, turn, 20, marked(Some("it only reads"))),
+        Vec::new()
+    );
+    assert!(pending(&a).is_some(), "the limit asks");
+
+    for (mode, unasked) in [
+        (ApprovalMode::Ask, Some("it only reads")),
+        (ApprovalMode::Run, None),
+    ] {
+        let (mut a, turn) = live();
+        super::tool_run::chat_mut(&mut a).set_approval_mode(mode);
+        assert_eq!(announce(&mut a, turn, 1, marked(unasked)), Vec::new());
+        assert!(pending(&a).is_some(), "{mode:?} {unasked:?}");
+    }
+    let (mut a, turn) = live();
+    let chat = super::tool_run::chat_mut(&mut a);
+    chat.set_approval_mode(ApprovalMode::Run);
+    chat.note_github_read();
+    let asked = announce(&mut a, turn, 1, marked(Some("it only reads")));
+    assert_eq!(asked, Vec::new());
+    assert!(pending(&a).is_some(), "a block asks");
+}
+
 // What is shown is what the program receives: an argument that is empty or has
 // a space or a quote shows quoted, so two arguments never read as one.
 #[test]

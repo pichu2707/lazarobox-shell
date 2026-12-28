@@ -2020,6 +2020,7 @@ impl RunManager {
             families: spec.families,
             ollama: Default::default(),
             github_read: false,
+            shell_blocked: false,
             cloud: None,
         };
         // Judged once for this worker turn: the session and the runner use it.
@@ -2205,6 +2206,9 @@ impl RunManager {
             ollama_cloud: cloud && locality == crate::core::ai::tools::Locality::Local,
             github_read: Default::default(),
             guard,
+            typed: Vec::new(),
+            shell_blocked: Default::default(),
+            fetched: Default::default(),
         };
         let dispatch = tooling.host.dispatch(scope);
         if matches!(

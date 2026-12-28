@@ -10,6 +10,19 @@ baseline.
 
 ## [Unreleased]
 
+### Changed
+
+- **Limits of a contained command.** On Linux 5.14 or later it has at most 4096 processes and threads at once.
+- **An empty `.git` folder is removed.** In the project's root it is no repository: it goes after a command, and Go then gets `-buildvcs=false` (your `GOFLAGS` stay).
+- **More files count as build files.** Lockfiles, the settings of the Rust, Node, Python and Go tools and of the test runners, `.npmrc`, `.yarnrc`, `binding.gyp`, `GNUmakefile`, `*.config.*`, `.*rc` files and `tsconfig*.json` now carry the warning in the batch review, and a batch with one of them always opens it.
+
+### Fixed
+
+- **A command stopped just as it starts is stopped cleanly.** A SIGTERM, SIGINT or SIGHUP that reached the Linux sandbox helper before it was ready to pass it on ended the helper instead of the program; it now waits until the helper can.
+- **`go run` works a second time on unchanged code (#1142).** Since Go 1.24 the second run started the program from the build cache, which a command may write and never execute, and failed with `permission denied`. Each `go run` now links the program again into its own temporary folder, reusing the compiled packages.
+
+## [1.68.0] - 2026-12-28
+
 ### Added
 
 - **A model for each orchestrator role.** The **ODD + RDD roles** section of the Models tab now has `coordinator`, `implement-code`, `implement-simple`, one row per review lens, `refuter` and `corrector` next to the judges, and `Set all ODD + RDD roles` sets all of them. They are new optional `[ai.tasks.<role>]` tables: without one, a role runs as before. A role whose model cannot run, or that local only forbids, says so and runs on its task's model. The Models tab now scrolls. An earlier build reports the new tables as unknown keys and ignores them.
@@ -3742,7 +3755,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.67.0...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.68.0...HEAD
+[1.68.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.67.0...v1.68.0
 [1.67.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.66.0...v1.67.0
 [1.66.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.65.2...v1.66.0
 [1.65.2]: https://github.com/pichu2707/lazarobox-shell/compare/v1.65.1...v1.65.2

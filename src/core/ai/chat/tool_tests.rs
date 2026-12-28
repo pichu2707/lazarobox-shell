@@ -301,6 +301,7 @@ fn the_locality_of_an_engine_comes_from_its_adapter_kind() {
         messages: Vec::new(),
         ollama: Default::default(),
         github_read: false,
+        shell_blocked: false,
         cloud: None,
     };
     for (req, want) in [
