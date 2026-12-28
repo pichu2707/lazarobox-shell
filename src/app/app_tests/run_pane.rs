@@ -399,3 +399,17 @@ fn the_quit_prompt_names_the_command_a_chat_runs() {
         Some("Quit? still running: cargo test (y/n)")
     );
 }
+
+// Said when the compare ends, whatever the chat does by then.
+#[test]
+fn what_a_dropped_command_changed_is_a_line_of_its_chat() {
+    let mut a = super::github_grant::tools_app();
+    let line = "files changed while the command ran: created \"made\"".to_owned();
+    for _ in 0..2 {
+        a.update(AppEvent::FilesLeft(id2(), vec![line.clone()]));
+    }
+    let chat = super::tool_run::chat_of(&a);
+    let said = |e: &&crate::core::ai::chat::Entry| matches!(e, crate::core::ai::chat::Entry::System(text) if *text == line);
+    assert_eq!(chat.entries().iter().filter(said).count(), 2);
+    a.update(AppEvent::FilesLeft(PaneId::for_test(9), vec![line]));
+}

@@ -205,6 +205,7 @@ impl Pipe {
         match event {
             StreamEvent::Slow => vec![StreamEvent::Slow],
             StreamEvent::Reading => vec![StreamEvent::Reading],
+            StreamEvent::ToolEnded { id } => vec![StreamEvent::ToolEnded { id }],
             StreamEvent::Notice(text) => {
                 let line = clean(&text)
                     .split_whitespace()
