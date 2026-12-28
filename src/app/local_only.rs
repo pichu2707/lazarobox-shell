@@ -253,14 +253,14 @@ impl App {
                     }
                     _ => None,
                 };
-                match roster.get(Task::Coordinator) {
+                match (gone, roster.get(Task::Coordinator)) {
                     _ if turn_refused => {
                         cancelled.push((id, engine.to_owned(), compaction.is_some()));
                     }
-                    _ if let Some(engine) = gone => {
+                    (Some(engine), _) => {
                         cancelled.push((id, engine, compaction.is_some()));
                     }
-                    Availability::LocalOnly { engine, .. } => {
+                    (None, Availability::LocalOnly { engine, .. }) => {
                         cancelled.push((id, engine.clone(), compaction.is_some()));
                     }
                     _ => swept.push((id, roster)),
