@@ -1310,8 +1310,10 @@ fn an_ephemeral_bind_can_listen_after_binding_port_zero() {
 fn term_the_helper(trap: bool) -> Option<(Option<i32>, String, std::time::Duration)> {
     let python = fs::canonicalize("/usr/bin/python3").ok()?;
     let python = python.to_str().unwrap();
+    // Written with `os.write`: the signal can land while `print` still holds
+    // stdout's buffer, and a handler that prints then dies of a reentrant call.
     let body = if trap {
-        "import signal,sys,time\ndef h(*a):\n print('TERM',flush=True); sys.exit(0)\nsignal.signal(signal.SIGTERM,h)\nprint('READY',flush=True)\ntime.sleep(30)\n"
+        "import os,signal,time\ndef h(*a):\n os.write(1,b'TERM\\n'); os._exit(0)\nsignal.signal(signal.SIGTERM,h)\nos.write(1,b'READY\\n')\ntime.sleep(30)\n"
     } else {
         "import sys,time\nprint('READY',flush=True)\ntime.sleep(30)\n"
     };
@@ -1320,7 +1322,7 @@ fn term_the_helper(trap: bool) -> Option<(Option<i32>, String, std::time::Durati
         .args(spec.render())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .expect("the helper starts");
     let mut ready = String::new();
@@ -1333,7 +1335,7 @@ fn term_the_helper(trap: bool) -> Option<(Option<i32>, String, std::time::Durati
     // SAFETY: a plain signal to the helper this test just started.
     unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
     let out = child.wait_with_output().unwrap();
-    Some((out.status.code(), stdout(&out), started.elapsed()))
+    Some((out.status.code(), stdout(&out) + &String::from_utf8_lossy(&out.stderr), started.elapsed()))
 }
 
 #[test]
