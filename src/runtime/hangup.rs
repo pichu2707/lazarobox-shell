@@ -55,6 +55,28 @@ pub(super) fn watch() -> io::Result<()> {
     Ok(())
 }
 
+/// The loop's result, once the terminal may be gone: a write can meet the
+/// closed terminal before the hangup is noticed, and that error is the hangup,
+/// not a failure. With the terminal still there every error stays.
+pub(super) fn forgive(result: io::Result<()>) -> io::Result<()> {
+    match result {
+        Err(_) if hung(libc::STDOUT_FILENO).unwrap_or(false) => Ok(()),
+        other => other,
+    }
+}
+
+/// Whether the terminal on `fd` hung up; `None` when `fd` cannot be watched.
+fn hung(fd: libc::c_int) -> Option<bool> {
+    let mut watched = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one valid `pollfd` and a zero timeout.
+    unsafe { libc::poll(&mut watched, 1, 0) };
+    (watched.revents & libc::POLLNVAL == 0).then_some(watched.revents & libc::POLLHUP != 0)
+}
+
 fn stdin_is_terminal() -> bool {
     // SAFETY: a plain query of a descriptor number.
     unsafe { libc::isatty(libc::STDIN_FILENO) == 1 }
@@ -81,18 +103,9 @@ fn replace_stdin(with: &impl AsRawFd) -> io::Result<()> {
 fn hung_up() -> bool {
     loop {
         thread::sleep(PERIOD);
-        let mut stdin = libc::pollfd {
-            fd: libc::STDIN_FILENO,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // SAFETY: one valid `pollfd` and a zero timeout.
-        unsafe { libc::poll(&mut stdin, 1, 0) };
-        if stdin.revents & libc::POLLNVAL != 0 {
-            return false;
-        }
-        if stdin.revents & libc::POLLHUP != 0 {
-            return true;
+        match hung(libc::STDIN_FILENO) {
+            Some(false) => {}
+            found => return found.is_some(),
         }
     }
 }
