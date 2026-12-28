@@ -115,6 +115,7 @@ async fn without_role_keys_every_worker_runs_on_its_task() {
 #[tokio::test]
 async fn an_unusable_role_model_is_said_when_its_worker_starts() {
     let mut assigned = ASSIGNED[..3].to_vec();
+    assigned[1] = (Task::Code, "ollama", "llama3:8b");
     assigned.push((Task::ImplementCode, "ollama", "absent:1b"));
     let mut lab = lab_with(Script::By(quiet), |m, home| RunManager {
         scratch: |_| false,
@@ -127,7 +128,7 @@ async fn an_unusable_role_model_is_said_when_its_worker_starts() {
     let found = lab.manager.on_run(pane(), run, |live| {
         live.run.spec(WorkerId(1)).unwrap().engine.clone()
     });
-    assert_eq!(found.as_deref(), Some("codex"));
+    assert_eq!(found.as_deref(), Some("ollama"));
     let lines = notices(&mut lab);
     let said = lines.iter().filter(|l| l.starts_with("implement-code: "));
     assert_eq!(said.count(), 1, "{lines:?}");
@@ -141,6 +142,7 @@ async fn a_rule_that_arrives_mid_run_is_said_for_a_cloud_role() {
     });
     let (_run, _handle) = lab.begin(lab.scope(roles_roster(&ASSIGNED), &[])).unwrap();
     let mut local = ASSIGNED[..3].to_vec();
+    local[2] = (Task::Review, "ollama", "llama3:8b");
     local.push((Task::RiskLens, "ollama", "absent:1b"));
     lab.manager
         .local_only_on(pane(), roles_roster(&local), |_, _| false);
@@ -149,4 +151,74 @@ async fn a_rule_that_arrives_mid_run_is_said_for_a_cloud_role() {
         lines.iter().any(|l| l.starts_with("risk-lens: ")),
         "{lines:?}"
     );
+}
+
+#[tokio::test]
+async fn a_run_starts_on_the_coordinator_row_not_on_orchestrate() {
+    let lab = lab_with(Script::By(quiet), tooled);
+    let only_coordinator = [(Task::Coordinator, "claude", "opus")];
+    assert!(
+        lab.begin(lab.scope(roles_roster(&only_coordinator), &[]))
+            .is_ok()
+    );
+    let stopped = [
+        (Task::Orchestrate, "claude", "opus"),
+        (Task::Coordinator, "ollama", "absent:1b"),
+    ];
+    let why = lab.begin(lab.scope(roles_roster(&stopped), &[])).err();
+    assert!(why.is_some_and(|why| why.starts_with("coordinator: ")));
+}
+
+/// What a review of one `code` change says about where its diff goes.
+async fn diff_goes_to(assigned: &[(Task, &str, &str)]) -> Vec<String> {
+    let (mut lab, _run) = reviewed_on(roles_roster(assigned)).await;
+    let said = format!("{:?}", lab.sent());
+    said.match_indices("the staged diff goes to ")
+        .map(|(at, lead)| {
+            let rest = &said[at + lead.len()..];
+            rest[..rest.find('"').unwrap_or(rest.len())].to_owned()
+        })
+        .collect()
+}
+
+const LENSES: [Task; 4] = [
+    Task::RiskLens,
+    Task::ResilienceLens,
+    Task::ReadabilityLens,
+    Task::ReliabilityLens,
+];
+
+fn base(code: &'static str, review: &'static str) -> Vec<(Task, &'static str, &'static str)> {
+    vec![
+        (Task::Orchestrate, "claude", "opus"),
+        (Task::Code, code, "default"),
+        (Task::Review, review, "default"),
+    ]
+}
+
+// The diff is said for the model really used, once per engine.
+#[tokio::test]
+async fn the_refuter_says_where_the_diff_goes_without_a_row_of_its_own() {
+    let mut assigned = base("codex", "claude");
+    assigned.extend(LENSES.map(|lens| (lens, "codex", "default")));
+    let said = diff_goes_to(&assigned).await;
+    assert_eq!(said, ["claude>default"]);
+}
+
+#[tokio::test]
+async fn the_corrector_says_where_the_diff_goes_without_a_row_of_its_own() {
+    let mut assigned = base("claude", "codex");
+    assigned.push((Task::ImplementCode, "codex", "default"));
+    let said = diff_goes_to(&assigned).await;
+    assert_eq!(said, ["claude>default"]);
+}
+
+#[tokio::test]
+async fn a_role_row_on_another_engine_says_where_the_diff_goes() {
+    for role in [Task::RiskLens, Task::Refuter, Task::Corrector] {
+        let mut assigned = base("codex", "codex");
+        assigned.push((role, "claude", "own"));
+        let said = diff_goes_to(&assigned).await;
+        assert_eq!(said, ["claude>own"], "{}", role.id());
+    }
 }

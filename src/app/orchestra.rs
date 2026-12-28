@@ -830,6 +830,9 @@ impl App {
             return effects;
         }
         if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
+            if let Availability::NoFallback { reason } = &availability {
+                chat.push_system_line(reason.clone());
+            }
             chat.push_system_line(
                 "the continuation turn could not start; the run was cancelled".to_owned(),
             );
@@ -1431,9 +1434,16 @@ impl App {
             return Some(TOOLS_OFF.to_owned());
         }
         (tools_for(&engine, true, None, self.tool_engines) == Tools::Off).then(|| {
+            let roster = self.roster(&self.ai, &self.run_rule(id));
+            let row = if roster.owns(Task::Coordinator) {
+                Task::Coordinator
+            } else {
+                Task::Orchestrate
+            }
+            .id();
             format!(
                 "{engine} cannot use tools in lazarobox yet, so it cannot orchestrate: \
-                 assign another engine to orchestrate (Ctrl+Space m), or press Ctrl+O to chat"
+                 assign another engine to {row} (Ctrl+Space m), or press Ctrl+O to chat"
             )
         })
     }

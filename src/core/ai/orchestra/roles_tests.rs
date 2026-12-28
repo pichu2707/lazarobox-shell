@@ -1,10 +1,23 @@
 //! A model per orchestrator role (#765): the config keys, their fallbacks and
 //! what the roster of a run resolves them to.
 
-use super::run::Roster;
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
+
+use super::{
+    RunId,
+    brief::Brief,
+    ledger::{Judgement, Verdict},
+    run::WorkerEvent,
+    run::{Roster, Run, UserChoice},
+    steps::{Grant, Mark, Step},
+    worker::ErrorClass,
+};
 use crate::core::ai::{
     Detection, EngineState, Status,
-    chat::engine::Availability,
+    chat::{engine::Availability, guidance::guidance},
     config::{AiConfig, Assignment, LocalOnlySource, Task},
     jail::{Backend, JailSupport},
 };
@@ -136,13 +149,16 @@ fn a_usable_role_runs_on_its_own_model() {
 fn an_unusable_role_model_says_so_and_runs_on_its_task() {
     for (engine, model) in [("ollama", "absent:1b"), ("nosuch", "x")] {
         for (role, id, parent) in ROLES {
-            let cfg = config(&[(Task::General, "claude", "sonnet"), (role, engine, model)]);
+            let cfg = config(&[
+                (Task::General, "ollama", "llama3:8b"),
+                (role, engine, model),
+            ]);
             let roster = build(&cfg);
-            assert_eq!(ready(&roster, role), "claude>sonnet", "{id} {engine}");
+            assert_eq!(ready(&roster, role), "ollama>llama3:8b", "{id} {engine}");
             assert!(!roster.owns(role), "{id}");
             let note = roster.note(role).expect("never silent");
             assert!(note.starts_with(&format!("{id}: ")), "{note}");
-            let used = format!("using {} instead (claude \u{203a} sonnet)", parent.id());
+            let used = format!("using {} instead (ollama \u{203a} llama3:8b)", parent.id());
             assert!(note.ends_with(&used), "{note}");
         }
     }
@@ -186,4 +202,105 @@ fn a_cloud_role_over_a_cloud_task_under_local_only_runs_nothing() {
         roster.get(Task::Refuter),
         Availability::LocalOnly { .. }
     ));
+}
+
+// A fallback never moves the content from a local model to a cloud engine, nor
+// from one cloud provider to another: the role stops and says what to do.
+#[test]
+fn a_role_never_falls_back_to_more_exposure() {
+    for (engine, model) in [
+        ("ollama", "absent:1b"),
+        ("codex", "default"),
+        ("nosuch", "x"),
+    ] {
+        for (role, id, _) in ROLES {
+            let cfg = config(&[(Task::General, "claude", "sonnet"), (role, engine, model)]);
+            let roster = build(&cfg);
+            let why = guidance(roster.get(role)).expect("stopped");
+            assert!(why.starts_with(&format!("{id}: ")), "{why}");
+            assert!(why.contains(&format!("{engine} \u{203a} {model}")), "{why}");
+            assert!(why.contains("claude \u{203a} sonnet"), "{why}");
+            assert!(why.contains("Ctrl+Space m"), "{why}");
+            assert!(roster.owns(role), "{id}");
+            assert_eq!(roster.note(role), None, "{id}");
+        }
+    }
+}
+
+fn run_on(assigned: &[(Task, &str, &str)]) -> Run {
+    let mut run = Run::new(RunId(1), build(&config(assigned)), Duration::from_secs(60));
+    run.close_steps_for_tests();
+    run
+}
+
+#[test]
+fn a_step_the_coordinator_closes_names_its_own_model() {
+    let cfg = [
+        (Task::General, "claude", "sonnet"),
+        (Task::Coordinator, "claude", "opus"),
+    ];
+    let mut run = Run::new(RunId(1), build(&config(&cfg)), Duration::from_secs(60));
+    let note = Judgement {
+        verdict: Verdict::OnCourse,
+        reason: "read".to_owned(),
+        done: String::new(),
+        left: String::new(),
+        decisions: String::new(),
+    };
+    let mark = Mark::Grant(Grant::Implement);
+    let done = run.handoff_step(Step::Authorize, mark, note).unwrap();
+    assert_eq!(done.handoff.engine, "claude");
+    assert_eq!(done.handoff.model.as_deref(), Some("opus"));
+}
+
+#[test]
+fn a_simple_brief_runs_on_implement_simple() {
+    let mut run = run_on(&[
+        (Task::General, "claude", "sonnet"),
+        (Task::ImplementSimple, "claude", "opus"),
+    ]);
+    let brief = Brief {
+        goal: "add a flag".to_owned(),
+        inputs: vec!["src/a.rs".to_owned()],
+        outputs: Some(vec!["src/a.rs".to_owned()]),
+        done_when: "it parses".to_owned(),
+        out_of_scope: "docs".to_owned(),
+        ..Brief::default()
+    };
+    let id = run
+        .spawn_simple(Instant::now(), brief, Path::new("/work/app"))
+        .unwrap();
+    let spec = run.spec(id).unwrap();
+    assert_eq!(spec.row, Task::ImplementSimple);
+    assert_eq!(spec.model.as_deref(), Some("opus"));
+}
+
+// Queued workers follow a relaunch by the row they run on, not their kind.
+#[test]
+fn a_relaunch_resolves_again_the_queued_workers_of_the_same_row() {
+    let before = [
+        (Task::General, "claude", "sonnet"),
+        (Task::ImplementCode, "claude", "opus"),
+    ];
+    let mut run = run_on(&before);
+    let now = Instant::now();
+    let failed = run.spawn(now, Task::Code, "a").unwrap();
+    let same_row = run.spawn(now, Task::Code, "b").unwrap();
+    let same_kind = run
+        .spawn_role(now, Task::Code, Task::Corrector, "fix")
+        .unwrap();
+    let error = WorkerEvent::Failed {
+        class: ErrorClass::Other,
+        text: "boom".to_owned(),
+    };
+    run.on_event(now, failed, error);
+    let after = [
+        (Task::General, "claude", "haiku"),
+        (Task::ImplementCode, "claude", "fable"),
+    ];
+    let choice = UserChoice::Relaunch(build(&config(&after)));
+    run.decide(now, choice).unwrap();
+    let model = |id| run.spec(id).unwrap().model.clone().unwrap_or_default();
+    assert_eq!(model(same_row), "fable");
+    assert_eq!(model(same_kind), "sonnet");
 }

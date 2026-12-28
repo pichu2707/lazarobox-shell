@@ -328,6 +328,9 @@ fn risky(parts: &[String]) -> bool {
         || is_excluded_name(name)
 }
 
+/// The words of the line that says a diff leaves its author.
+pub const DIFF_GOES_TO: &str = "the staged diff goes to";
+
 /// An engine and the model it runs, as the roster resolved them.
 pub type Side<'a> = (&'a str, Option<&'a str>);
 
@@ -371,7 +374,7 @@ fn said(of: &str, who: &str, limits: &str, author: Side, reviewer: Side) -> Vec<
             named(reviewer)
         ));
     } else if cheap(author.0, author.1) || author.0 != reviewer.0 {
-        said.push(format!("{of}: the staged diff goes to {}", named(reviewer)));
+        said.push(format!("{of}: {DIFF_GOES_TO} {}", named(reviewer)));
     }
     said
 }

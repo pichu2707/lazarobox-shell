@@ -11,10 +11,11 @@ use super::{
     budget, opencode,
     usage::TurnUsage,
 };
+use crate::core::ai::orchestra::run::cheap;
 use crate::core::ai::{
     CATALOG, Detection, Kind, Status,
     cloud::is_ollama_cloud_model,
-    config::{AiConfig, LocalOnlySource, LocalRule, Profile, Task, local_rule},
+    config::{AiConfig, Assignment, LocalOnlySource, LocalRule, Profile, Task, local_rule},
     gguf,
     jail::JailSupport,
     orchestra::{
@@ -561,6 +562,12 @@ pub enum Availability {
         engine: String,
         model: String,
     },
+    /// A role's own model cannot run and its task's would expose the content
+    /// more (#765): a cloud engine for a local model, or another cloud
+    /// provider. Nothing replaces it; `reason` names both models.
+    NoFallback {
+        reason: String,
+    },
     /// A llama.cpp server is up but serves other ids than the configured
     /// model (its `--alias` differs). Nothing is missing: llama.cpp cannot
     /// download, so this is a naming mismatch. `served` may be empty.
@@ -682,6 +689,11 @@ pub fn role_choice(
         other => {
             let why = guidance(&other).unwrap_or_default();
             let (used, _) = cfg.resolve(parent);
+            let mine = cfg.resolve(role).0;
+            let task = availability_under(parent, cfg, rule, detection, jail).adopted();
+            if let Some(reason) = no_fallback(role, parent, &mine, &task, &why) {
+                return RoleChoice::Own(Availability::NoFallback { reason });
+            }
             let model = match used.engine {
                 Some(engine) => format!(
                     " ({engine} \u{203a} {})",
@@ -696,6 +708,43 @@ pub fn role_choice(
             ))
         }
     }
+}
+
+/// Why `role` may not run on its task's model: a fallback never goes from a
+/// local model to a cloud engine, nor from one cloud provider to another.
+/// `None` when it may, or when the task cannot run either.
+fn no_fallback(
+    role: Task,
+    parent: Task,
+    mine: &Assignment,
+    task: &Availability,
+    why: &str,
+) -> Option<String> {
+    let Availability::Ready { engine, model } = task else {
+        return None;
+    };
+    let own = mine.engine.as_deref()?;
+    let local = cheap(own, mine.model.as_deref());
+    if cheap(engine, model.as_deref()) || (!local && own == engine) {
+        return None;
+    }
+    let other = format!(
+        "{engine} \u{203a} {}",
+        model.as_deref().unwrap_or("default")
+    );
+    let never = if local {
+        "a local model never falls back to a cloud one"
+    } else {
+        "a cloud model never falls back to another provider"
+    };
+    Some(format!(
+        "{}: {own} \u{203a} {} cannot run ({why}). Not moving it to {other} ({}): {never}. \
+         Start {own} again, or pick {other} for {} (Ctrl+Space m)",
+        role.id(),
+        mine.model.as_deref().unwrap_or("default"),
+        parent.id(),
+        role.id(),
+    ))
 }
 
 /// The rule the global switch alone gives: what a caller with no chat uses.

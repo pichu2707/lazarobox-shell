@@ -667,6 +667,17 @@ impl Run {
         }
     }
 
+    /// The engine `task` sends the diff of worker `id` to and the line that
+    /// says so; `None` when the diff stays with its author.
+    pub fn diff_line(&self, id: WorkerId, task: Task) -> Option<(String, String)> {
+        let Availability::Ready { engine, .. } = self.roster.get(task) else {
+            return None;
+        };
+        let line = (self.review_notices(id, task).into_iter())
+            .find(|line| line.contains(review::DIFF_GOES_TO))?;
+        Some((engine.clone(), line))
+    }
+
     /// The `engine \u{203a} model` the judge of `task` (`judge-a` or `judge-b`)
     /// runs on, as the roster resolved it. `None` when it cannot run.
     pub fn judge_model(&self, task: Task) -> Option<String> {

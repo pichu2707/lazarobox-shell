@@ -125,6 +125,7 @@ pub fn guidance(availability: &Availability) -> Option<String> {
             local_reason(by)
         ),
         Availability::Checking => "checking engines…".to_owned(),
+        Availability::NoFallback { reason } => reason.clone(),
         Availability::Undetected { engine, status } => format!(
             "{engine}: {status}; start or install it, then refresh from the menu \
              (Ctrl+Space m, then r)"

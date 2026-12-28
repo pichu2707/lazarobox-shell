@@ -601,13 +601,18 @@ async fn git_net_then_git_write_lock_order() {
     tokio::pin!(call);
     // The network step runs while a local write holds its lock; the import
     // waits for it.
-    let waited = tokio::time::timeout(Duration::from_secs(8), &mut call).await;
+    // Waited for, not timed: a loaded machine takes long to get there.
+    let reached = tokio::time::timeout(Duration::from_secs(60), async {
+        while !r.reached_the_remote() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    tokio::select! {
+        out = &mut call => panic!("the import must wait for git_write: {out:?}"),
+        reached = reached => reached.expect("the network step went ahead"),
+    }
+    let waited = tokio::time::timeout(Duration::from_secs(1), &mut call).await;
     assert!(waited.is_err(), "the import must wait for git_write");
-    let log = std::fs::read_to_string(&r.log).unwrap_or_default();
-    assert!(
-        log.contains("git-upload-pack"),
-        "the network step went ahead: {log}"
-    );
     assert_eq!(r.tip(), "", "nothing landed yet");
     drop(writing);
     let out = call.await;

@@ -443,3 +443,14 @@ fn a_worker_row_marks_a_default_engine_and_an_override() {
         "review codex>gpt-5 (override) running"
     );
 }
+
+// A worker of a role names it next to its kind.
+#[test]
+fn a_worker_of_a_role_names_it() {
+    let mut state = chat();
+    let mut lens = row(1, WorkerStatus::Queued, None);
+    lens.row = Task::RiskLens;
+    state.worker_row(lens);
+    let shown = "review (risk-lens) codex>gpt-5 queued";
+    assert!(texts(&state).iter().any(|t| t.ends_with(shown)));
+}

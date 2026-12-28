@@ -42,7 +42,7 @@ use crate::core::ai::{
             validation_prompt,
         },
         receipt::{self, Evidence},
-        review::{Assessment, Raise, Tier, assess},
+        review::{Assessment, DIFF_GOES_TO, Raise, Tier, assess},
     },
 };
 
@@ -149,6 +149,8 @@ pub(super) struct State {
     /// or stages into (the correction): its proposer. A reader's entry goes
     /// with its review; a correction's stays, like `correcting`.
     pub(super) proposers: HashMap<WorkerId, WorkerId>,
+    /// The engines each proposer's diff was said to go to.
+    pub(super) told_diff: HashSet<(WorkerId, String)>,
     /// Corrections started for each proposer's batch since it last landed
     /// (an apply); bounded by [`MAX_CORRECTIONS`].
     pub(super) corrections: HashMap<WorkerId, u32>,
@@ -865,6 +867,9 @@ impl RunManager {
                 rows.extend(&Task::JUDGES[..judge_rows]);
                 let mut notices: Vec<String> = Vec::new();
                 for task in &rows {
+                    if let Some((engine, _)) = live.run.diff_line(worker, *task) {
+                        live.review.told_diff.insert((worker, engine));
+                    }
                     for notice in live.run.review_notices(worker, *task) {
                         if !notices.contains(&notice) {
                             notices.push(notice);
@@ -1435,12 +1440,20 @@ impl RunManager {
             }
             live.review.proposers.insert(id, proposer);
             said.extend(live.run.role_note(id));
-            // The refuter and the corrector on a model of their own say where
-            // the diff goes, as the lenses and the judges do.
-            if matches!(task, Task::Refuter | Task::Corrector)
-                && live.run.spec(id).is_some_and(|spec| spec.row == task)
-            {
-                said.extend(live.run.review_notices(proposer, task));
+            // The refuter and the corrector say where the diff goes, once per
+            // engine; the rest of their notices only on a row of their own.
+            if matches!(task, Task::Refuter | Task::Corrector) {
+                let diff = live.run.diff_line(proposer, task);
+                let new = diff.filter(|(engine, _)| {
+                    let key = (proposer, engine.clone());
+                    live.review.told_diff.insert(key)
+                });
+                if live.run.spec(id).is_some_and(|spec| spec.row == task) {
+                    let notices = live.run.review_notices(proposer, task);
+                    let rest = |line: &String| !line.contains(DIFF_GOES_TO);
+                    said.extend(notices.into_iter().filter(rest));
+                }
+                said.extend(new.map(|(_, line)| line));
             }
             match role {
                 Role::Reader => live.review.viewers.insert(id),
