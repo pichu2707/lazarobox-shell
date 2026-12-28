@@ -1415,6 +1415,17 @@ async fn ends_with_no_reminder(answer: &str) {
     }
 }
 
+// #441: finished work handed over costs no second request.
+#[tokio::test]
+async fn a_hand_over_of_finished_work_ends_the_turn() {
+    for answer in [
+        "All tests pass. Ready for review.",
+        "Todo hecho: tests en verde. Listo para revisar.",
+    ] {
+        ends_with_no_reminder(answer).await;
+    }
+}
+
 // A "ready for" sign-off hides behind a closing and an emoji no more than a
 // step does: it gets the "stopped before finishing" reminder.
 #[tokio::test]

@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A short finished answer is no longer told to go on.** An answer made only of statements such as "All tests pass." or "Todo hecho." followed by "Ready for review." or a similar hand-over no longer gets the "stopped before finishing" reminder. Any other wording still does.
+
 ## [1.68.0] - 2026-12-28
 
 ### Added
