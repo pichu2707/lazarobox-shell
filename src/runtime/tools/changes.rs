@@ -17,7 +17,7 @@ use crate::core::ai::tools::paths::is_build_file;
 mod tests;
 
 /// What every line for the user starts with.
-pub const FILES_PREFIX: &str = "files of the command: ";
+pub use crate::core::ai::chat::FILES_NOTICE as FILES_PREFIX;
 /// The most names of one kind a line holds, and the most lines of files that
 /// run later.
 pub(crate) const SHOWN: usize = 40;
@@ -26,8 +26,9 @@ const CAP: usize = 50_000;
 /// The most entries of `node_modules` compared.
 const MODULES_CAP: usize = 200_000;
 /// Folders of dependencies, caches and build output.
-const LEFT_OUT: [&str; 8] = [
+const LEFT_OUT: [&str; 9] = [
     "target",
+    ".pnpm-store",
     ".venv",
     "venv",
     "__pycache__",
@@ -61,7 +62,7 @@ pub struct Files {
     modules_cut: bool,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Report {
     pub created: Vec<String>,
     pub changed: Vec<String>,
@@ -123,7 +124,10 @@ fn stamp(path: &Path, meta: &Metadata) -> Stamp {
         ctime: (meta.ctime(), meta.ctime_nsec()),
         inode: meta.ino(),
         mode: meta.mode(),
-        link: meta.is_symlink().then(|| fs::read_link(path).ok()).flatten(),
+        link: meta
+            .is_symlink()
+            .then(|| fs::read_link(path).ok())
+            .flatten(),
     }
 }
 
@@ -248,9 +252,15 @@ fn leads_out(rel: &Path, target: &Path) -> bool {
 
 /// `rel` as it can be drawn on one line.
 fn shown(rel: &Path, stamp: &Stamp) -> String {
-    let name = rel.to_string_lossy().replace('\n', "\u{27e8}U+000A\u{27e9}");
+    let name = rel
+        .to_string_lossy()
+        .replace('\n', "\u{27e8}U+000A\u{27e9}");
     let out = stamp.link.as_deref().is_some_and(|to| leads_out(rel, to));
-    let out = if out { " (a link out of the project)" } else { "" };
+    let out = if out {
+        " (a link out of the project)"
+    } else {
+        ""
+    };
     format!("{}{out}", visible(&name))
 }
 

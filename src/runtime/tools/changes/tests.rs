@@ -72,7 +72,13 @@ fn a_rewrite_of_the_same_length_and_time_is_still_seen() {
 fn dependencies_and_build_output_are_left_out() {
     let (_dir, root) = project();
     let report = after(&root, || {
-        for name in ["target/a", ".venv/b", "__pycache__/c", ".git/index", "sub/target/d"] {
+        for name in [
+            "target/a",
+            ".venv/b",
+            "__pycache__/c",
+            ".git/index",
+            "sub/target/d",
+        ] {
             put(&root, name, "1");
         }
     });
@@ -84,7 +90,10 @@ fn a_change_under_node_modules_is_said_and_its_programs_named() {
     let (_dir, root) = project();
     put(&root, "node_modules/x/index.js", "1");
     let report = after(&root, || put(&root, "node_modules/x/index.js", "22"));
-    assert!(report.lines().join("\n").contains("node_modules changed"), "{report:?}");
+    assert!(
+        report.lines().join("\n").contains("node_modules changed"),
+        "{report:?}"
+    );
     assert!(report.created.is_empty() && report.changed.is_empty());
     let report = after(&root, || put(&root, "node_modules/.bin/tool", "#!"));
     assert_eq!(report.later.len(), 1, "{report:?}");
@@ -118,10 +127,17 @@ fn each_file_that_can_run_later_gets_its_own_line() {
     });
     for name in names.iter().chain(&["Makefile"]) {
         let held = |line: &&String| line.starts_with(&format!("{name} was "));
-        assert_eq!(report.later.iter().filter(held).count(), 1, "{name}: {report:?}");
+        assert_eq!(
+            report.later.iter().filter(held).count(),
+            1,
+            "{name}: {report:?}"
+        );
     }
     let lines = report.lines();
-    assert!(lines.iter().all(|line| line.starts_with(FILES_PREFIX)), "{lines:?}");
+    assert!(
+        lines.iter().all(|line| line.starts_with(FILES_PREFIX)),
+        "{lines:?}"
+    );
     assert!(lines.iter().filter(|l| l.contains("can run later")).count() >= names.len());
 }
 
@@ -137,7 +153,10 @@ fn links_are_not_followed_and_one_that_leads_out_is_said() {
         fs::write(out.join("secret-name"), "1").unwrap();
     });
     assert_eq!(report.created.len(), 3, "{report:?}");
-    assert!(report.created[0].starts_with("away (a link out of the project)"), "{report:?}");
+    assert!(
+        report.created[0].starts_with("away (a link out of the project)"),
+        "{report:?}"
+    );
     assert_eq!(report.created[2], "near");
     assert!(!report.lines().join("\n").contains("secret-name"));
 }
@@ -165,6 +184,9 @@ fn a_long_list_is_cut_and_over_the_cap_it_says_so() {
     put(&root, ".envrc", "1");
     let report = compare(&before, &small(&root));
     assert!(report.cut, "{report:?}");
-    assert!(report.created.is_empty() && report.deleted.is_empty(), "{report:?}");
+    assert!(
+        report.created.is_empty() && report.deleted.is_empty(),
+        "{report:?}"
+    );
     assert!(report.lines().join("\n").contains("too many files"));
 }

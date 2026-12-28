@@ -34,6 +34,7 @@ use crate::core::ai::chat::approval::NOTE_MARK;
 use crate::core::ai::chat::engine::{CallId, StreamEvent};
 use crate::core::width::cut;
 use crate::runtime::chat::{elf_search_dirs, read_head, read_loader};
+use crate::runtime::tools::changes;
 use crate::{
     core::ai::{
         chat::approval::{ApprovalAsk, SCRIPT_SHOWN, script_line},
@@ -231,6 +232,9 @@ pub(super) struct Exec {
     /// started, by pane, each with the tools whose next run the user has
     /// looked at since.
     pub(super) changed: Mutex<HashMap<crate::runtime::PaneId, Vec<Program>>>,
+    /// What runs that were dropped changed, by pane, until a later run tells
+    /// it.
+    pub(super) left: Arc<Mutex<HashMap<crate::runtime::PaneId, Vec<changes::Report>>>>,
     pub(super) gate: RunGate,
     /// What the jail probe says now.
     pub(super) jail: Box<dyn Fn() -> JailSupport + Send + Sync>,
@@ -262,6 +266,7 @@ impl Exec {
             caches_told: Mutex::default(),
             approved: Mutex::default(),
             changed: Mutex::default(),
+            left: Arc::default(),
             gate: RunGate::default(),
             jail: Box::new(crate::runtime::jail::probe),
             helper: std::env::current_exe().and_then(fs::canonicalize).ok(),

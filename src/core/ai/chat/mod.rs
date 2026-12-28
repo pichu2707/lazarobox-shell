@@ -171,6 +171,8 @@ pub fn worker_over_window(tokens: usize, window: usize) -> String {
 /// Start of the notice a failed `gh` read shows the user (see the runtime's
 /// `github` host).
 pub const GH_FAILED_NOTICE: &str = "gh failed (exit ";
+/// What every line about the files a command changed starts with.
+pub const FILES_NOTICE: &str = "files of the command: ";
 /// System line for a send while an answer is still streaming.
 pub const BUSY: &str = "still answering: wait for it or press Esc to cancel";
 /// System line for a send into a full conversation.
@@ -2553,6 +2555,12 @@ impl ChatState {
             StreamEvent::Notice(line) if line.starts_with(GH_FAILED_NOTICE) => {
                 self.notice_since_tool = true;
                 self.push_collapsing_line(line.clone(), line);
+                Follow::Nothing
+            }
+            // The same files may change again: every run says its own.
+            StreamEvent::Notice(line) if line.starts_with(FILES_NOTICE) => {
+                self.notice_since_tool = true;
+                self.entries.push(Entry::System(line));
                 Follow::Nothing
             }
             StreamEvent::Notice(line) => {

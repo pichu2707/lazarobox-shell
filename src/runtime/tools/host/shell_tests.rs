@@ -9,8 +9,8 @@ use super::exec_tests::{HELPER, World, exec_set, gate, key, runnable, script};
 use std::time::Duration;
 
 use super::*;
-use crate::core::ai::chat::engine::CallId;
 use crate::core::ai::chat::approval::ApprovalAsk;
+use crate::core::ai::chat::engine::CallId;
 use crate::core::ai::tools::allow::Program;
 use crate::core::ai::tools::shell::Class;
 use crate::runtime::tools::runner::Uncontained;
@@ -923,7 +923,10 @@ async fn a_running_line_tells_its_last_lines_cleaned_and_redacted() {
         }
     };
     let all = lines.join("\n");
-    assert!(!all.contains('\u{1b}') && !all.contains("AAAAAAAA"), "{all:?}");
+    assert!(
+        !all.contains('\u{1b}') && !all.contains("AAAAAAAA"),
+        "{all:?}"
+    );
     assert!(all.contains("red"), "{all:?}");
     std::fs::write(w.proj.join("go"), "").unwrap();
     let out = task.await.unwrap();
@@ -949,7 +952,10 @@ async fn the_limit_kills_the_line_and_what_it_started() {
     let (task, mut rx) = running(&w, FOREVER, Some(1));
     while told(&mut rx).await != ["up"] {}
     let out = task.await.unwrap();
-    assert!(out.text.contains("limit") || out.text.contains("timed out"), "{out:?}");
+    assert!(
+        out.text.contains("limit") || out.text.contains("timed out"),
+        "{out:?}"
+    );
     assert!(!still_writes(&w.proj.join("beat")).await);
 }
 
@@ -1002,7 +1008,11 @@ async fn what_a_dropped_run_changed_is_told_by_the_next_one() {
     assert!(out.text.contains("created made"), "{}", out.text);
     assert!(notices(&events).join("\n").contains("created made"));
     let (out, _) = call(&w, User::yes(), line("true")).await;
-    assert!(!out.text.contains("created made"), "told once: {}", out.text);
+    assert!(
+        !out.text.contains("created made"),
+        "told once: {}",
+        out.text
+    );
 }
 
 // B-4: a script that cannot be shown is never approved by the ones that are.

@@ -88,6 +88,7 @@ impl ToolHost {
         use crate::runtime::tools::host::files::lock_set;
         lock_set(&self.exec.approved).retain(|(chat, ..)| chat.pane() != pane);
         lock_set(&self.exec.changed).remove(&pane);
+        lock_set(&self.exec.left).remove(&pane);
         lock(&self.stages).forget_edited(pane);
     }
 

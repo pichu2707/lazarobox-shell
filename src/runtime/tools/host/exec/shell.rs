@@ -17,6 +17,7 @@ use crate::core::ai::tools::shell::{
     classify, user_asked,
 };
 use crate::runtime::run_check;
+use crate::runtime::tools::changes::{self, Files, Report};
 use crate::runtime::tools::host::Locality;
 use crate::runtime::tools::host::files::lock_set;
 
@@ -244,9 +245,17 @@ fn ask_for(host: &ToolHost, scope: &TurnScope, call: &ShellCall, plan: &ShellPla
         .then(|| note(CHANGED_BEFORE))
         .flatten();
     let own = plan.locked.is_some().then(|| note(OWN_CACHES)).flatten();
+    // What a dropped run changed is told before the next one is allowed.
+    let left = (lock_set(&host.exec.left).get(&plan.key.pane()))
+        .into_iter()
+        .flatten()
+        .flat_map(Report::lines)
+        .map(|line| format!("{NOTE_MARK}{line}"))
+        .collect::<Vec<_>>();
     let script: Vec<String> = [plan.shown.clone(), again, changed, own]
         .into_iter()
         .flatten()
+        .chain(left)
         .collect();
     ApprovalAsk::Shell {
         command: call.command.clone(),
@@ -827,6 +836,36 @@ fn extra_env(build_env: Vec<(OsString, OsString)>) -> Vec<(OsString, OsString)> 
     env
 }
 
+async fn look(root: PathBuf) -> Result<Files, String> {
+    tokio::task::spawn_blocking(move || changes::look(&root))
+        .await
+        .map_err(|_| COULD_NOT.to_owned())
+}
+
+/// Holds the look before a run: a run that is dropped is looked at as it
+/// goes, on a thread of its own, and told by a later one.
+struct Watch {
+    before: Option<Files>,
+    root: PathBuf,
+    pane: crate::runtime::PaneId,
+    left: std::sync::Arc<std::sync::Mutex<HashMap<crate::runtime::PaneId, Vec<Report>>>>,
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        let Some(before) = self.before.take() else {
+            return;
+        };
+        let (root, pane, left) = (self.root.clone(), self.pane, self.left.clone());
+        std::thread::spawn(move || {
+            let files = changes::compare(&before, &changes::look(&root));
+            if !files.lines().is_empty() {
+                lock_set(&left).entry(pane).or_default().push(files);
+            }
+        });
+    }
+}
+
 /// Starts the permitted line: nothing else can be run from here.
 async fn start(
     host: &ToolHost,
@@ -915,7 +954,35 @@ async fn start(
         unprotected,
         offline: false,
     };
+    let watched = launch.job.root.clone();
+    let before = look(watched.clone()).await?;
+    // Declared before the run, so it is dropped after it: the program is dead
+    // when the dropped run is looked at.
+    let mut watch = Watch {
+        before: Some(before),
+        root: watched.clone(),
+        pane: plan.key.pane(),
+        left: host.exec.left.clone(),
+    };
     let (mut end, ran) = report(host, launch, &nonce, notices, live).await;
+    let after = look(watched).await?;
+    let mine = (watch.before.take()).map(|before| changes::compare(&before, &after));
+    let earlier = lock_set(&host.exec.left).remove(&plan.key.pane());
+    for (files, dropped) in (earlier.into_iter().flatten())
+        .map(|files| (files, true))
+        .chain(mine.map(|files| (files, false)))
+    {
+        let Some(note) = files.note(&nonce) else {
+            continue;
+        };
+        if dropped {
+            end.0
+                .text
+                .push_str("\nchanged by an earlier command that did not finish:");
+        }
+        end.0.text.push_str(&note);
+        notices.extend(files.lines());
+    }
     let summary = &end.2;
     if summary.starts_with("exit code 127 ") || summary.starts_with("exit code 126 ") {
         end.0.text.push('\n');
