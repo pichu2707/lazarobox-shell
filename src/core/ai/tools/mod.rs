@@ -10,6 +10,7 @@ pub mod edit;
 pub mod exec;
 pub mod git;
 pub mod github;
+pub mod github_write;
 pub mod glob;
 #[cfg(test)]
 mod golden;
@@ -248,6 +249,9 @@ pub enum Call {
     Orchestra(OrchCall),
     /// A GitHub read: only numbers and a closed set, never model text.
     Github(github::GhCall),
+    /// A write to GitHub (#543). It holds the model's text: the user reads all
+    /// of it in the review, and it stays out of rows, logs and errors.
+    GithubWrite(github_write::GhWrite),
     /// A draft for the Feedback form; the user reviews it and only their
     /// Ctrl+S sends it. Runs nothing on GitHub.
     IssueDraft(issue_draft::IssueDraft),
@@ -300,6 +304,7 @@ impl std::fmt::Debug for Call {
                 .finish(),
             Call::Orchestra(call) => f.debug_tuple("Orchestra").field(call).finish(),
             Call::Github(call) => f.debug_tuple("Github").field(call).finish(),
+            Call::GithubWrite(write) => f.debug_tuple("GithubWrite").field(write).finish(),
             Call::IssueDraft(draft) => f
                 .debug_struct("IssueDraft")
                 .field("kind", &draft.kind)
@@ -473,6 +478,7 @@ impl Call {
                 description: f(draft.description),
             }),
             Call::Orchestra(call) => Call::Orchestra(call.map_text(f)),
+            Call::GithubWrite(write) => Call::GithubWrite(write.map_text(f)),
             other @ (Call::ProposeBatch
             | Call::ListPanes
             | Call::ReadPane { .. }
@@ -494,6 +500,7 @@ impl Call {
             Call::External { name, .. } => name,
             Call::Orchestra(call) => call.name(),
             Call::Github(call) => call.name(),
+            Call::GithubWrite(write) => write.name(),
             Call::IssueDraft(_) => "gh_issue_draft",
             Call::MemoryNote(_) => "memory_note",
             Call::BoardRead => "board_read",
@@ -537,6 +544,11 @@ impl Call {
     /// Whether the call belongs to the Github family.
     pub fn is_github(&self) -> bool {
         matches!(self, Call::Github(_))
+    }
+
+    /// Whether the call writes to GitHub: it always asks (#543).
+    pub fn is_github_write(&self) -> bool {
+        matches!(self, Call::GithubWrite(_))
     }
 
     /// Whether the call is any of the git verbs.
@@ -651,6 +663,7 @@ impl Call {
             }
             Call::Orchestra(call) => call.argument(),
             Call::Github(call) => Cow::Owned(call.argument()),
+            Call::GithubWrite(write) => Cow::Owned(write.argument()),
             Call::IssueDraft(draft) => Cow::Owned(draft.argument()),
             Call::MemoryNote(note) => Cow::Owned(note.argument()),
         }
@@ -693,6 +706,12 @@ pub enum ToolError {
     DraftTitleLines,
     /// `gh_issue_draft`: a description over the form's cap.
     DraftBodyLong,
+    /// A GitHub write: `number` is not a whole number from 1 up.
+    PostNumber,
+    /// A GitHub write: a body with nothing but blanks.
+    PostEmpty,
+    /// A GitHub write: a body over [`github_write::BODY_MAX`].
+    PostLong,
     /// `memory_note`: no `kind`.
     NoteKindMissing,
     /// `memory_note`: `kind` is not one of the closed list.
@@ -785,7 +804,7 @@ pub const GIT_INIT_DONE: &str = "git init";
 
 /// The built-ins in offer order. `Access::Read` is only a classification,
 /// not an approval rule: see [`Access`].
-const BUILT_INS: [ToolDef; 41] = [
+const BUILT_INS: [ToolDef; 42] = [
     ToolDef {
         name: "find_dir",
         description: "Find directories under the user's home whose name contains the query. Names that look like secrets are left out and the result says so.",
@@ -1143,6 +1162,14 @@ const BUILT_INS: [ToolDef; 41] = [
         family: Family::Github,
         args: github::PROJECT_LIST_ARGS,
     },
+    // The GitHub writes (#543): one ask each, never answered by a mode.
+    ToolDef {
+        name: "gh_issue_comment",
+        description: github_write::COMMENT_DESCRIPTION,
+        access: Access::Write,
+        family: Family::GithubWrite,
+        args: github_write::COMMENT_ARGS,
+    },
     ToolDef {
         name: "gh_issue_draft",
         description: "Draft a GitHub issue for lazarobox itself from this conversation: an idea or goal (kind idea) or a bug report (kind bug), with a title of at most 120 characters and a description of at most 2000. Write the title and the description in English. The user must accept with y; then the Feedback form opens with the draft at the end of this turn for the user to review and send. You never send it, and this does not touch GitHub.",
@@ -1450,6 +1477,9 @@ fn parse_built_in(name: &str, args: &Value, set: FamilySet) -> Result<Call, Tool
     })?;
     if def.family == Family::Github {
         return Ok(Call::Github(github::parse(name, args, &parsed)?));
+    }
+    if def.family == Family::GithubWrite {
+        return Ok(Call::GithubWrite(github_write::parse(name, args, &parsed)?));
     }
     if def.family == Family::IssueDraft {
         return Ok(Call::IssueDraft(issue_draft::parse(&parsed)?));
@@ -3167,7 +3197,14 @@ mod tests {
             "git_reset",
             "git_run",
             "gh_pr_merge",
+            "gh_pr_close",
+            "gh_pr_edit",
+            "gh_pr_review",
             "gh_issue_create",
+            "gh_issue_close",
+            "gh_issue_edit",
+            "gh_label_create",
+            "gh_release_create",
             "gh_api",
             "gh",
         ] {
@@ -3178,7 +3215,7 @@ mod tests {
             );
             assert!(!names(&registry_with(&[], all)).contains(&name));
         }
-        // Triangulation: the four reads are there, and they are all there is.
+        // Triangulation: with Write off, the four reads are all there is.
         let listed = registry_with(&[], all);
         let github: Vec<&str> = names(&listed)
             .into_iter()

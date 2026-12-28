@@ -5,19 +5,26 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, layout::Rect, widgets::Widget};
+use ratatui::{
+    Terminal,
+    backend::TestBackend,
+    buffer::{Buffer, CellWidth},
+    layout::Rect,
+    widgets::Widget,
+};
 
 use super::chat::ChatView;
 use crate::core::ai::chat::{
     ChatState,
     approval::ApprovalAsk,
     engine::CallId,
-    review::{ARM_DELAY, BatchReview},
+    review::{ARM_DELAY, BatchReview, CommitReview, layout},
     review_view::{
         Move, ReviewView,
         testing::{coarse_of, edit_of, numbered, review_of},
     },
 };
+use crate::core::ai::tools::diff::escape;
 use crate::ui::theme::LazaroboxTheme;
 
 fn t0() -> Instant {
@@ -533,4 +540,179 @@ fn a_locked_gate_and_a_discard_name_esc_and_ctrl_c_too() {
         last,
         "n discard · ↑↓ PgUp PgDn scroll · Esc discard · Ctrl+C cancel"
     );
+}
+
+/// The rows of a review of `lines`, drawn by the real view.
+fn drawn(lines: &[String], width: u16) -> Vec<String> {
+    let review = CommitReview::new(&lines.join("\n"), None, &[], b"");
+    let height = u16::try_from(lines.len() + 20).unwrap();
+    let mut view = ReviewView::new(review.review().clone(), (width.into(), height.into()));
+    let area = Rect::new(0, 0, width, height);
+    let mut buf = Buffer::empty(area);
+    view.scroll(Move::Top, (width.into(), height.into()));
+    let keys = super::review::Keys::default();
+    super::review::render(
+        &view,
+        keys,
+        at(0),
+        None,
+        &LazaroboxTheme::default(),
+        area,
+        &mut buf,
+    );
+    (0..height)
+        .map(|y| (0..width).map(|x| buf[(x, y)].symbol()).collect::<String>())
+        .collect()
+}
+
+// The terminal draws nothing for a character with no width, and ratatui drops
+// it: each one must be written out. The table of invisible characters here is
+// the one of Unicode, not ours.
+#[test]
+fn every_character_is_drawn_or_written_out_as_its_code() {
+    use unicode_width::UnicodeWidthChar;
+    let ignorable = regex::Regex::new(r"^\p{Default_Ignorable_Code_Point}$").unwrap();
+    let all: Vec<char> = ('\0'..=char::MAX)
+        .filter(|c| !matches!(c, '\n' | '\r' | '\t'))
+        .collect();
+    for chunk in all.chunks(8 * 1000) {
+        let lines: Vec<String> = chunk
+            .chunks(8)
+            .map(|cs| cs.iter().fold("a".to_owned(), |s, c| format!("{s}{c}a")))
+            .collect();
+        let rows = drawn(&lines, 120);
+        let first = rows
+            .iter()
+            .position(|r| r.contains("commit message"))
+            .unwrap()
+            + 1;
+        for (cs, row) in chunk.chunks(8).zip(&rows[first..]) {
+            for c in cs {
+                let code = format!("<U+{:04X}>", u32::from(*c));
+                if row.contains(&code) {
+                    continue;
+                }
+                let mut buf = [0; 4];
+                assert!(row.contains(*c), "{code} is not on screen: {row:?}");
+                assert!(!ignorable.is_match(c.encode_utf8(&mut buf)), "{code}");
+                assert!(!c.is_control(), "{code}");
+                // A mark sits on the letter before it.
+                assert!(
+                    c.width() != Some(0) || row.contains(&format!("a{c}")),
+                    "{code}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_letter_takes_three_marks_and_the_rest_are_written_out() {
+    let pile = format!("a{}b", "\u{301}".repeat(100));
+    assert_eq!(escape(&pile).matches("<U+0301>").count(), 97);
+    let rows = drawn(&[pile], 100);
+    let text = rows.concat();
+    assert!(text.contains(&format!("a{}<U+0301>", "\u{301}".repeat(3))));
+}
+
+#[test]
+fn ordinary_scripts_and_emoji_stay_as_they_are() {
+    for text in [
+        "cafe\u{301} \u{1f44d}\u{1f3fd} \u{1f1ea}\u{1f1f8} \u{1f980}",
+        // Arabic with its vowel marks, Devanagari, Hangul as syllables and as
+        // the separate letters macOS writes, Thai.
+        "\u{645}\u{64f}\u{62d}\u{64e}\u{645}\u{651}\u{64e}\u{62f}",
+        "\u{915}\u{94d}\u{937}\u{947}\u{924}\u{94d}\u{930}",
+        "\u{d55c}\u{ae00} \u{1112}\u{1161}\u{11ab}",
+        "\u{e17}\u{e35}\u{e48}",
+    ] {
+        assert_eq!(escape(text), text);
+    }
+    // Joined emoji are drawn with the join written out.
+    assert_eq!(
+        escape("\u{1f468}\u{200d}\u{1f469} \u{2764}\u{fe0f}!"),
+        "\u{1f468}<U+200D>\u{1f469} \u{2764}<U+FE0F>!"
+    );
+}
+
+// A text that spells an escape cannot pass for one.
+#[test]
+fn a_literal_escape_is_told_from_a_real_one() {
+    assert_eq!(escape("<U+200B>\u{200b}"), "<U+003C>U+200B><U+200B>");
+    assert_eq!(escape("a < b <u+1> <U"), "a < b <u+1> <U");
+}
+
+#[test]
+fn a_mark_with_no_letter_before_it_is_written_out() {
+    assert_eq!(escape("\u{301}"), "<U+0301>");
+    assert_eq!(escape(" \u{301}"), " <U+0301>");
+    assert_eq!(escape("a\u{200b}\u{301}"), "a<U+200B><U+0301>");
+    assert_eq!(escape("a\u{200d}\u{301}"), "a<U+200D><U+0301>");
+    assert_eq!(escape("a\u{1161}"), "a<U+1161>");
+    assert_eq!(escape("a\u{180b}"), "a<U+180B>");
+}
+
+/// Draws every row of a review of `lines` as the real view does and compares
+/// the cells with the row: a cell the terminal does not show, or a text cut
+/// at the edge, makes them differ.
+fn assert_rows_are_drawn_whole(lines: &[String], width: u16) {
+    let review = CommitReview::new(&lines.join("\n"), None, &[], b"");
+    let rows = layout(review.review().doc(), width.into());
+    let height = u16::try_from(rows.rows().len() + 2).unwrap();
+    let size = (width.into(), height.into());
+    let view = ReviewView::new(review.review().clone(), size);
+    let area = Rect::new(0, 0, width, height);
+    let mut buf = Buffer::empty(area);
+    let keys = super::review::Keys::default();
+    let theme = LazaroboxTheme::default();
+    super::review::render(&view, keys, at(0), None, &theme, area, &mut buf);
+    for (y, row) in rows.rows().iter().enumerate() {
+        if !row.fits(width.into()) {
+            continue;
+        }
+        let (mut shown, mut x) = (String::new(), 0);
+        while x < width {
+            let cell = &buf[(x, u16::try_from(y).unwrap() + 1)];
+            shown.push_str(cell.symbol());
+            x += cell.cell_width().max(1);
+        }
+        let text = row.text_for_review_renderer_only();
+        assert_eq!(shown.trim_end(), text.trim_end(), "{width}: {text:?}");
+    }
+}
+
+// What counts as seen is what is on screen: the width a row is measured with
+// is the width ratatui draws it with, for every character and any mix.
+#[test]
+fn every_row_is_drawn_whole_for_every_character_and_any_mix() {
+    let all: Vec<char> = ('\0'..=char::MAX)
+        .filter(|c| !matches!(c, '\n' | '\r' | '\t'))
+        .collect();
+    for chunk in all.chunks(8000) {
+        let line = |cs: &[char]| cs.iter().fold("a".to_owned(), |s, c| format!("{s}{c}{c}b"));
+        let lines: Vec<String> = chunk.chunks(40).map(line).collect();
+        assert_rows_are_drawn_whole(&lines, 23);
+    }
+    // A fixed sequence of mixes, with more of the characters that join.
+    let joins: Vec<char> = "\u{ff9e}\u{ff9f}\u{ff76}\u{ff8a}\u{301}\u{3099}\u{200d}\u{fe0f}\u{1f468}\u{1f3fd}\u{1f1ea}\u{1100}\u{1161}\u{11a8}\u{915}\u{94d}\u{93f}\u{e33}\u{600}日a "
+        .chars()
+        .collect();
+    let mut seed = 1_u64;
+    let mut next = |n: usize| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        usize::try_from(seed >> 33).unwrap() % n
+    };
+    for width in [1, 2, 3, 7, 40, 80] {
+        let lines: Vec<String> = (0..200)
+            .map(|_| {
+                (0..60)
+                    .map(|_| match next(4) {
+                        0 => all[next(all.len())],
+                        _ => joins[next(joins.len())],
+                    })
+                    .collect()
+            })
+            .collect();
+        assert_rows_are_drawn_whole(&lines, width);
+    }
 }
