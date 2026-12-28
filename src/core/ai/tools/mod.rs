@@ -16,6 +16,7 @@ mod golden;
 pub mod hint;
 pub mod issue_draft;
 pub mod label;
+pub mod live;
 pub mod manifest;
 pub mod mcp;
 pub mod memory_note;

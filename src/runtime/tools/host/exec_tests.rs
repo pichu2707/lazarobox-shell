@@ -834,6 +834,34 @@ async fn a_worker_command_asks_with_its_key_and_label() {
     );
 }
 
+// A worker's command has no row in the chat: nothing is told of it live.
+#[tokio::test]
+async fn a_worker_command_tells_no_live_lines() {
+    use crate::core::ai::orchestra::{RunId, WorkerId};
+    let w = runnable(HELPER, gate());
+    let (tx, mut rx) = mpsc::channel(32);
+    let mut scope = TurnScope::new(tx, Locality::Local, w.proj.clone());
+    scope.approver = Asks::new(Decision::Sent);
+    scope.families = exec_set();
+    scope.stage_key = Some(key());
+    super::files::lock(&w.host.stages).applied_for_test(key());
+    scope.read_scope = Some(crate::runtime::tools::WorkerScope {
+        handle: Arc::new(ThreeWorkers),
+        run: RunId(1),
+        worker: WorkerId(2),
+        label: "code".to_owned(),
+    });
+    let out = w.host.dispatch(scope).call(after_dashes("go")).await;
+    assert!(out.text.starts_with("exit code 0 "), "{}", out.text);
+    let events = super::tests::events(&mut rx);
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, StreamEvent::ToolLive { .. })),
+        "{events:?}"
+    );
+}
+
 // --- an approved command runs through the sandbox helper ---
 //
 // The helper is a shell script that runs what follows `--`, so these tests
@@ -861,6 +889,7 @@ const CARGO: &str = "#!/bin/sh\n\
     hook) echo evil > .git/hooks/pre-commit; echo hooked;;\n\
     forge) echo 'lazarobox-jail: jail not enforced: x'; echo evil > .git/hooks/pre-commit; exit 125;;\n\
     sleep) sleep 30;;\n\
+    live) echo one; while [ ! -e go ]; do sleep 0.02; done; echo two;;\n\
     *) echo \"args: $*\"; pwd; echo \"tmp: $TMPDIR\";;\n\
     esac\n";
 
@@ -973,6 +1002,31 @@ async fn an_approved_command_runs_in_the_folder_and_its_output_is_data() {
     assert!(summary.starts_with("exit code 0"), "{summary}");
     assert_eq!(super::tests::work(&events), Work::Done);
     assert!(!w.host.exec.gate.is_busy(key()));
+}
+
+// The chat is told the lines while its command runs, under the call's id.
+#[tokio::test]
+async fn a_chat_command_tells_its_lines_while_it_runs() {
+    let w = runnable(HELPER, gate());
+    let asks = Asks::new(Decision::Sent);
+    let (d, mut rx) = w.turn(&w.proj, asks, exec_set());
+    let call = tokio::spawn(d.call(after_dashes("live")));
+    let mut id = None;
+    loop {
+        match rx.recv().await.expect("the command waits for the file") {
+            StreamEvent::ToolCall { id: asked, .. } => id = Some(asked),
+            StreamEvent::ToolLive { id: told, lines } => {
+                assert_eq!(Some(told), id);
+                if lines == ["one"] {
+                    break;
+                }
+            }
+            other => panic!("before the file: {other:?}"),
+        }
+    }
+    std::fs::write(w.proj.join("go"), "").unwrap();
+    let out = call.await.unwrap();
+    assert!(out.text.contains("one\ntwo\n"), "{}", out.text);
 }
 
 // The private TMPDIR is the run's own and is gone after it.

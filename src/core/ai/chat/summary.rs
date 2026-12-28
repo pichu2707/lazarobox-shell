@@ -321,6 +321,7 @@ impl ChatState {
             | StreamEvent::UsageSoFar(_)
             | StreamEvent::ExternalTools(..)
             | StreamEvent::Masked { .. }
+            | StreamEvent::ToolLive { .. }
             | StreamEvent::GithubStarted
             | StreamEvent::NoteTaken(_) => Follow::Nothing,
             StreamEvent::Delta(text) => {

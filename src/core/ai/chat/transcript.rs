@@ -11,6 +11,7 @@ use super::{
 };
 use crate::core::ai::orchestra::rounds::ROUNDS;
 use crate::core::ai::{config::Task, orchestra::worker::WorkerStatus};
+use crate::core::width::cut;
 
 /// What a transcript line is, which decides its style.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -32,6 +33,11 @@ pub enum LineKind {
     Tool,
     /// The result row of a tool call that failed or was denied.
     ToolAlert,
+    /// `running` under the call of a command that runs; its seconds are
+    /// drawn after it.
+    Running,
+    /// A line a running command printed.
+    Live,
     /// The line under the last shell block that names the run binding. It is
     /// drawn, never stored, yanked or sent.
     Hint,
@@ -77,6 +83,10 @@ pub const GUTTER: &str = "┊ ";
 pub const USER_PREFIX: &str = "› ";
 /// In front of the first row of a tool call.
 pub const TOOL_PREFIX: &str = "» ";
+/// What a running command shows under its call.
+pub const RUNNING: &str = "running";
+/// In front of every line a running command printed.
+pub const LIVE_PREFIX: &str = "  ┊ ";
 /// In front of a system line.
 pub const SYSTEM_PREFIX: &str = "• ";
 /// In front of the first row of a queued text.
@@ -289,6 +299,19 @@ fn entry_rows(entry: &Entry, width: usize, marks: Marks, out: &mut Vec<Line>) {
                 call.trim_end(),
                 width,
             );
+            if let Some(live) = row.live() {
+                push_wrapped(out, LineKind::Running, "  ", "    ", RUNNING, width);
+                for line in &live.lines {
+                    // Cut, not wrapped: the row keeps its height.
+                    let room = width.saturating_sub(text_width(LIVE_PREFIX)).max(1);
+                    out.push(Line {
+                        kind: LineKind::Live,
+                        text: format!("{LIVE_PREFIX}{}", cut(&expand_tabs(line), room)),
+                        lead: text_width(LIVE_PREFIX),
+                        wrap: Wrap::End,
+                    });
+                }
+            }
             if let Some((status, summary)) = row.result() {
                 let kind = match status {
                     ToolStatus::Ok => LineKind::Tool,
@@ -542,6 +565,13 @@ pub struct LineCache(RefCell<Option<CachedLines>>);
 type CachedLines = ((usize, u64, bool), Arc<Vec<Line>>);
 
 impl LineCache {
+    /// The width and lines last built: what is on screen.
+    pub(super) fn shown(&self) -> Option<(usize, Arc<Vec<Line>>)> {
+        let slot = self.0.borrow();
+        let ((width, ..), lines) = slot.as_ref()?;
+        Some((*width, Arc::clone(lines)))
+    }
+
     pub fn get(&self, chat: &ChatState, width: usize) -> Arc<Vec<Line>> {
         let key = (width, chat.generation(), chat.folded);
         let mut slot = self.0.borrow_mut();
