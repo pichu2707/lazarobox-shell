@@ -774,7 +774,7 @@ impl App {
         }
         let call = (slot.chat, slot.turn, slot.call);
         pty.run = None;
-        let found = sanitize::clean(&self.home_label(found));
+        let found = sanitize::visible(&self.home_label(found));
         let line = format!("the new shell is in {found}, not in the folder shown");
         self.run_not_made_saying(call, MOVED_FOLDER, &line)
     }

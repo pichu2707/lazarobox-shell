@@ -11,7 +11,7 @@ use super::{
     ledger::{REASON_BYTES, cut, one_line as plain_line},
     review::{Assessment, Source},
 };
-use crate::core::ai::{chat::approval::ApprovalAsk, tools::label};
+use crate::core::ai::{chat::approval::ApprovalAsk, sanitize::visible, tools::label};
 
 /// The findings kept per lens; the rest are only counted.
 pub const MAX_FINDINGS: usize = 12;
@@ -1150,7 +1150,7 @@ pub fn consent_ask(
     let mut paths: Vec<String> = changes
         .iter()
         .take(SHOWN_PATHS)
-        .map(|change| one_line(&change.path))
+        .map(|change| one_line(&visible(&change.path)))
         .collect();
     let more = changes.len().saturating_sub(SHOWN_PATHS);
     if more > 0 {

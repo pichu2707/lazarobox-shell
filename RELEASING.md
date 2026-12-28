@@ -68,7 +68,9 @@ runners are scarce in the Madrid afternoon and evening. The release
 (`.github/scripts/release-gate.sh`, tested in CI) needs both of these for the
 very commit it releases, on `main`:
 
-- a `ci.yml` push run: both Linux jobs, MSRV and remote git on git 2.32;
+- a `ci.yml` push run: both Linux jobs, MSRV, remote git on git 2.32 and the
+  Linux namespace tests (the only job where the containment of `run_command`
+  really runs: the other Linux jobs skip those tests);
 - a `macos.yml` run, nightly or started by hand: macOS arm64 and Intel.
 
 A missing, failed, cancelled, skipped or unfinished job stops the release with

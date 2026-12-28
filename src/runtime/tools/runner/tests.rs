@@ -1055,3 +1055,199 @@ async fn streaming_a_sink_that_fails_ends_the_run_with_its_error() {
     .await;
     assert!(failed.is_err_and(|e| e.to_string().contains("disk full")));
 }
+
+fn contained(helper: &Path) -> Option<Uncontained> {
+    containment(helper, &JailSpec::default(), &[], Path::new("/"))
+}
+
+// A helper script that says `$1` for the whole containment and `$2` for the
+// bare one.
+fn saying(fx: &Fixture, name: &str, command: &str, bare: &str) -> PathBuf {
+    let say = |word: &str| {
+        if word.is_empty() {
+            "exit 0".to_owned()
+        } else {
+            format!("echo 'lazarobox-jail: jail not enforced: {word}' >&2; exit 125")
+        }
+    };
+    let helper = fx.root.join(name);
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in *'--contain trial'*) {} ;; *) {} ;; esac\n",
+        say(bare),
+        say(command)
+    );
+    crate::runtime::test_script::write_executable(&helper, &script);
+    helper
+}
+
+// What the probe runs is the system's `true`: whatever it resolves to there,
+// it is granted, so a system's layout is never taken for a refusal.
+#[test]
+fn the_containment_probe_grants_the_program_it_runs() {
+    let fx = fixture();
+    let seen = fx.root.join("probe-args");
+    let helper = fx.root.join("records");
+    let script = format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", seen.display());
+    crate::runtime::test_script::write_executable(&helper, &script);
+    contained(&helper);
+    let args = std::fs::read_to_string(&seen).unwrap();
+    let program = std::fs::canonicalize("/bin/true").unwrap();
+    let program = program.to_str().unwrap();
+    assert!(args.contains(&format!("--rx\n{program}\n")), "{args}");
+}
+
+#[test]
+fn the_containment_probe_tells_a_refusal_from_a_failure() {
+    let fx = fixture();
+    assert_eq!(contained(&fx.helper), None);
+    let refused = |why: &str| Some(Uncontained::Refused(why.to_owned()));
+    let failed = |why: &str| Some(Uncontained::Failed(why.to_owned()));
+    for (name, command, bare, want) in [
+        ("denied", "system: no userns", "", refused("no userns")),
+        (
+            "full",
+            "busy: limit",
+            "",
+            failed(
+                "a limit of this system was reached; if it keeps happening, run it in a pane (limit)",
+            ),
+        ),
+        ("ours", "setup: a cover", "", failed("a cover")),
+        ("both", "setup: proc", "setup: proc", failed("proc")),
+        (
+            "bare-denied",
+            "setup: proc",
+            "system: mount",
+            refused("proc"),
+        ),
+        ("bare-full", "setup: proc", "busy: limit", failed("proc")),
+        (
+            "unworded",
+            "no user namespace",
+            "",
+            failed("no user namespace"),
+        ),
+    ] {
+        let helper = saying(&fx, name, command, bare);
+        assert_eq!(contained(&helper), want, "{name}");
+    }
+    let says = |name: &str, script: &str| {
+        let helper = fx.root.join(name);
+        crate::runtime::test_script::write_executable(&helper, script);
+        contained(&helper)
+    };
+    for (name, script) in [
+        ("silent", "#!/bin/sh\nexit 1\n"),
+        ("garbled", "#!/bin/sh\necho 'system: x' >&2\nexit 125\n"),
+    ] {
+        let said = says(name, script);
+        assert!(
+            matches!(said, Some(Uncontained::Failed(_))),
+            "{name}: {said:?}"
+        );
+    }
+    let missing = contained(&fx.root.join("missing"));
+    assert!(matches!(missing, Some(Uncontained::Failed(_))));
+}
+
+// The helper is started in the command's folder, never in lazarobox's own,
+// which the cover may take.
+#[test]
+fn the_probe_starts_in_the_command_s_folder_with_its_environment() {
+    let fx = fixture();
+    let echo = fx.root.join("echo-place");
+    crate::runtime::test_script::write_executable(
+        &echo,
+        "#!/bin/sh\necho \"lazarobox-jail: jail not enforced: system: $PWD $MARK\" >&2\nexit 125\n",
+    );
+    let cwd = std::fs::canonicalize(&fx.root).unwrap();
+    let env = [("MARK".into(), "here".into())];
+    let said = containment(&echo, &JailSpec::default(), &env, &cwd);
+    let want = format!("{} here", cwd.display());
+    assert_eq!(said, Some(Uncontained::Refused(want)));
+}
+
+// The user's `~/.gitconfig` is not granted, and git dies on a config it cannot
+// read: a test that makes its own repository would fail.
+#[tokio::test]
+async fn a_run_reads_no_global_git_config() {
+    let fx = fixture();
+    let job = fx.job(Program::Cargo, "echo \"global=$GIT_CONFIG_GLOBAL\"");
+    let parent = |_: &str| None;
+    let done = run_jailed(job, &parent).await.unwrap().done;
+    let text = done.capture.text();
+    assert!(text.ends_with("global=/dev/null\n"), "{text}");
+}
+
+#[test]
+fn a_probe_that_hangs_ends_and_says_so() {
+    let fx = fixture();
+    let hanging = fx.root.join("hanging");
+    std::fs::write(&hanging, "#!/bin/sh\nexec sleep 30\n").unwrap();
+    let run = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&hanging, run).unwrap();
+    let started = std::time::Instant::now();
+    let spec = JailSpec::default();
+    let why = containment_within(
+        &hanging,
+        &spec,
+        &[],
+        Path::new("/"),
+        Duration::from_millis(300),
+    );
+    assert!(
+        matches!(&why, Some(Uncontained::Failed(why)) if why.contains("took too long")),
+        "{why:?}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn a_probe_that_was_only_slow_once_is_tried_again() {
+    let fx = fixture();
+    let once = fx.root.join("slow-once");
+    let mark = fx.root.join("was-slow");
+    let script = format!(
+        "#!/bin/sh\nif [ ! -e '{m}' ]; then : > '{m}'; exec sleep 30; fi\nexit 0\n",
+        m = mark.display()
+    );
+    crate::runtime::test_script::write_executable(&once, &script);
+    let spec = JailSpec::default();
+    let said = containment_within(
+        &once,
+        &spec,
+        &[],
+        Path::new("/"),
+        Duration::from_millis(500),
+    );
+    assert_eq!(said, None);
+}
+
+#[tokio::test]
+async fn hook_installers_are_told_to_stand_down_only_under_the_lock() {
+    for locked in [true, false] {
+        let fx = fixture();
+        let script =
+            "echo \"$HUSKY $SKIP_INSTALL_SIMPLE_GIT_HOOKS $CARGO_HUSKY_DONT_INSTALL_HOOKS\"";
+        let mut job = fx.job(Program::Cargo, script);
+        if locked {
+            job.spec.locked = vec![fx.root.join("project")];
+        }
+        let done = run_jailed(job, &|_: &str| None).await.unwrap().done;
+        let said = done.capture.text();
+        let want = if locked { "0 1 1\n" } else { "  \n" };
+        assert!(said.ends_with(want), "{said}");
+    }
+}
+
+// Without Landlock's abstract socket scope (ABI 6) the mount namespace cannot
+// close them, and the prompt has to say so.
+#[test]
+fn a_system_without_the_abstract_scope_is_said() {
+    let with = |abi| crate::core::ai::jail::support_from_abi(abi);
+    let said = abstract_note(with(4)).unwrap();
+    assert!(said.contains("abstract sockets"), "{said}");
+    assert!(said.contains("type into your windows"), "{said}");
+    assert_eq!(abstract_note(with(6)), None);
+    assert_eq!(abstract_note(with(7)), None);
+}

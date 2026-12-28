@@ -264,6 +264,13 @@ pub fn launch(policy: JailPolicy, support: JailSupport) -> Launch {
     }
 }
 
+/// The word the helper puts after the marker when the containment could not be
+/// set up: the system denied a step, a limit of the moment was reached, or
+/// anything else. A reason with none of them is a failure too.
+pub const SYSTEM_WORD: &str = "system: ";
+pub const BUSY_WORD: &str = "busy: ";
+pub const SETUP_WORD: &str = "setup: ";
+
 /// The fixed texts `parse_args` fails with. The helper prints them after the
 /// marker, so they are on the [`known_helper_reason`] whitelist.
 const ARG_NO_SEPARATOR: &str = "missing `--`";
@@ -277,7 +284,8 @@ const ARG_BAD_NET_BIND: &str = "--net-bind takes only `open` or `ephemeral`";
 const ARG_BAD_RLIMITS: &str = "--rlimits takes only `toolchain`";
 const ARG_BAD_ARG0: &str = "--arg0 takes a plain name";
 const ARG_BAD_PROC: &str = "--proc takes only `private`";
-const ARG_REASONS: [&str; 11] = [
+const ARG_BAD_CONTAIN: &str = "--contain only takes \"command\"";
+const ARG_REASONS: [&str; 12] = [
     ARG_NO_SEPARATOR,
     ARG_NO_VALUE,
     ARG_BAD_ABI,
@@ -289,6 +297,7 @@ const ARG_REASONS: [&str; 11] = [
     ARG_BAD_RLIMITS,
     ARG_BAD_ARG0,
     ARG_BAD_PROC,
+    ARG_BAD_CONTAIN,
 ];
 
 /// The macOS helper's other fixed texts (`runtime::jail::seatbelt`).
@@ -1218,6 +1227,20 @@ pub struct JailSpec {
     /// can name only the parent's. Seatbelt has no such rule: the renderer
     /// refuses a spec that asks.
     pub private_proc: bool,
+    /// Linux: the run of a command is contained in its own user, mount and PID
+    /// namespaces, with a fresh `/proc` and an init that reaps: nothing it
+    /// starts outlives it. Seatbelt has no such rule and refuses it.
+    pub contain: bool,
+    /// Only try the namespaces and one empty mount, then run: what tells a
+    /// system that refuses from a setup that fails.
+    pub trial: bool,
+    /// The user's home, covered by the containment; the helper's `HOME` when
+    /// absent.
+    pub home: Option<PathBuf>,
+    /// Paths mounted read-only over themselves (the project's `.git`), so they
+    /// cannot be written, moved or unmounted even inside the `rwx` root. Only
+    /// with [`contain`](Self::contain): the helper refuses one without it.
+    pub locked: Vec<PathBuf>,
 }
 
 /// Whether the jailed program may listen on TCP (Landlock ABI 4+; below that
@@ -1653,11 +1676,15 @@ impl JailArgs {
             ("--ro-file", &self.spec.ro_files),
             ("--rw-file", &self.spec.rw_files),
             ("--rw-except", &self.spec.rw_except),
+            ("--lock", &self.spec.locked),
         ];
         for (flag, paths) in lists {
             for path in paths {
                 out.extend([OsString::from(flag), path.clone().into_os_string()]);
             }
+        }
+        if let Some(home) = &self.spec.home {
+            out.extend([OsString::from("--home"), home.clone().into_os_string()]);
         }
         match self.spec.net_bind {
             NetBind::Closed => {}
@@ -1671,6 +1698,10 @@ impl JailArgs {
         }
         if self.spec.private_proc {
             out.extend([OsString::from("--proc"), OsString::from("private")]);
+        }
+        if self.spec.contain {
+            let how = if self.spec.trial { "trial" } else { "command" };
+            out.extend([OsString::from("--contain"), OsString::from(how)]);
         }
         out.extend([OsString::from("--"), self.program.clone().into_os_string()]);
         out.extend(self.argv.iter().cloned());
@@ -1719,6 +1750,22 @@ pub fn parse_args(args: &[OsString]) -> Result<JailArgs, ArgError> {
             }
             continue;
         }
+        if flag == "--home" {
+            let home = PathBuf::from(value);
+            if !home.is_absolute() {
+                return Err(ArgError(ARG_RELATIVE_RULE));
+            }
+            spec.home = Some(home);
+            continue;
+        }
+        if flag == "--contain" {
+            match value.to_str() {
+                Some("command") => spec.contain = true,
+                Some("trial") => (spec.contain, spec.trial) = (true, true),
+                _ => return Err(ArgError(ARG_BAD_CONTAIN)),
+            }
+            continue;
+        }
         if flag == "--rlimits" {
             match value.to_str() {
                 Some("toolchain") => spec.rlimits = Rlimits::Toolchain,
@@ -1734,6 +1781,7 @@ pub fn parse_args(args: &[OsString]) -> Result<JailArgs, ArgError> {
             Some("--ro-file") => &mut spec.ro_files,
             Some("--rw-file") => &mut spec.rw_files,
             Some("--rw-except") => &mut spec.rw_except,
+            Some("--lock") => &mut spec.locked,
             _ => return Err(ArgError(ARG_UNKNOWN_FLAG)),
         };
         let path = PathBuf::from(value);

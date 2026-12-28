@@ -15,6 +15,8 @@ use crate::core::ai::jail::{
 
 #[cfg(any(target_os = "macos", test))]
 mod seatbelt;
+#[cfg(target_os = "linux")]
+mod sockets;
 #[cfg(target_os = "macos")]
 pub use seatbelt::Diag;
 
@@ -102,6 +104,41 @@ fn report(status: Option<libc::c_int>, line: &str) {
     unsafe { libc::write(fd, line.as_ptr().cast(), line.len()) };
 }
 
+/// The system's words for "read-only file system" in `locale`, as a program
+/// running in it prints them; `None` when the locale is not installed.
+#[cfg(target_os = "linux")]
+pub fn read_only_text(locale: &str) -> Option<String> {
+    let name = std::ffi::CString::new(locale).ok()?;
+    let mut said = [0 as libc::c_char; 128];
+    // SAFETY: a NUL-terminated name and no base locale. `uselocale` changes
+    // this thread's locale only, and the old one is back before the new one is
+    // freed. `strerror_r` writes within the length given.
+    unsafe {
+        let loaded = libc::newlocale(libc::LC_ALL_MASK, name.as_ptr(), std::ptr::null_mut());
+        if loaded.is_null() {
+            return None;
+        }
+        let before = libc::uselocale(loaded);
+        let done = libc::strerror_r(libc::EROFS, said.as_mut_ptr(), said.len());
+        libc::uselocale(before);
+        libc::freelocale(loaded);
+        if done != 0 {
+            return None;
+        }
+        Some(
+            std::ffi::CStr::from_ptr(said.as_ptr())
+                .to_string_lossy()
+                .into_owned(),
+        )
+    }
+}
+
+/// Only the Linux jail mounts anything read-only.
+#[cfg(not(target_os = "linux"))]
+pub fn read_only_text(_: &str) -> Option<String> {
+    None
+}
+
 /// Why the helper did not run the program.
 #[derive(Debug)]
 enum Failure {
@@ -116,8 +153,10 @@ enum Failure {
 #[cfg(target_os = "linux")]
 mod imp {
     use std::convert::Infallible;
-    use std::ffi::OsString;
+    use std::ffi::{CStr, CString, OsString};
     use std::fs;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
     use std::os::unix::process::CommandExt;
     use std::path::{Path, PathBuf};
     use std::process::Command;
@@ -128,6 +167,7 @@ mod imp {
     };
 
     use super::Failure;
+    use crate::core::ai::jail::{BUSY_WORD, SETUP_WORD, SYSTEM_WORD};
     use crate::core::ai::jail::{
         JailArgs, JailSpec, Limit, MIN_ABI, NetBind, Os, RLIMIT_REASON, RWX_REASON, parse_args,
         support_from_abi,
@@ -169,6 +209,11 @@ mod imp {
         if let JailSupport::Unavailable(off) = support_from_abi(abi) {
             return Err(Failure::NotEnforced(off.text()));
         }
+        if !job.spec.locked.is_empty() && !job.spec.contain {
+            return Err(Failure::NotEnforced(
+                "a locked path needs the command containment".to_owned(),
+            ));
+        }
         check_rwx(&job.spec).map_err(|_| Failure::NotEnforced(RWX_REASON.to_owned()))?;
         set_limits(&job.spec).map_err(Failure::NotEnforced)?;
         let need = job.spec.min_landlock_abi();
@@ -178,53 +223,147 @@ mod imp {
                  this kernel has ABI {abi}"
             )));
         }
-        if job.spec.private_proc {
+        if job.spec.contain {
+            contain(&job.spec).map_err(Failure::NotEnforced)?;
+        } else if job.spec.private_proc {
             private_proc().map_err(Failure::NotEnforced)?;
         }
         enforce(&job.spec, abi).map_err(Failure::NotEnforced)?;
+        if job.spec.contain {
+            keep_to_itself().map_err(Failure::NotEnforced)?;
+        }
         launch(&job)
+    }
+
+    /// Every descriptor above the standard three closes when the program
+    /// starts: one left open by whoever started lazarobox could be a socket or
+    /// a file the rules never granted.
+    fn keep_to_itself() -> Result<(), String> {
+        /// `CLOSE_RANGE_CLOEXEC`: mark them, so the helper's own stay usable.
+        const MARK: libc::c_uint = 4;
+        // SAFETY: plain numbers; the call only changes descriptor flags.
+        let done = unsafe { libc::syscall(libc::SYS_close_range, 3, libc::c_uint::MAX, MARK) };
+        if done != 0 {
+            let error = std::io::Error::last_os_error();
+            return Err(format!("close_range: {error}"));
+        }
+        Ok(())
     }
 
     /// Puts the rest of this process in its own PID namespace with a fresh
     /// `/proc`, so nothing it runs can see or read another process of the
-    /// host. The helper stays outside as a parent that waits, forwards
-    /// SIGTERM, SIGINT and SIGHUP, and relays the exit status; the child is
-    /// PID 1 of the namespace and goes on. It never returns in the parent. The
-    /// user namespace maps the user to itself (not to root), so the program
-    /// that is exec'd later keeps no capability: a helper run as root is
-    /// refused, since the identity map would keep its capabilities inside the
-    /// namespace. A failure here is a `NotEnforced`: no program starts.
+    /// host. A failure here is a `NotEnforced`: no program starts.
     fn private_proc() -> Result<(), String> {
         let fail = |what: &str| format!("a private /proc could not be set up: {what}");
+        // `subset=pid` (Linux 5.8) leaves out the host-wide files (`/proc/sys`,
+        // `cmdline`, `modules`, `sysvipc`, `locks`, `cpuinfo`, `meminfo`,
+        // `stat`): only the namespace's own processes remain.
+        own_namespace(Some(c"subset=pid"), None).map_err(|e| fail(worded(&e).1))
+    }
+
+    /// The containment of a command: the namespaces of [`private_proc`] with a
+    /// whole `/proc` of this namespace, because build tools read `cpuinfo` and
+    /// `stat` there. What the program may read of it is still only what the
+    /// rules grant.
+    fn contain(spec: &JailSpec) -> Result<(), String> {
+        own_namespace(None, Some(spec)).map_err(|what| {
+            let (word, what) = worded(&what);
+            format!("{word}{what}")
+        })
+    }
+
+    /// The word a reason of the containment starts with, and the rest.
+    fn worded(reason: &str) -> (&'static str, &str) {
+        [SYSTEM_WORD, BUSY_WORD]
+            .into_iter()
+            .find_map(|word| Some((word, reason.strip_prefix(word)?)))
+            .unwrap_or((SETUP_WORD, reason))
+    }
+
+    /// User, mount and PID namespaces with a new `/proc`, and a PID 1 that is
+    /// this helper and never runs other code: it reaps, relays signals and
+    /// ends as the program ends. It returns in the child of that PID 1, so the
+    /// program is not an init and cannot take itself out of the namespace.
+    /// When the program ends, or the helper is killed, the PID 1 ends and the
+    /// kernel kills everything left in the namespace.
+    fn own_namespace(data: Option<&CStr>, command: Option<&JailSpec>) -> Result<(), String> {
+        // The program's wait status, told by the PID 1: it cannot end by a
+        // signal itself, so its own exit cannot carry one.
+        let [read, write] = pipe()?;
+        enter_namespaces(read, write)?;
+        mount_proc(data).map_err(|e| denied("proc (a private one needs Linux 5.8)", &e))?;
+        if command.is_some() {
+            trial_mount()?;
+        }
+        if let Some(spec) = command.filter(|spec| !spec.trial) {
+            super::sockets::hide(spec)?;
+            let locked = &spec.locked;
+            if !locked.is_empty() {
+                let cwd = std::env::current_dir().map_err(|e| format!("working directory: {e}"))?;
+                for folder in pinned(&spec.rwx, locked) {
+                    pin(&folder).map_err(|e| format!("{e} ({})", folder.display()))?;
+                }
+                for path in locked {
+                    lock(path).map_err(|e| format!("{e} ({})", path.display()))?;
+                }
+                // Entered again: a folder mounted on the way there is another one.
+                std::env::set_current_dir(&cwd).map_err(|e| format!("{e} ({})", cwd.display()))?;
+            }
+        }
+        // SAFETY: the process has one thread, so the child may go on freely.
+        match unsafe { libc::fork() } {
+            -1 => Err(denied("fork", &std::io::Error::last_os_error())),
+            0 => Ok(()),
+            program => relay_exit(program, Relay::Tell(write)),
+        }
+    }
+
+    fn pipe() -> Result<[libc::c_int; 2], String> {
+        let mut ends = [0 as libc::c_int; 2];
+        // SAFETY: `ends` has room for the two descriptors.
+        if unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+            return Err(denied("pipe", &std::io::Error::last_os_error()));
+        }
+        Ok(ends)
+    }
+
+    /// User, mount and PID namespaces, then a fork: this returns in the PID 1
+    /// of the new namespace, with `/` private. The parent never returns: it
+    /// ends with the status read from `read`, else with the child's. The user
+    /// namespace maps the user to itself (not to root), so the program that is
+    /// exec'd later keeps no capability: a helper run as root is refused,
+    /// since the identity map would keep its capabilities inside the
+    /// namespace.
+    fn enter_namespaces(read: libc::c_int, write: libc::c_int) -> Result<(), String> {
         // SAFETY: plain syscalls; the helper is single-threaded here.
         let (uid, gid, real_uid) = unsafe { (libc::geteuid(), libc::getegid(), libc::getuid()) };
         if uid == 0 || real_uid == 0 {
-            return Err(fail("refused for root, whose capabilities would be kept"));
+            return Err(format!(
+                "{SYSTEM_WORD}refused for root, whose capabilities would be kept"
+            ));
         }
         // The parent's end stays open while it lives: the child sees the pipe
         // hang up when the parent is gone, which `PR_SET_PDEATHSIG` alone
         // cannot tell for a parent that died before the call.
-        let mut ends = [0 as libc::c_int; 2];
-        // SAFETY: `ends` has room for the two descriptors.
-        if unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
-            return Err(fail("pipe"));
-        }
+        let ends = pipe()?;
         let flags = libc::CLONE_NEWUSER | libc::CLONE_NEWNS | libc::CLONE_NEWPID;
         // SAFETY: `unshare` takes only flags.
         if unsafe { libc::unshare(flags) } != 0 {
-            let e = std::io::Error::last_os_error();
-            return Err(fail(&format!("no user namespace ({e})")));
+            return Err(denied(
+                "no user namespace",
+                &std::io::Error::last_os_error(),
+            ));
         }
         for (file, text) in [
             ("/proc/self/setgroups", "deny".to_owned()),
             ("/proc/self/uid_map", format!("{uid} {uid} 1")),
             ("/proc/self/gid_map", format!("{gid} {gid} 1")),
         ] {
-            fs::write(file, text).map_err(|e| fail(&format!("{file}: {e}")))?;
+            fs::write(file, text).map_err(|e| denied(file, &e))?;
         }
         // SAFETY: the process has one thread, so the child may go on freely.
         match unsafe { libc::fork() } {
-            -1 => Err(fail("fork")),
+            -1 => Err(denied("fork", &std::io::Error::last_os_error())),
             0 => {
                 // SAFETY: plain values and descriptors this process owns.
                 unsafe {
@@ -238,12 +377,14 @@ mod imp {
                 }
                 // SAFETY: closes the descriptor this process owns.
                 unsafe { libc::close(ends[0]) };
-                mount_proc().map_err(|e| fail(&e))
+                private_root()
             }
             child => {
                 // SAFETY: closes the descriptor this process owns.
                 unsafe { libc::close(ends[0]) };
-                relay_exit(child)
+                // SAFETY: closes the descriptor this process owns.
+                unsafe { libc::close(write) };
+                relay_exit(child, Relay::Hear(read))
             }
         }
     }
@@ -260,40 +401,171 @@ mod imp {
         got > 0 && poll.revents & libc::POLLHUP != 0
     }
 
-    /// Mounts a new `/proc` of this namespace, in a mount namespace nobody
-    /// shares. `subset=pid` (Linux 5.8) leaves out the host-wide files
-    /// (`/proc/sys`, `cmdline`, `modules`, `sysvipc`, `locks`, `cpuinfo`,
-    /// `meminfo`, `stat`): only the namespace's own processes remain.
-    fn mount_proc() -> Result<(), String> {
-        let none = std::ptr::null::<libc::c_char>();
-        // SAFETY: the strings are NUL-terminated literals.
-        let private = unsafe {
-            libc::mount(
-                none,
-                c"/".as_ptr(),
-                none,
-                libc::MS_REC | libc::MS_PRIVATE,
-                std::ptr::null(),
-            )
+    /// No mount made here reaches the host, and none of the host's arrives.
+    fn private_root() -> Result<(), String> {
+        mount(None, c"/", None, libc::MS_REC | libc::MS_PRIVATE, None)
+            .map_err(|e| denied("mount", &e))
+    }
+
+    /// A step's error, with the word that says whose fault it is.
+    fn denied(step: &str, error: &std::io::Error) -> String {
+        let allowed = || {
+            let most = fs::read_to_string("/proc/sys/user/max_user_namespaces");
+            most.is_ok_and(|most| most.trim() != "0")
         };
-        if private != 0 {
-            return Err(format!("mount: {}", std::io::Error::last_os_error()));
+        let word = denial_word(error.raw_os_error(), allowed);
+        format!("{word}{step}: {error}")
+    }
+
+    /// The system refuses when it answers with a permission or a missing or
+    /// unknown call. A full limit is its refusal only where it allows no
+    /// namespace at all. Any other error is ours.
+    pub(super) fn denial_word(code: Option<i32>, allowed: impl FnOnce() -> bool) -> &'static str {
+        match code {
+            Some(libc::EPERM | libc::EACCES | libc::ENOSYS | libc::EINVAL) => SYSTEM_WORD,
+            Some(libc::ENOSPC | libc::EAGAIN) => {
+                if allowed() {
+                    BUSY_WORD
+                } else {
+                    SYSTEM_WORD
+                }
+            }
+            _ => "",
         }
-        // SAFETY: as above; the data is a NUL-terminated literal.
-        let proc = unsafe {
+    }
+
+    /// Mounts and takes off an empty folder: a system that lets the namespaces
+    /// be made may still deny mounting in them (AppArmor does).
+    fn trial_mount() -> Result<(), String> {
+        let flags = libc::MS_NOSUID | libc::MS_NODEV;
+        mount(Some(c"tmpfs"), c"/tmp", Some(c"tmpfs"), flags, None)
+            .map_err(|e| denied("tmpfs", &e))?;
+        // SAFETY: a NUL-terminated name and no flags.
+        if unsafe { libc::umount2(c"/tmp".as_ptr(), 0) } != 0 {
+            let error = std::io::Error::last_os_error();
+            return Err(format!("unmounting the trial tmpfs: {error}"));
+        }
+        Ok(())
+    }
+
+    /// Mounts a new `/proc` of this PID namespace over the old one.
+    fn mount_proc(data: Option<&CStr>) -> std::io::Result<()> {
+        let flags = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
+        mount(Some(c"proc"), c"/proc", Some(c"proc"), flags, data)
+    }
+
+    /// The folders between a root and a locked path below it: each could be
+    /// renamed and another put there, with what git outside would then run.
+    fn pinned(roots: &[PathBuf], locked: &[PathBuf]) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = locked
+            .iter()
+            .flat_map(|path| {
+                path.ancestors().skip(1).filter(|folder| {
+                    roots
+                        .iter()
+                        .any(|root| folder.starts_with(root) && *folder != root)
+                        // What is in a read-only place cannot be renamed.
+                        && !locked.iter().any(|done| folder.starts_with(done))
+                })
+            })
+            .map(Path::to_path_buf)
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// The descriptor and `/proc` name of `path`, checked to be the path
+    /// itself: no link is followed, in it or at its end.
+    fn held(path: &Path) -> Result<(fs::File, CString), String> {
+        let io = |e: std::io::Error| e.to_string();
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+            .open(path)
+            .map_err(io)?;
+        let name = format!("/proc/self/fd/{}", file.as_raw_fd());
+        // The kernel's name of what was opened: another one means a link was
+        // on the way.
+        if fs::read_link(&name).map_err(io)? != path {
+            return Err("a link, or a path through one".to_owned());
+        }
+        if file.metadata().map_err(io)?.file_type().is_symlink() {
+            return Err("a link".to_owned());
+        }
+        Ok((file, CString::new(name).map_err(|e| e.to_string())?))
+    }
+
+    /// Mounts `path` over itself, as writable as it was: a mount point cannot
+    /// be renamed or removed. What is mounted below it comes along.
+    fn pin(path: &Path) -> Result<(), String> {
+        let (_held, name) = held(path)?;
+        let flags = libc::MS_BIND | libc::MS_REC;
+        mount(Some(&name), &name, None, flags, None).map_err(|e| e.to_string())
+    }
+
+    /// Mounts `path` read-only over itself: its files cannot be written, and
+    /// being a mount point it cannot be moved or removed either. No link is
+    /// followed: the descriptor that is checked is the one that is mounted.
+    fn lock(path: &Path) -> Result<(), String> {
+        let io = |e: std::io::Error| e.to_string();
+        let (_below, name) = held(path)?;
+        mount(Some(&name), &name, None, libc::MS_BIND, None).map_err(io)?;
+        // Opened again: the descriptor above still names what is underneath.
+        let (_above, name) = held(path)?;
+        // SAFETY: `statvfs` is plain data; the call fills it or fails.
+        let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+        // SAFETY: a NUL-terminated name and a valid struct.
+        if unsafe { libc::statvfs(name.as_ptr(), &mut stat) } != 0 {
+            return Err(io(std::io::Error::last_os_error()));
+        }
+        let flags = libc::MS_REMOUNT | libc::MS_BIND | libc::MS_RDONLY | kept_flags(stat.f_flag);
+        mount(None, &name, None, flags, None).map_err(|e| format!("read-only remount: {e}"))
+    }
+
+    /// The mount flags the source already has, from its `statvfs` flags: an
+    /// unprivileged remount may not drop them, and dropping one would weaken
+    /// the mount.
+    pub(super) fn kept_flags(has: libc::c_ulong) -> libc::c_ulong {
+        [
+            (libc::ST_NOSUID, libc::MS_NOSUID),
+            (libc::ST_NODEV, libc::MS_NODEV),
+            (libc::ST_NOEXEC, libc::MS_NOEXEC),
+            (libc::ST_NOATIME, libc::MS_NOATIME),
+            (libc::ST_NODIRATIME, libc::MS_NODIRATIME),
+            (libc::ST_RELATIME, libc::MS_RELATIME),
+        ]
+        .into_iter()
+        .filter(|(st, _)| has & st != 0)
+        .fold(0, |all, (_, ms)| all | ms)
+    }
+
+    pub(super) fn cstring(path: &Path) -> Result<CString, String> {
+        use std::os::unix::ffi::OsStrExt;
+        CString::new(path.as_os_str().as_bytes()).map_err(|e| e.to_string())
+    }
+
+    pub(super) fn mount(
+        source: Option<&CStr>,
+        target: &CStr,
+        kind: Option<&CStr>,
+        flags: libc::c_ulong,
+        data: Option<&CStr>,
+    ) -> std::io::Result<()> {
+        let text = |s: Option<&CStr>| s.map_or(std::ptr::null(), CStr::as_ptr);
+        // SAFETY: every pointer is null or a NUL-terminated string that lives
+        // for the call.
+        let done = unsafe {
             libc::mount(
-                c"proc".as_ptr(),
-                c"/proc".as_ptr(),
-                c"proc".as_ptr(),
-                libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
-                c"subset=pid".as_ptr().cast(),
+                text(source),
+                target.as_ptr(),
+                text(kind),
+                flags,
+                text(data).cast(),
             )
         };
-        if proc != 0 {
-            return Err(format!(
-                "proc (subset=pid needs Linux 5.8): {}",
-                std::io::Error::last_os_error()
-            ));
+        if done != 0 {
+            return Err(std::io::Error::last_os_error());
         }
         Ok(())
     }
@@ -326,10 +598,18 @@ mod imp {
         }
     }
 
-    /// Waits for the namespace's PID 1 and ends as it ended: its exit code, or
-    /// the same signal. Forwards SIGTERM, SIGINT and SIGHUP meanwhile. Never
-    /// returns.
-    fn relay_exit(child: libc::pid_t) -> ! {
+    /// Where the status a waiting process ends with comes from, or goes.
+    enum Relay {
+        /// What the child wrote here, else the child's own.
+        Hear(libc::c_int),
+        /// A PID 1: the child's is written here for its parent to end with.
+        Tell(libc::c_int),
+    }
+
+    /// Waits for `child` and ends as it ended: its exit code, or the same
+    /// signal (see [`Relay`]). Forwards SIGTERM, SIGINT and SIGHUP meanwhile,
+    /// and reaps whatever else is left to it. Never returns.
+    fn relay_exit(child: libc::pid_t, relay: Relay) -> ! {
         CHILD.store(child, std::sync::atomic::Ordering::Relaxed);
         for (sig, handler) in [
             (libc::SIGTERM, forward as extern "C" fn(libc::c_int)),
@@ -343,7 +623,7 @@ mod imp {
         let mut status = 0;
         loop {
             // SAFETY: `status` is a valid int that outlives the call.
-            let got = unsafe { libc::waitpid(child, &mut status, 0) };
+            let got = unsafe { libc::waitpid(-1, &mut status, 0) };
             if got == child {
                 // Reaped: no signal may reach a pid that could be reused.
                 CHILD.store(0, std::sync::atomic::Ordering::Relaxed);
@@ -354,6 +634,24 @@ mod imp {
             if got < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
             {
                 std::process::exit(super::EXEC_FAILED);
+            }
+        }
+        match relay {
+            Relay::Hear(from) => {
+                let mut told = [0u8; 4];
+                // SAFETY: the buffer is valid for its length. The writers are
+                // gone with the child, so the read does not wait.
+                if unsafe { libc::read(from, told.as_mut_ptr().cast(), told.len()) } == 4 {
+                    status = libc::c_int::from_ne_bytes(told);
+                }
+            }
+            Relay::Tell(to) => {
+                let told = status.to_ne_bytes();
+                // SAFETY: the buffer is valid for its length.
+                unsafe {
+                    libc::write(to, told.as_ptr().cast(), told.len());
+                    libc::_exit(0);
+                }
             }
         }
         if libc::WIFSIGNALED(status) {
@@ -509,7 +807,7 @@ mod imp {
     fn is_dir(path: &Path) -> Result<bool, String> {
         fs::metadata(path)
             .map(|m| m.is_dir())
-            .map_err(|e| format!("{}: {e}", path.display()))
+            .map_err(|e| format!("{e} ({})", path.display()))
     }
 }
 
@@ -567,6 +865,23 @@ mod imp {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_step_s_error_says_whose_fault_it_is() {
+        use super::imp::denial_word;
+        use crate::core::ai::jail::{BUSY_WORD, SYSTEM_WORD};
+        for code in [libc::EPERM, libc::EACCES, libc::ENOSYS, libc::EINVAL] {
+            assert_eq!(denial_word(Some(code), || true), SYSTEM_WORD);
+        }
+        for code in [libc::ENOSPC, libc::EAGAIN] {
+            assert_eq!(denial_word(Some(code), || true), BUSY_WORD);
+            assert_eq!(denial_word(Some(code), || false), SYSTEM_WORD);
+        }
+        for code in [Some(libc::ENOENT), Some(libc::EBUSY), None] {
+            assert_eq!(denial_word(code, || false), "");
+        }
+    }
+
     use std::os::unix::fs::symlink;
 
     use super::*;
@@ -593,6 +908,20 @@ mod tests {
     /// A temp dir outside `/tmp`, which the broad-folder check always refuses.
     fn scratch() -> tempfile::TempDir {
         tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_read_only_remount_keeps_the_flags_of_the_mount() {
+        assert_eq!(imp::kept_flags(0), 0);
+        assert_eq!(
+            imp::kept_flags(libc::ST_NOSUID | libc::ST_NOEXEC),
+            libc::MS_NOSUID | libc::MS_NOEXEC
+        );
+        assert_eq!(
+            imp::kept_flags(libc::ST_NODEV | libc::ST_RELATIME),
+            libc::MS_NODEV | libc::MS_RELATIME
+        );
     }
 
     #[test]

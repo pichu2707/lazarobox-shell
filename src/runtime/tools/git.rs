@@ -328,6 +328,7 @@ async fn jailed_with<T, F: Future<Output = io::Result<T>>>(
         program: ctx.git.clone(),
         tmp: scratch.path().to_path_buf(),
         vars: Vars::default(),
+        started: Vec::new(),
     };
     let xdg = read("XDG_CONFIG_HOME")
         .map(PathBuf::from)

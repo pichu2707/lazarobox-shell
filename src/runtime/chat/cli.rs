@@ -487,7 +487,7 @@ impl Dirs {
 }
 
 /// Reads at most `max` bytes from the start of a file.
-fn read_head(path: &Path, max: usize) -> Option<Vec<u8>> {
+pub(crate) fn read_head(path: &Path, max: usize) -> Option<Vec<u8>> {
     let mut head = Vec::new();
     fs::File::open(path)
         .ok()?
@@ -822,7 +822,7 @@ fn interpreter_for(
 /// headers are in the first bytes of the file; the string they point to can
 /// be anywhere, so it is read from where they say. Only these two small reads
 /// happen: the file is an executable, not a credential.
-fn read_loader(path: &Path) -> Option<PathBuf> {
+pub(crate) fn read_loader(path: &Path) -> Option<PathBuf> {
     let head = read_head(path, ELF_HEAD_BYTES)?;
     let (offset, size) = elf_interp_at(&head)?;
     let mut file = fs::File::open(path).ok()?;
@@ -834,7 +834,7 @@ fn read_loader(path: &Path) -> Option<PathBuf> {
 
 /// The library folders the ELF executable at `path` names in its own search
 /// path (`$ORIGIN` is its folder). Only small reads of the executable itself.
-fn elf_search_dirs(path: &Path) -> Vec<PathBuf> {
+pub(crate) fn elf_search_dirs(path: &Path) -> Vec<PathBuf> {
     let (Some(head), Some(origin), Ok(file)) = (
         read_head(path, ELF_HEAD_BYTES),
         path.parent(),

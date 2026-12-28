@@ -65,6 +65,7 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
 
+      # The `linux-namespaces` job below runs these for real.
       # `LAZAROBOX_REQUIRE_PRIVATE_PROC=1` would make the private `/proc` tests
       # fail instead of skipping when unprivileged user namespaces do not work.
       # It is NOT set here: GitHub's Ubuntu 24.04 image turns on AppArmor's
@@ -73,6 +74,56 @@ jobs:
       # tests skip there and run on a developer machine. Set it for a job once a run shows its tests really ran.
       - name: Test
         run: cargo test --locked
+
+  # The namespace tests of `tests/jail.rs`, which the `check` job skips: this
+  # job lifts AppArmor's restriction and fails if they cannot run.
+  linux-namespaces:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux namespaces (Ubuntu 24.04)
+            os: ubuntu-24.04
+          - name: Linux namespaces (Ubuntu 26.04)
+            os: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@d86e0fa8f147d6539442c26a61ebba8becc19489 # 1.96.0
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      # A stock Ubuntu, before the restriction is lifted: the most common
+      # system that refuses. A command must still run there, with the older
+      # protections; taking the refusal for a failed setup would stop every
+      # command. The first line and the last keep this from passing for nothing.
+      - name: A refusing system still runs the command
+        shell: bash
+        env:
+          LAZAROBOX_EXPECT_USERNS_REFUSED: "1"
+        run: |
+          restricted="$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)"
+          echo "kernel.apparmor_restrict_unprivileged_userns reads $restricted"
+          test "$restricted" = 1
+          cargo build --locked
+          cargo test --locked --lib -- --exact \
+            runtime::tools::host::exec_tests::a_system_that_refuses_user_namespaces_still_runs_the_command |
+            tee "$RUNNER_TEMP/refused.log"
+          grep -q ' 1 passed' "$RUNNER_TEMP/refused.log"
+
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Jail tests
+        env:
+          LAZAROBOX_REQUIRE_JAIL: "1"
+          LAZAROBOX_REQUIRE_PRIVATE_PROC: "1"
+        run: cargo test --locked --test jail
 
   # `rust-version` in Cargo.toml is 1.88 (edition 2024): the oldest compiler
   # the crate promises to build with, which the pinned toolchain above cannot

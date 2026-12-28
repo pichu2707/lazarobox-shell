@@ -12,6 +12,7 @@
 use std::{borrow::Cow, collections::HashMap, path::PathBuf};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use unicode_width::UnicodeWidthChar;
 
 use self::fields::{ClientPending, Field, HINT_FIELDS, Pending};
 use super::{MenuCommand, Row, VIEW_BODY};
@@ -27,7 +28,7 @@ use crate::core::ai::{
         secrets_template, snippet,
     },
     mcp_secrets::{BACKUP, CLIENT_FILE, FILE as SECRETS_FILE, PROJECT_NUMBER},
-    sanitize::clean,
+    sanitize::{clean, visible},
 };
 use crate::core::config_append::AppendRefusal;
 
@@ -182,7 +183,13 @@ fn verbatim(text: &str, indent: &str, room: usize) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut start = 0;
     while start < chars.len() {
-        let mut end = (start + room).min(chars.len());
+        // As many as the columns take, and one at least.
+        let mut used = 0;
+        let fits = chars[start..].iter().take_while(|c| {
+            used += c.width().unwrap_or(0);
+            used <= room
+        });
+        let mut end = start + fits.count().max(1);
         if end < chars.len()
             && let Some(space) = chars[start..end].iter().rposition(|c| *c == ' ')
         {
@@ -291,10 +298,10 @@ fn run_rows(heading: String, line: &str, discards: bool, room: usize) -> Vec<Row
 
 /// What a probe spawns, as one line: the command and its arguments.
 fn command_of(server: &McpServer) -> String {
-    let mut line = clean(&server.command);
+    let mut line = visible(&server.command);
     for arg in &server.args {
         line.push(' ');
-        line.push_str(&clean(arg));
+        line.push_str(&visible(arg));
     }
     line
 }

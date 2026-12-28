@@ -1,12 +1,15 @@
 //! A private folder that lives for one run and is removed after it: the
 //! `TMPDIR` of the toolchain (read-write, never executable) and the `GOTMPDIR`
-//! under the project root (`go run` executes what it builds there).
+//! under the project root (`go run` executes what it builds there). Also
+//! [`Reserved`], the folder of a project that is made only to be locked.
 
+use std::collections::HashMap;
 use std::fs::{self, DirBuilder};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 static RUNS: AtomicU64 = AtomicU64::new(0);
@@ -135,6 +138,51 @@ fn walk(path: &Path, max_depth: usize, max_entries: usize) {
             if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 stack.push((entry.path(), depth + 1));
             }
+        }
+    }
+}
+
+/// How many runs of this process hold each folder that one of them made.
+static MADE: LazyLock<Mutex<HashMap<PathBuf, usize>>> = LazyLock::new(Mutex::default);
+
+/// A folder that must exist so it can be locked. One that was missing is made,
+/// and removed again, empty, when the last run that holds it drops this.
+/// Known limit: two lazarobox processes running commands in one project at
+/// once can remove it under each other.
+#[derive(Debug)]
+pub struct Reserved(Option<PathBuf>);
+
+impl Reserved {
+    pub fn new(path: &Path) -> io::Result<Self> {
+        let mut made = MADE.lock().unwrap_or_else(PoisonError::into_inner);
+        match DirBuilder::new().create(path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                if !made.contains_key(path) {
+                    return Ok(Self(None));
+                }
+            }
+            Err(e) => return Err(e),
+        }
+        *made.entry(path.to_path_buf()).or_default() += 1;
+        Ok(Self(Some(path.to_path_buf())))
+    }
+}
+
+impl Drop for Reserved {
+    fn drop(&mut self) {
+        let Some(path) = self.0.take() else {
+            return;
+        };
+        let mut made = MADE.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(count) = made.get_mut(&path) else {
+            return;
+        };
+        *count -= 1;
+        if *count == 0 {
+            made.remove(&path);
+            // Only an empty folder: what something else put there stays.
+            let _ = fs::remove_dir(&path);
         }
     }
 }

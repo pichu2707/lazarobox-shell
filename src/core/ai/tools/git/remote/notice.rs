@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use super::RemoteOp;
 use super::url::RemoteUrl;
-use crate::core::ai::memory::redact::redact;
-use crate::core::ai::sanitize::{clean, is_filler};
+use crate::core::ai::memory::redact::{MASK, redact, spans};
+use crate::core::ai::sanitize::{StreamSanitizer, clean, is_filler, is_format, visible};
 use crate::core::ai::tools::hint::{Cond, Hint};
 use crate::core::ai::tools::label;
 
@@ -39,54 +39,151 @@ pub fn exit_of(exit: Option<i32>, signal: Option<i32>) -> Option<i32> {
     exit.or(signal.map(|s| 128 + s))
 }
 
-/// `text` without the invisible fillers `clean` keeps (variation selectors,
-/// the grapheme joiner, the Hangul fillers, the braille blank...). The shared
-/// sanitizer keeps them because chat text needs U+FE0F for emoji, so only this
-/// security-relevant cleaner (notices and the questions the user approves)
-/// drops them. U+FE0E and U+FE0F stay when they directly follow one non-ASCII
-/// character: that is an emoji's presentation, and it cannot hide anything.
-fn drop_fillers(text: &str) -> String {
+/// `text` with what would not show written out, except the presentation
+/// selector of an emoji: U+FE0E or U+FE0F directly after one non-ASCII
+/// character, which cannot hide anything.
+fn marked(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut prev: Option<char> = None;
-    for c in text.chars() {
+    let (mut start, mut prev) = (0, None::<char>);
+    for (at, c) in text.char_indices() {
         let presentation = matches!(c, '\u{fe0e}' | '\u{fe0f}')
             && prev.is_some_and(|p| !p.is_ascii() && !is_filler(p));
-        if is_filler(c) && !presentation {
-            continue;
+        if presentation {
+            out.push_str(&visible(&text[start..at]));
+            out.push(c);
+            start = at + c.len_utf8();
         }
-        out.push(c);
         prev = Some(c);
     }
+    out.push_str(&visible(&text[start..]));
     out
 }
 
+/// The longest text that is read for secrets, in characters. None of a longer
+/// one is shown.
+const SCAN_CAP: usize = 4096;
+
+/// The most places a text may hide a character and still be read for secrets
+/// from each of them.
+const BREAKS_READ: usize = 64;
+
+/// For each byte of `text` that starts a character, whether [`clean`] keeps
+/// that character.
+fn kept_by_clean(text: &str) -> Vec<bool> {
+    let mut sanitizer = StreamSanitizer::new();
+    let mut kept = vec![false; text.len()];
+    for (at, c) in text.char_indices() {
+        kept[at] = !sanitizer.push(c.encode_utf8(&mut [0; 4])).is_empty();
+    }
+    kept
+}
+
+/// The byte ranges of `text` that hold a secret in any reading of it: as it
+/// is, without the characters that do not show (which may split a token),
+/// without the character after each escape too (which a terminal takes as part
+/// of it), and as [`clean`] leaves it. The last three are also read from each
+/// place a character was taken, as it may as well glue a token to the word
+/// before it.
+fn secrets(text: &str, kept: &[bool]) -> Vec<(usize, usize)> {
+    let hidden =
+        |c: char| (c.is_control() && !matches!(c, '\n' | '\t')) || is_format(c) || is_filler(c);
+    let mut after_escape = vec![false; text.len()];
+    let mut escaped = false;
+    for (at, c) in text.char_indices() {
+        after_escape[at] = std::mem::replace(&mut escaped, c == '\u{1b}');
+    }
+    let shows = |_: usize, c: char| !hidden(c);
+    let taken = |at: usize, c: char| !hidden(c) && !after_escape[at];
+    let cleaned = |at: usize, c: char| kept[at] && !is_filler(c);
+    let readings: [&dyn Fn(usize, char) -> bool; 3] = [&shows, &taken, &cleaned];
+    let mut found = spans(text);
+    for reads in readings {
+        let mut plain = String::with_capacity(text.len());
+        // Where each byte of `plain` is in `text`.
+        let (mut at, mut breaks) = (Vec::with_capacity(text.len()), Vec::new());
+        for (from, c) in text.char_indices() {
+            if !reads(from, c) {
+                if breaks.last() != Some(&plain.len()) {
+                    breaks.push(plain.len());
+                }
+                continue;
+            }
+            plain.push(c);
+            at.extend(from..from + c.len_utf8());
+        }
+        // Too many to read from each: nothing of the text is shown.
+        if breaks.len() > BREAKS_READ {
+            return vec![(0, text.len())];
+        }
+        for start in std::iter::once(0).chain(breaks) {
+            let read = spans(&plain[start..]).into_iter();
+            found.extend(read.map(|(a, b)| (at[start + a], at[start + b - 1] + 1)));
+        }
+    }
+    found.sort_unstable();
+    found.dedup_by(|next, held| {
+        let over = next.0 <= held.1;
+        if over {
+            held.1 = held.1.max(next.1);
+        }
+        over
+    });
+    found
+}
+
+/// The characters of `text` that `keep` takes, [`marked`], with every one of
+/// [`secrets`] replaced by the mask.
+fn covered(text: &str, secrets: &[(usize, usize)], keep: impl Fn(usize) -> bool) -> String {
+    let part = |from: usize, to: usize| -> String {
+        let chars = text[from..to].char_indices();
+        let kept = chars.filter(|(at, _)| keep(from + at));
+        kept.map(|(_, c)| c).collect()
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    for &(start, end) in secrets {
+        out.push_str(&marked(&part(copied, start)));
+        // A secret taken out whole leaves nothing to mask.
+        if !part(start, end).is_empty() {
+            out.push_str(MASK);
+        }
+        copied = end;
+    }
+    out.push_str(&marked(&part(copied, text.len())));
+    // Writing the marks out can set a token apart from what was next to it.
+    redact(&out).text
+}
+
 /// A path or value from outside (a worker can influence it) as it may go into a
-/// notice: controls, bidi characters and invisible fillers removed, secrets
-/// redacted, at most 120 characters. An empty one reads `(empty)`.
+/// notice: one line, controls, bidi characters and invisible fillers written
+/// out as `⟨U+202E⟩` so a name never reads as one without them, secrets
+/// redacted, at most 120 characters. An empty one reads `(empty)`. When an
+/// escape sequence hides text, what [`clean`] leaves is shown, with the count.
+/// A text over [`SCAN_CAP`] characters is only counted.
 pub fn shown(text: &str) -> String {
     const MAX: usize = 120;
-    // `clean` keeps line breaks and tabs: they are written out, one line.
-    let body: String = redact(&drop_fillers(&clean(text)))
-        .text
-        .chars()
-        .flat_map(|c| {
-            let out: String = if c.is_control() {
-                c.escape_default().collect()
-            } else {
-                c.to_string()
-            };
-            out.chars().collect::<Vec<_>>()
-        })
-        .collect();
+    if text.chars().nth(SCAN_CAP).is_some() {
+        return format!("({} characters hidden)", text.chars().count());
+    }
+    let kept = kept_by_clean(text);
+    let secrets = secrets(text, &kept);
+    let chars = || text.char_indices();
+    // Text that would show, and `clean` takes: only an escape does that.
+    let swallowed = chars().any(|(at, c)| !kept[at] && !c.is_control() && !is_format(c));
+    let mut body = covered(text, &secrets, |at| !swallowed || kept[at]);
+    if body.chars().count() > MAX {
+        body = body.chars().take(MAX).collect();
+        body.push('…');
+    }
+    if swallowed {
+        let count = chars().filter(|(at, _)| !kept[*at]).count();
+        body.push_str(&format!(" ({count} characters hidden)"));
+        body = body.trim_start().to_owned();
+    }
     if body.is_empty() {
         return "(empty)".to_owned();
     }
-    if body.chars().count() <= MAX {
-        return body;
-    }
-    let mut cut: String = body.chars().take(MAX).collect();
-    cut.push('…');
-    cut
+    body
 }
 
 /// Why a network step failed, as far as its text tells.
@@ -819,40 +916,42 @@ mod tests {
         assert!(short.contains("remote: all good") && !short.contains("[truncated]"));
     }
 
-    // #1058: invisible characters that clean keeps must not ride into a notice.
-    fn assert_stripped(range: &[char]) {
+    // #1058, #1131: an invisible character is written out in a notice, never
+    // dropped: the name must not read as one without it.
+    fn assert_marked(range: &[char]) {
         for &c in range {
             let text = format!("ho{c}st");
-            assert_eq!(shown(&text), "host", "U+{:04X} survived", c as u32);
+            let marked = format!("ho⟨U+{:04X}⟩st", u32::from(c));
+            assert_eq!(shown(&text), marked);
         }
     }
 
     #[test]
-    fn shown_strips_variation_selectors() {
+    fn shown_writes_out_variation_selectors() {
         let bmp: Vec<char> = ('\u{fe00}'..='\u{fe0f}').collect();
-        assert_stripped(&bmp);
+        assert_marked(&bmp);
         let supp: Vec<char> = ('\u{e0100}'..='\u{e01ef}').collect();
-        assert_stripped(&supp);
+        assert_marked(&supp);
     }
 
     #[test]
-    fn shown_strips_the_mongolian_vowel_separator_and_the_grapheme_joiner() {
-        assert_stripped(&['\u{180e}', '\u{034f}']);
+    fn shown_writes_out_the_mongolian_vowel_separator_and_the_grapheme_joiner() {
+        assert_marked(&['\u{180e}', '\u{034f}']);
     }
 
     #[test]
-    fn shown_strips_the_hangul_fillers() {
-        assert_stripped(&['\u{115f}', '\u{1160}', '\u{3164}', '\u{ffa0}']);
+    fn shown_writes_out_the_hangul_fillers() {
+        assert_marked(&['\u{115f}', '\u{1160}', '\u{3164}', '\u{ffa0}']);
     }
 
     #[test]
-    fn shown_strips_the_interlinear_annotation_marks() {
-        assert_stripped(&['\u{fff9}', '\u{fffa}', '\u{fffb}']);
+    fn shown_writes_out_the_interlinear_annotation_marks() {
+        assert_marked(&['\u{fff9}', '\u{fffa}', '\u{fffb}']);
     }
 
     #[test]
-    fn shown_strips_the_braille_blank() {
-        assert_stripped(&['\u{2800}']);
+    fn shown_writes_out_the_braille_blank() {
+        assert_marked(&['\u{2800}']);
     }
 
     // The one legitimate use: U+FE0F after an emoji picks its presentation.
@@ -861,12 +960,107 @@ mod tests {
         assert_eq!(shown("\u{2764}\u{fe0f}"), "\u{2764}\u{fe0f}");
         assert_eq!(shown("ok \u{1f44d}\u{fe0f}"), "ok \u{1f44d}\u{fe0f}");
         assert_eq!(shown("\u{1f600}"), "\u{1f600}");
-        // After ASCII, or stacked, it hides something: it goes.
-        assert_eq!(shown("a\u{fe0f}"), "a");
+        // After ASCII, or stacked, it hides something: it is written out.
+        assert_eq!(shown("a\u{fe0f}"), "a⟨U+FE0F⟩");
         assert_eq!(
             shown("\u{2764}\u{fe0f}\u{fe0f}\u{e0100}"),
-            "\u{2764}\u{fe0f}"
+            "\u{2764}\u{fe0f}⟨U+FE0F⟩⟨U+E0100⟩"
         );
+    }
+
+    // Git takes such a branch name, so the notice has to tell it apart.
+    #[test]
+    fn shown_writes_out_bidi_and_zero_width_characters() {
+        assert_eq!(shown("main\u{202e}txt"), "main⟨U+202E⟩txt");
+        assert_eq!(shown("ma\u{200b}in"), "ma⟨U+200B⟩in");
+        assert_eq!(shown("a\u{7}b\nc"), "a⟨U+0007⟩b⟨newline⟩c");
+    }
+
+    // No reading of the text may give a secret away: an escape that swallows
+    // what follows, or a character that glues a token to a word or splits it.
+    #[test]
+    fn shown_never_prints_a_secret_that_any_reading_finds() {
+        let (a, z) = ("A".repeat(18), "Z".repeat(18));
+        let token = format!("ghp_{a}{z}");
+        let pass = format!("{a}{z}");
+        let mut texts = Vec::new();
+        for mark in ["\u{1b}]", "\u{1b}P", "\u{200b}", "\u{1b}[31m", "\u{1b}"] {
+            texts.push(format!("main{mark}{token}"));
+            texts.push(format!("x{mark}{token} tail"));
+            texts.push(format!("main ghp_{a}{mark}{z}"));
+            texts.push(format!("x\u{200b}ghp_{a}{mark}{z}"));
+            texts.push(format!("https://u{mark}:{pass}@host.example/r"));
+            texts.push(format!("https://u:{a}{mark}{z}@host.example/r"));
+        }
+        for text in texts {
+            let out = shown(&text);
+            assert!(
+                !out.contains("AAAA") && !out.contains("ZZZZ"),
+                "{text:?} {out}"
+            );
+        }
+    }
+
+    // A token split by an escape and by a filler `clean` keeps is one secret.
+    #[test]
+    fn shown_never_prints_a_token_split_by_an_escape_and_a_filler() {
+        let (a, z) = ("A".repeat(18), "Z".repeat(18));
+        for escape in ["\u{1b}[1;31m", "\u{1b}]0;t\u{7}"] {
+            for filler in ['\u{3164}', '\u{2800}', '\u{34f}', '\u{fe0f}'] {
+                for (first, second) in [
+                    (escape.to_owned(), filler.to_string()),
+                    (filler.to_string(), escape.to_owned()),
+                ] {
+                    let split = format!("{}{first}A{second}{z}", &a[1..]);
+                    for text in [format!("m ghp_{split}"), format!("m Bearer {split}")] {
+                        let out = shown(&text);
+                        let part = out.contains("AAAA") || out.contains("ZZZZ");
+                        assert!(!part, "{text:?} {out}");
+                    }
+                }
+            }
+        }
+    }
+
+    // A text over the cap is not read, so none of it is shown: a cut anywhere
+    // in it can show part of a secret.
+    #[test]
+    fn shown_counts_what_is_over_the_cap_and_never_cuts_a_secret_there() {
+        let fits = "b".repeat(SCAN_CAP);
+        assert_eq!(shown(&fits), format!("{}…", "b".repeat(120)));
+        for (text, chars) in [
+            ("b".repeat(SCAN_CAP + 1), SCAN_CAP + 1),
+            (format!("name {}", "b".repeat(1 << 20)), (1 << 20) + 5),
+            (
+                format!("m AIza{} {}", "A".repeat(200), "c ".repeat(SCAN_CAP)),
+                2 * SCAN_CAP + 207,
+            ),
+        ] {
+            assert_eq!(shown(&text), format!("({chars} characters hidden)"));
+        }
+    }
+
+    // What an escape swallows is not shown, so the notice says how much it was.
+    #[test]
+    fn shown_says_how_much_an_escape_hid() {
+        assert_eq!(shown("main\u{1b}]title"), "main (7 characters hidden)");
+        let long = format!("{}\u{1b}]title", "b".repeat(200));
+        assert!(shown(&long).ends_with("… (7 characters hidden)"));
+    }
+
+    // A redaction takes the secret out and leaves the other marks.
+    #[test]
+    fn shown_keeps_the_other_marks_of_a_redacted_text() {
+        let text = format!("a\u{202e}b ghp_{} c\u{3164}", "A".repeat(36));
+        assert_eq!(shown(&text), "a⟨U+202E⟩b [REDACTED] c⟨U+3164⟩");
+    }
+
+    // A mark inside a secret must not keep the redaction from finding it.
+    #[test]
+    fn shown_redacts_a_secret_split_by_an_invisible_character() {
+        let token = format!("ghp_{}\u{200b}{}", "A".repeat(18), "Z".repeat(18));
+        let out = shown(&token);
+        assert!(!out.contains("AAAA") && !out.contains("ZZZZ"), "{out}");
     }
 
     // Spec "Every precondition refusal names a fix" for the net causes: each

@@ -120,6 +120,7 @@ fn exec_cargo() -> ApprovalAsk {
         timeout_secs: 120,
         cloud: false,
         earlier: None,
+        unprotected: None,
         worker: None,
     }
 }

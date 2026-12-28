@@ -3272,3 +3272,51 @@ fn a_private_proc_is_not_granted_the_host_wide_proc_files() {
     let spec = jail_spec_for(Os::Linux, &other, &id).unwrap();
     assert!(spec.ro_files.contains(&PathBuf::from("/proc/cpuinfo")));
 }
+
+// Background commands, slice 2: the containment of a command run.
+#[test]
+fn helper_args_carry_the_containment_of_a_command() {
+    let job = JailArgs {
+        min_abi: None,
+        arg0: None,
+        spec: JailSpec {
+            contain: true,
+            locked: paths(&["/home/u/proj/.git"]),
+            ..JailSpec::default()
+        },
+        program: PathBuf::from("/bin/true"),
+        argv: Vec::new(),
+    };
+    let rendered = job.render();
+    assert_eq!(
+        rendered,
+        args(&[
+            "__jail-exec",
+            "--lock",
+            "/home/u/proj/.git",
+            "--contain",
+            "command",
+            "--",
+            "/bin/true"
+        ])
+    );
+    assert_eq!(parse_args(&rendered[1..]).unwrap(), job);
+}
+
+#[test]
+fn helper_args_refuse_an_unknown_containment() {
+    for bad in [
+        &["--contain", "everything", "--", "/bin/x"][..],
+        &["--lock", "rel/.git", "--", "/bin/x"],
+    ] {
+        assert!(parse_args(&args(bad)).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn the_containment_argument_error_is_one_that_may_be_shown() {
+    assert_eq!(
+        known_helper_reason(ARG_BAD_CONTAIN).as_deref(),
+        Some(ARG_BAD_CONTAIN)
+    );
+}

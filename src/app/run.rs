@@ -14,7 +14,7 @@ use crate::core::ai::{
             ISSUE_DRAFT_KEYS, JUDGE_KEYS, LIMIT_KEYS, LimitFile, MULTI_LINE, NO_CWD, NON_UTF8,
             NOTE_MARK, OUTSIDE_KEYS, Origin, PANES_KEYS, Press, READ_KEYS, RUN_CANCELLED, RUN_KEYS,
             RUNNING, Reply, SEARCH_KEYS, TYPE_KEYS, YOURS, drive_grant_prompt, exec_notice,
-            grant_prompt, may_run_on_y, resume_prompt, run_sent_line, tool_grant_prompt,
+            grant_prompt, may_run_on_y, resume_prompt, run_sent_line, tool_grant_prompt, with_line,
             without_pane_state,
         },
         approval_rows::fits,
@@ -1008,6 +1008,7 @@ impl App {
                 timeout_secs,
                 cloud,
                 earlier,
+                unprotected,
                 worker,
             } => {
                 // One logical line per fact, so the folder and the script are
@@ -1043,12 +1044,9 @@ impl App {
                     keys: EXTERNAL_KEYS,
                     armed,
                     why,
-                    notice: Some(exec_notice(
-                        program,
-                        args,
-                        *timeout_secs,
-                        *cloud,
-                        earlier.as_deref(),
+                    notice: Some(with_line(
+                        exec_notice(program, args, *timeout_secs, *cloud, earlier.as_deref()),
+                        unprotected.as_deref(),
                     )),
                 })
             }

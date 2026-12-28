@@ -22,6 +22,12 @@ fn changes(root: &Path, act: impl FnOnce()) -> Vec<Change> {
     compare(&before, &snapshot(root))
 }
 
+fn nested_changes(root: &Path, act: impl FnOnce()) -> Vec<Change> {
+    let before = snapshot_nested(root);
+    act();
+    compare(&before, &snapshot_nested(root))
+}
+
 fn summary(found: &[Change]) -> Vec<(String, Kind)> {
     found
         .iter()
@@ -772,18 +778,26 @@ fn past_the_item_bound_the_run_is_unchecked() {
         write(root, &format!(".git/hooks/h{n:02}"), "junk");
     }
     let limits = Limits {
+        folders: LIMITS.folders,
         items: 8,
         bytes: 1 << 20,
     };
-    let found = compare(&snapshot_with(root, limits), &snapshot_with(root, limits));
+    let found = compare(
+        &snapshot_with(root, limits, false),
+        &snapshot_with(root, limits, false),
+    );
     assert_eq!(unchecked(&found).len(), 1, "{found:?}");
     // Within the bound nothing is said.
     let roomy = Limits {
+        folders: LIMITS.folders,
         items: 100,
         bytes: 1 << 20,
     };
     assert_eq!(
-        compare(&snapshot_with(root, roomy), &snapshot_with(root, roomy)),
+        compare(
+            &snapshot_with(root, roomy, false),
+            &snapshot_with(root, roomy, false)
+        ),
         []
     );
 }
@@ -795,10 +809,14 @@ fn past_the_byte_bound_the_run_is_unchecked() {
     write(root, ".git/hooks/big", &"x".repeat(5000));
     write(root, ".git/hooks/big2", &"x".repeat(5000));
     let limits = Limits {
+        folders: LIMITS.folders,
         items: 100,
         bytes: 6000,
     };
-    let found = compare(&snapshot_with(root, limits), &snapshot_with(root, limits));
+    let found = compare(
+        &snapshot_with(root, limits, false),
+        &snapshot_with(root, limits, false),
+    );
     assert_eq!(unchecked(&found).len(), 1, "{found:?}");
 }
 
@@ -811,10 +829,14 @@ fn a_crowded_folder_is_counted_without_collecting_every_name() {
     }
     // Too many module entries for the bound: unchecked, not a long walk.
     let limits = Limits {
+        folders: LIMITS.folders,
         items: 50,
         bytes: 1 << 20,
     };
-    let found = compare(&snapshot_with(root, limits), &snapshot_with(root, limits));
+    let found = compare(
+        &snapshot_with(root, limits, false),
+        &snapshot_with(root, limits, false),
+    );
     assert_eq!(unchecked(&found), [".git/modules"], "{found:?}");
 }
 
@@ -841,4 +863,89 @@ fn the_reader_takes_the_plain_subset_exactly() {
     assert_eq!(parsed.worktree, ["../w"]);
     assert!(config_paths(b"[core]\n\tbare\n").is_ok());
     assert!(config_paths(b"[core]\n\thooksPath\n").is_err());
+}
+
+// A command gets the root's `.git` read-only, but not the ones below it: what
+// changes there is told.
+#[test]
+fn a_new_or_changed_nested_repository_is_reported() {
+    let dir = project();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("lib/.git/hooks")).unwrap();
+    std::fs::write(root.join("lib/.git/config"), "[core]\n").unwrap();
+    std::fs::write(root.join("src/.git"), "gitdir: ../.git/modules/src\n").unwrap();
+    assert_eq!(nested_changes(root, || {}), []);
+    let found = nested_changes(root, || {
+        std::fs::write(root.join("lib/.git/hooks/pre-commit"), "x").unwrap();
+        std::fs::write(root.join("src/.git"), "gitdir: ../evil\n").unwrap();
+        std::fs::create_dir_all(root.join("a/b/.git")).unwrap();
+        std::fs::write(root.join("a/b/.git/config"), "[core]\n").unwrap();
+    });
+    assert_eq!(
+        summary(&found),
+        [
+            ("a/b/.git/config".to_owned(), Kind::Added),
+            ("lib/.git/hooks/pre-commit".to_owned(), Kind::Added),
+            ("src/.git".to_owned(), Kind::Changed),
+        ]
+    );
+}
+
+#[test]
+fn dependency_and_build_folders_and_links_are_not_searched_for_repositories() {
+    let dir = project();
+    let root = dir.path();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(outside.path().join(".git")).unwrap();
+    let found = nested_changes(root, || {
+        for skipped in ["node_modules/x", "target/y", ".venv/z"] {
+            std::fs::create_dir_all(root.join(skipped).join(".git")).unwrap();
+            std::fs::write(root.join(skipped).join(".git/config"), "[core]\n").unwrap();
+        }
+        std::os::unix::fs::symlink(outside.path(), root.join("out")).unwrap();
+        std::fs::write(outside.path().join(".git/config"), "[core]\n").unwrap();
+    });
+    assert_eq!(found, []);
+}
+
+#[test]
+fn a_search_cut_short_is_told_apart_from_a_change() {
+    let dir = project();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("a/b/.git")).unwrap();
+    std::fs::write(root.join("a/b/.git/config"), "[core]\n").unwrap();
+    let few = Limits {
+        folders: 2,
+        ..LIMITS
+    };
+    let cut = snapshot_with(root, few, true);
+    assert!(cut.partial());
+    assert_eq!(compare(&cut, &snapshot_with(root, few, true)), []);
+    assert!(!snapshot_nested(root).partial());
+}
+
+// The git tools run no code of the project: the search is not for them.
+#[test]
+fn the_git_tools_snapshot_does_not_search_for_nested_repositories() {
+    let dir = project();
+    let root = dir.path();
+    let before = snapshot_with_git_dirs(root, &[]);
+    std::fs::create_dir_all(root.join("a/.git")).unwrap();
+    std::fs::write(root.join("a/.git/config"), "[core]\n").unwrap();
+    assert_eq!(compare(&before, &snapshot_with_git_dirs(root, &[])), []);
+}
+
+#[test]
+fn a_nested_repository_s_relative_hooks_path_is_its_own() {
+    let dir = project();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("lib/.git")).unwrap();
+    std::fs::write(root.join("lib/.git/config"), "[core]\n\thooksPath = own\n").unwrap();
+    std::fs::create_dir_all(root.join("lib/own")).unwrap();
+    let before = snapshot_nested(root);
+    std::fs::write(root.join("lib/own/pre-commit"), "x").unwrap();
+    assert_eq!(
+        summary(&compare(&before, &snapshot_nested(root))),
+        [("lib/own/pre-commit".to_owned(), Kind::Added)]
+    );
 }

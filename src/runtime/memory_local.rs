@@ -569,8 +569,10 @@ fn save(
     plain_store(&root.store).map_err(|e| Failure::Io(e.to_string()))?;
     let lzr = root.store.join(STORE_DIR);
     let created = !lzr.exists();
-    // Before the folder exists: no untracked `.lzr/` window.
-    let ignored = created.then(|| gitignore::ensure(&root.store));
+    // Before the folder exists: no untracked `.lzr/` window. Asked while there
+    // are no notes, not while there is no folder: a command's run makes an
+    // empty `.lzr/` for a moment.
+    let ignored = (!lzr.join(NOTES_DIR).exists()).then(|| gitignore::ensure(&root.store));
     let line = ignored.as_ref().and_then(GitignoreOutcome::line);
     let rest = || -> Result<Saved, Failure> {
         let notes = lzr.join(NOTES_DIR);
@@ -1254,6 +1256,16 @@ mod tests {
 
     // Model saves (S4a'): the reply names the call and carries the note as
     // written, refs included, so the chats on the store can show it.
+    // A run of a command makes an empty `.lzr/` for a moment: the first note
+    // saved then still has to leave it out of git.
+    #[test]
+    fn an_empty_lzr_folder_still_gets_the_local_exclude() {
+        let rig = Rig::new();
+        fs::create_dir(rig.repo.join(".lzr")).unwrap();
+        rig.save("a private note");
+        assert!(exclude_of(&rig).contains(".lzr/\n"));
+    }
+
     #[test]
     fn a_model_save_answers_with_its_call_and_the_note_as_written() {
         let rig = Rig::new();

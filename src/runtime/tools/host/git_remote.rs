@@ -343,6 +343,7 @@ fn writable_places(opened: &Opened) -> Vec<PathBuf> {
                 rustup_home: var("RUSTUP_HOME"),
                 goroot: var("GOROOT"),
             },
+            started: Vec::new(),
         };
         if let Ok(spec) = toolchain_spec(&layout, &|p| crate::runtime::jail::resolve(p)) {
             places.extend(spec.rwx.into_iter().chain(spec.rw).chain(spec.rw_files));

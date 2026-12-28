@@ -1023,6 +1023,7 @@ fn a_self_contained_python3_reads_its_stdlib_in_the_toolchain_jail() {
         program: python.clone(),
         tmp,
         vars: Vars::default(),
+        started: Vec::new(),
     };
     let spec = toolchain_spec(&layout, &|p| fs::canonicalize(p).ok()).expect("a spec");
     let prefix = python.parent().unwrap().parent().unwrap().to_path_buf();
@@ -1144,7 +1145,8 @@ fn a_private_proc_shows_only_the_programs_own_processes_and_hides_the_hosts() {
     }
     let out = with(true);
     let text = stdout(&out);
-    assert!(text.starts_with("PIDS [1]"), "{text} {}", stderr(&out));
+    // The helper's own PID 1, and the program.
+    assert!(text.starts_with("PIDS [1, 2]"), "{text} {}", stderr(&out));
     assert!(
         text.contains("ERR 2"),
         "the host's process is not there: {text}"
@@ -1396,4 +1398,806 @@ fn a_folder_entered_by_descriptor_is_kept_through_the_jail() {
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(moved.join("here").exists());
     assert!(!sub.join("here").exists());
+}
+
+// ---- command containment: namespaces and a relaying init ----
+
+/// A project outside `/tmp`, and the job that runs `/bin/sh -c script` in it
+/// the way a command runs: contained, with `.git` locked.
+struct Contained {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+}
+
+impl Contained {
+    fn new() -> Self {
+        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR").to_owned() + "/target").unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap().join("proj");
+        fs::create_dir(&root).unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["config", "user.email", "t@example.com"],
+            &["config", "user.name", "t"],
+            &["commit", "-q", "--allow-empty", "-m", "first"],
+        ] {
+            let done = Command::new("git")
+                .args(args)
+                .current_dir(&root)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .status()
+                .unwrap();
+            assert!(done.success(), "git {args:?}");
+        }
+        Self { _dir: dir, root }
+    }
+
+    fn job(&self, script: &str) -> JailArgs {
+        let root = self.root.clone();
+        let script = format!(
+            "cd '{}' || exit 9; export PATH=/usr/bin:/bin GIT_CONFIG_GLOBAL=/dev/null; {script}",
+            root.display()
+        );
+        job("/bin/sh", &["-c", &script], |spec| {
+            spec.rx = ["/usr", "/bin", "/lib", "/lib64"]
+                .into_iter()
+                .filter(|p| Path::new(p).exists())
+                .map(PathBuf::from)
+                .collect();
+            spec.ro = vec![PathBuf::from("/etc"), PathBuf::from("/proc/self")];
+            spec.rw_files = vec![PathBuf::from("/dev/null")];
+            spec.ro_files = ["/proc/cpuinfo", "/dev/urandom"]
+                .map(PathBuf::from)
+                .to_vec();
+            spec.rwx = vec![root.clone()];
+            spec.contain = true;
+            spec.locked = vec![root.join(".git")];
+        })
+    }
+}
+
+#[test]
+fn a_contained_command_is_not_pid_1_and_sees_only_its_own_processes() {
+    if !private_proc_available() {
+        return;
+    }
+    let project = Contained::new();
+    let out = run(&project.job("echo $$; ls /proc | grep -c '^[0-9]'"));
+    // Listing /proc is not granted, so only the pid line is certain.
+    let pid = stdout(&out).lines().next().unwrap().to_owned();
+    assert_ne!(pid, "1", "a PID 1 drops the signals it sends itself");
+    assert!(pid.parse::<u32>().unwrap() < 10, "{pid}");
+    let out = run(&project.job("kill -TERM $$; echo survived"));
+    assert_eq!(
+        std::os::unix::process::ExitStatusExt::signal(&out.status),
+        Some(libc::SIGTERM),
+        "{}",
+        stdout(&out)
+    );
+    let out = run(&project.job("exit 7"));
+    assert_eq!(out.status.code(), Some(7), "{}", stderr(&out));
+    // The host-wide files the toolchain rules grant are still there.
+    let out = run(&project.job("grep -c processor /proc/cpuinfo"));
+    assert!(out.status.success(), "{}", stderr(&out));
+    // A program may still read its own entry, as without containment.
+    let out = run(&project.job("exec grep -c . /proc/self/status"));
+    assert!(out.status.success(), "{}", stderr(&out));
+}
+
+#[test]
+fn nothing_a_contained_command_started_outlives_it() {
+    if !private_proc_available() {
+        return;
+    }
+    let project = Contained::new();
+    // The escapee leaves the process group and holds a lock on a file while it
+    // lives; the lock is free once it is gone.
+    let out = run(&project.job(
+        "setsid sh -c 'flock 9; touch held; exec sleep 300' 9>lock >/dev/null 2>&1 & \
+         while [ ! -e held ]; do sleep 0.05; done; echo done",
+    ));
+    assert_eq!(stdout(&out), "done\n", "{}", stderr(&out));
+    let free = Command::new("flock")
+        .args(["-n", "-w", "0"])
+        .arg(project.root.join("lock"))
+        .arg("true")
+        .status()
+        .unwrap();
+    assert!(free.success(), "the escapee still holds the lock");
+}
+
+#[test]
+fn a_locked_git_cannot_be_written_moved_or_unmounted() {
+    if !private_proc_available() {
+        return;
+    }
+    let project = Contained::new();
+    let git = project.root.join(".git");
+    let config = fs::read(git.join("config")).unwrap();
+    for script in [
+        "echo x > .git/hooks/pre-commit",
+        "git config core.hooksPath /x",
+        "git commit -q --allow-empty -m second",
+        "mv .git moved",
+        "umount .git",
+        "mount -o remount,rw .git",
+        "unshare -Urm sh -c 'umount .git || mount -o remount,bind,rw .git; echo x > .git/hooks/pre-commit'",
+        "rm -rf .git/hooks",
+    ] {
+        let out = run(&project.job(script));
+        assert!(!out.status.success(), "{script}: {}", stdout(&out));
+    }
+    assert_eq!(fs::read(git.join("config")).unwrap(), config);
+    assert!(!git.join("hooks/pre-commit").exists());
+    assert!(git.join("hooks").is_dir());
+    assert!(!project.root.join("moved").exists());
+}
+
+#[test]
+fn a_locked_git_still_reads_and_the_project_stays_writable() {
+    if !private_proc_available() {
+        return;
+    }
+    let project = Contained::new();
+    let out = run(&project.job(
+        "git status --short && git log --oneline && echo built > out.txt && \
+         mkdir sub && cd sub && git init -q && git -c user.email=t@e -c user.name=t \
+         commit -q --allow-empty -m nested && echo ok",
+    ));
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("first"), "{}", stdout(&out));
+    assert!(stdout(&out).ends_with("ok\n"), "{}", stdout(&out));
+    assert_eq!(fs::read(project.root.join("out.txt")).unwrap(), b"built\n");
+}
+
+// A linked worktree and a submodule root keep a `.git` FILE: it says where the
+// git folder is, so rewriting it would plant another one.
+#[test]
+fn a_locked_git_file_cannot_be_rewritten_or_replaced() {
+    if !private_proc_available() {
+        return;
+    }
+    let project = Contained::new();
+    fs::rename(project.root.join(".git"), project.root.join("real")).unwrap();
+    fs::write(project.root.join(".git"), "gitdir: real\n").unwrap();
+    for script in ["echo 'gitdir: evil' > .git", "mv .git moved", "rm -f .git"] {
+        let out = run(&project.job(script));
+        assert!(!out.status.success(), "{script}");
+    }
+    assert_eq!(
+        fs::read(project.root.join(".git")).unwrap(),
+        b"gitdir: real\n"
+    );
+}
+
+#[test]
+fn a_lock_that_cannot_be_applied_refuses_to_run() {
+    if !private_proc_available() {
+        return;
+    }
+    let project = Contained::new();
+    let mut j = project.job("echo ran > ran");
+    j.spec.locked = vec![project.root.join("nothing")];
+    let out = run(&j);
+    assert_eq!(out.status.code(), Some(125));
+    assert_jail_error(&out);
+    // A lock without containment would be silently ignored: refused too.
+    let mut j = project.job("echo ran > ran");
+    j.spec.contain = false;
+    let out = run(&j);
+    assert_eq!(out.status.code(), Some(125));
+    assert!(!project.root.join("ran").exists());
+}
+
+// A link would lock what it leads to and leave the link to be replaced.
+#[test]
+fn a_lock_on_a_link_or_through_one_refuses_to_run() {
+    if !private_proc_available() {
+        return;
+    }
+    let project = Contained::new();
+    let root = &project.root;
+    std::os::unix::fs::symlink(root.join(".git"), root.join("link")).unwrap();
+    for path in [root.join("link"), root.join("link/hooks")] {
+        let mut j = project.job("echo ran > ran");
+        j.spec.locked = vec![path.clone()];
+        let out = run(&j);
+        assert_eq!(out.status.code(), Some(125), "{}", path.display());
+        assert_jail_error(&out);
+    }
+    assert!(!root.join("ran").exists());
+}
+
+/// Starts `job` in its own process group, waits until the program says it has
+/// cut itself loose (it holds a lock on `lock` for as long as it lives), runs
+/// `end` on the helper and says whether the lock came free.
+fn escapee_dies(private: bool, end: impl FnOnce(libc::pid_t)) -> bool {
+    use std::os::unix::process::CommandExt;
+    let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR").to_owned() + "/target").unwrap();
+    let lock = dir.path().join("lock");
+    // PR_SET_PDEATHSIG (1) off, a session of its own, the lock, a long sleep.
+    let body = "import ctypes,fcntl,os,sys,time\n\
+        ctypes.CDLL(None).prctl(1,0)\n\
+        os.setsid()\n\
+        f=open(sys.argv[1],'w'); fcntl.flock(f,fcntl.LOCK_EX)\n\
+        print('loose',flush=True); time.sleep(60)";
+    let target = lock.to_str().unwrap().to_owned();
+    let python = "/usr/bin/python3";
+    let job = job(python, &["-S", "-c", body, &target], |spec| {
+        spec.rx = ["/usr", "/bin", "/lib", "/lib64"]
+            .into_iter()
+            .filter(|p| Path::new(p).exists())
+            .map(PathBuf::from)
+            .collect();
+        spec.rw = vec![dir.path().to_path_buf()];
+        spec.private_proc = private;
+        spec.contain = !private;
+    });
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lazarobox-shell"))
+        .args(job.render())
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("the helper starts");
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line, "loose\n");
+    end(child.id() as libc::pid_t);
+    let _ = child.wait();
+    let free = || {
+        Command::new("flock")
+            .args(["-n", target.as_str(), "true"])
+            .status()
+            .unwrap()
+            .success()
+    };
+    (0..100).any(|_| {
+        free() || {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            false
+        }
+    })
+}
+
+// What cancel, the time limit and the watcher of a killed lazarobox do: the
+// process group is killed. A program that left the group and dropped its
+// parent-death signal must go with the namespace.
+#[test]
+fn a_program_that_left_the_group_dies_when_the_group_is_killed() {
+    if !private_proc_available() || !Path::new("/usr/bin/python3").exists() {
+        return;
+    }
+    for private in [true, false] {
+        // SAFETY: the group of a helper this test just started.
+        let died = escapee_dies(private, |helper| unsafe {
+            libc::killpg(helper, libc::SIGKILL);
+        });
+        assert!(died, "private_proc {private}");
+    }
+}
+
+#[test]
+fn a_program_that_left_the_group_dies_when_the_helper_alone_is_killed() {
+    if !private_proc_available() || !Path::new("/usr/bin/python3").exists() {
+        return;
+    }
+    for private in [true, false] {
+        // SAFETY: a helper this test just started.
+        let died = escapee_dies(private, |helper| unsafe {
+            libc::kill(helper, libc::SIGKILL);
+        });
+        assert!(died, "private_proc {private}");
+    }
+}
+
+// A git folder deeper in the project: renaming a folder above it and putting
+// another there would have git, outside the jail, run what was planted.
+#[test]
+fn the_folders_above_a_locked_one_cannot_be_renamed() {
+    if !private_proc_available() {
+        return;
+    }
+    let project = Contained::new();
+    let deep = project.root.join("vendor/deep/real.git");
+    fs::create_dir_all(&deep).unwrap();
+    let mut job = project.job(
+        "mv vendor/deep moved || echo kept; mv vendor moved || echo kept; \
+         echo x > vendor/deep/free && cat vendor/deep/free; \
+         cd vendor/deep && { echo y > real.git/no || echo locked; }",
+    );
+    job.spec.locked.push(deep.clone());
+    let out = run(&job);
+    assert_eq!(stdout(&out), "kept\nkept\nx\nlocked\n", "{}", stderr(&out));
+    assert!(!deep.join("no").exists());
+}
+
+// ---- the host's service sockets (slice 3) ----
+
+/// Connects to each path given and says whether it could; sends nothing.
+const CONNECT: &str = "import socket, sys\nfor p in sys.argv[1:]:\n    c = socket.socket(socket.AF_UNIX)\n    try:\n        c.connect(p); print('open')\n    except OSError:\n        print('closed')\n";
+
+fn connect_script(paths: &[&Path]) -> String {
+    let paths: Vec<String> = paths.iter().map(|p| format!("'{}'", p.display())).collect();
+    format!("/usr/bin/python3 -I -c \"{CONNECT}\" {}", paths.join(" "))
+}
+
+fn python_available() -> bool {
+    Path::new("/usr/bin/python3").exists()
+}
+
+// One socket in `/tmp`, hidden with the folder, and one elsewhere, covered
+// because the system lists it.
+#[test]
+fn a_contained_command_cannot_reach_the_host_s_sockets() {
+    if !private_proc_available() || !python_available() {
+        return;
+    }
+    let project = Contained::new();
+    let in_tmp = tempfile::tempdir().unwrap();
+    let elsewhere = project.root.parent().unwrap().join("s");
+    let paths = [in_tmp.path().join("s"), elsewhere];
+    let _listening: Vec<_> = paths
+        .iter()
+        .map(|p| std::os::unix::net::UnixListener::bind(p).unwrap())
+        .collect();
+    let out = run(&project.job(&connect_script(&[&paths[0], &paths[1]])));
+    assert_eq!(stdout(&out), "closed\nclosed\n", "{}", stderr(&out));
+}
+
+#[test]
+fn a_contained_command_s_own_sockets_keep_working() {
+    if !private_proc_available() || !python_available() {
+        return;
+    }
+    let project = Contained::new();
+    let script = "/usr/bin/python3 -I -c \"import socket\nfor name in ['own.sock', '\\0lazarobox-jail-test']:\n    s = socket.socket(socket.AF_UNIX); s.bind(name); s.listen(1)\n    c = socket.socket(socket.AF_UNIX); c.connect(name); print('open')\"";
+    let out = run(&project.job(script));
+    assert_eq!(stdout(&out), "open\nopen\n", "{}", stderr(&out));
+}
+
+#[test]
+fn a_granted_path_inside_a_covered_folder_stays_where_it_was() {
+    if !private_proc_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let file = fs::canonicalize(dir.path()).unwrap().join("data");
+    fs::write(&file, "kept\n").unwrap();
+    let project = Contained::new();
+    let mut job = project.job(&format!("cat '{}'", file.display()));
+    job.spec.ro_files.push(file);
+    let out = run(&job);
+    assert_eq!(stdout(&out), "kept\n", "{}", stderr(&out));
+}
+
+// Where the resolver's file lives under `/run`, names must still resolve.
+#[test]
+fn a_contained_command_still_reads_the_resolver_file() {
+    if !private_proc_available() {
+        return;
+    }
+    let Ok(real) = fs::canonicalize("/etc/resolv.conf") else {
+        return;
+    };
+    let project = Contained::new();
+    let mut job = project.job("cat /etc/resolv.conf");
+    job.spec.ro_files.push(real);
+    let out = run(&job);
+    assert_eq!(
+        stdout(&out),
+        fs::read_to_string("/etc/resolv.conf").unwrap(),
+        "{}",
+        stderr(&out)
+    );
+}
+
+// ---- the home, covered like `/run` and `/tmp` (S3-1) ----
+
+/// [`run`] with `vars` in the helper's environment, as the runner's scrubbed
+/// one carries `HOME` and `PATH`.
+fn run_with(job: &JailArgs, vars: &[(&str, &Path)]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_lazarobox-shell"))
+        .args(job.render())
+        .envs(vars.iter().copied())
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .output()
+        .expect("the helper starts")
+}
+
+// The system's table holds the name a socket was bound under: one renamed or
+// linked afterwards (OpenSSH's ControlPath) is not there under its own. The
+// host must not connect first, or the new name gets into the table.
+#[test]
+fn a_socket_the_table_names_otherwise_is_covered_with_the_home() {
+    if !private_proc_available() || !python_available() {
+        return;
+    }
+    let project = Contained::new();
+    let home = project.root.parent().unwrap().to_path_buf();
+    let ssh = home.join(".ssh");
+    fs::create_dir(&ssh).unwrap();
+    let (first, renamed, linked) = (ssh.join("tmp"), ssh.join("master"), ssh.join("link"));
+    let _listening = std::os::unix::net::UnixListener::bind(&first).unwrap();
+    fs::hard_link(&first, &linked).unwrap();
+    fs::rename(&first, &renamed).unwrap();
+    let job = project.job(&connect_script(&[&renamed, &linked]));
+    let out = run_with(&job, &[("HOME", &home)]);
+    assert_eq!(stdout(&out), "closed\nclosed\n", "{}", stderr(&out));
+}
+
+#[test]
+fn the_home_keeps_only_what_was_granted_and_the_links_to_it() {
+    if !private_proc_available() {
+        return;
+    }
+    let project = Contained::new();
+    let home = project.root.parent().unwrap().to_path_buf();
+    fs::create_dir_all(home.join("tool/bin")).unwrap();
+    fs::write(home.join("tool/bin/data"), "kept\n").unwrap();
+    fs::write(home.join("secret"), "x").unwrap();
+    std::os::unix::fs::symlink("tool", home.join(".npm")).unwrap();
+    // A link outside the home, as a version manager puts on the PATH.
+    let shims = tempfile::tempdir().unwrap();
+    let entry = shims.path().join("current");
+    std::os::unix::fs::symlink(home.join("tool/bin"), &entry).unwrap();
+    let script = format!(
+        "[ -e '{h}/secret' ] || echo gone; cat '{h}/.npm/bin/data' '{e}/data'",
+        h = home.display(),
+        e = entry.display()
+    );
+    let mut job = project.job(&script);
+    job.spec.ro.push(home.join("tool"));
+    let path = PathBuf::from(format!("/usr/bin:{}", entry.display()));
+    let out = run_with(&job, &[("HOME", &home), ("PATH", &path)]);
+    assert_eq!(stdout(&out), "gone\nkept\nkept\n", "{}", stderr(&out));
+}
+
+#[test]
+fn the_program_inherits_no_descriptor_of_the_helper_s_parent() {
+    if !private_proc_available() {
+        return;
+    }
+    let job = Contained::new();
+    let args = job.job("( : <&9 ) 2>/dev/null && echo open || echo closed");
+    let out = Command::new("/bin/sh")
+        .args(["-c", "exec 9</dev/null; exec \"$0\" \"$@\""])
+        .arg(env!("CARGO_BIN_EXE_lazarobox-shell"))
+        .args(args.render())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(stdout(&out), "closed\n", "{}", stderr(&out));
+}
+
+// ---- what covering the home must not change (H-1, H-2, H-4) ----
+
+/// A home next to the project, a granted version under it, a named tool and
+/// an alias leading there, as `~/.local/bin` and a version manager have them.
+fn home_with_links(project: &Contained) -> (PathBuf, PathBuf) {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let home = project.root.parent().unwrap().to_path_buf();
+    let version = home.join("versions/v24.16.0");
+    fs::create_dir_all(version.join("bin")).unwrap();
+    let node = version.join("bin/node");
+    fs::write(&node, "#!/bin/sh\necho mine\n").unwrap();
+    fs::set_permissions(&node, fs::Permissions::from_mode(0o755)).unwrap();
+    symlink("v24.16.0", home.join("versions/v24")).unwrap();
+    fs::create_dir_all(home.join(".local/bin")).unwrap();
+    symlink(&node, home.join(".local/bin/node")).unwrap();
+    (home, version)
+}
+
+#[test]
+fn a_named_tool_env_and_a_version_alias_still_lead_to_the_granted_version() {
+    if !private_proc_available() {
+        return;
+    }
+    let project = Contained::new();
+    let (home, version) = home_with_links(&project);
+    let bin = home.join(".local/bin");
+    let script = format!(
+        "export PATH={b}:/usr/bin:/bin; node; /usr/bin/env node; '{a}'",
+        b = bin.display(),
+        a = home.join("versions/v24/bin/node").display()
+    );
+    let mut job = project.job(&script);
+    job.spec.rx.push(version);
+    let path = PathBuf::from(format!("{}:/usr/bin", bin.display()));
+    let out = run_with(&job, &[("HOME", &home), ("PATH", &path)]);
+    assert_eq!(stdout(&out), "mine\nmine\nmine\n", "{}", stderr(&out));
+}
+
+// Tools look these up: gone, a registry or a workspace would be dropped
+// without a word. They stay, and stay unreadable.
+#[test]
+fn a_tool_s_configuration_above_the_project_is_there_and_unreadable() {
+    if !private_proc_available() {
+        return;
+    }
+    let project = Contained::new();
+    let home = project.root.parent().unwrap().to_path_buf();
+    fs::create_dir(home.join(".cargo")).unwrap();
+    let names = [".cargo/config.toml", ".npmrc", "Cargo.toml", "package.json"];
+    for name in names {
+        fs::write(home.join(name), "token").unwrap();
+    }
+    let script: String = names
+        .iter()
+        .map(|name| {
+            let file = home.join(name);
+            let file = file.display();
+            format!("[ -f '{file}' ] && ! cat '{file}' 2>/dev/null && echo kept;")
+        })
+        .collect();
+    let out = run_with(&project.job(&script), &[("HOME", &home)]);
+    assert_eq!(stdout(&out), "kept\n".repeat(4), "{}", stderr(&out));
+}
+
+#[test]
+fn the_home_named_by_the_spec_is_covered_and_an_unknown_one_is_refused() {
+    if !private_proc_available() {
+        return;
+    }
+    let project = Contained::new();
+    let home = project.root.parent().unwrap().to_path_buf();
+    fs::write(home.join("secret"), "x").unwrap();
+    let script = format!("[ -e '{}/secret' ] || echo gone", home.display());
+    let without = |job: &JailArgs| {
+        Command::new(env!("CARGO_BIN_EXE_lazarobox-shell"))
+            .args(job.render())
+            .env_remove("HOME")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let mut job = project.job(&script);
+    let out = without(&job);
+    assert_eq!(out.status.code(), Some(125), "{}", stderr(&out));
+    job.spec.home = Some(home);
+    let out = without(&job);
+    assert_eq!(stdout(&out), "gone\n", "{}", stderr(&out));
+}
+
+// Dotfiles: `~/.cargo` a link, with a settings file in it. The link has to be
+// there again, or the caches behind it are not found.
+#[test]
+fn a_settings_file_behind_a_link_leaves_the_link_and_what_is_granted() {
+    if !private_proc_available() {
+        return;
+    }
+    let project = Contained::new();
+    let home = project.root.parent().unwrap().to_path_buf();
+    let real = home.join("dotfiles/cargo");
+    fs::create_dir_all(real.join("registry")).unwrap();
+    fs::write(real.join("registry/data"), "cached\n").unwrap();
+    fs::write(real.join("credentials.toml"), "token").unwrap();
+    std::os::unix::fs::symlink(&real, home.join(".cargo")).unwrap();
+    let at = home.join(".cargo");
+    let script = format!(
+        "cat '{a}/registry/data'; [ -f '{a}/credentials.toml' ] && \
+         ! cat '{a}/credentials.toml' 2>/dev/null && echo kept",
+        a = at.display()
+    );
+    let mut job = project.job(&script);
+    job.spec.rw.push(real.join("registry"));
+    let out = run_with(&job, &[("HOME", &home)]);
+    assert_eq!(stdout(&out), "cached\nkept\n", "{}", stderr(&out));
+}
+
+// What stands for a settings file is not the file: nothing done to it reaches
+// the user's.
+#[test]
+fn a_command_cannot_change_the_user_s_settings_files() {
+    if !private_proc_available() {
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let project = Contained::new();
+    let home = project.root.parent().unwrap().to_path_buf();
+    let cargo = home.join("elsewhere");
+    fs::create_dir(&cargo).unwrap();
+    let files = [
+        home.join(".npmrc"),
+        home.join("tox.ini"),
+        home.join("setup.cfg"),
+        cargo.join("config.toml"),
+    ];
+    for file in &files {
+        fs::write(file, "token").unwrap();
+        fs::set_permissions(file, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let before: Vec<_> = files.iter().map(|f| fs::metadata(f).unwrap()).collect();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let script: String = files
+        .iter()
+        .map(|file| {
+            let f = file.display();
+            format!(
+                "[ -f '{f}' ] && ! cat '{f}' 2>/dev/null && echo kept; \
+                 chmod 644 '{f}' 2>/dev/null; touch '{f}' 2>/dev/null; "
+            )
+        })
+        .collect();
+    let out = run_with(
+        &project.job(&script),
+        &[("HOME", &home), ("CARGO_HOME", &cargo)],
+    );
+    assert_eq!(stdout(&out), "kept\n".repeat(4), "{}", stderr(&out));
+    for (file, was) in files.iter().zip(before) {
+        let is = fs::metadata(file).unwrap();
+        assert_eq!(is.permissions(), was.permissions(), "{file:?}");
+        assert_eq!(is.modified().unwrap(), was.modified().unwrap(), "{file:?}");
+    }
+}
+
+#[test]
+fn a_folder_too_full_to_search_for_links_is_said() {
+    if !private_proc_available() {
+        return;
+    }
+    let project = Contained::new();
+    let home = project.root.parent().unwrap().to_path_buf();
+    let bin = home.join(".local/bin");
+    fs::create_dir_all(&bin).unwrap();
+    for n in 0..4200 {
+        fs::write(bin.join(format!("f{n}")), "").unwrap();
+    }
+    let path = PathBuf::from(format!("{}:/usr/bin", bin.display()));
+    let out = run_with(&project.job("true"), &[("HOME", &home), ("PATH", &path)]);
+    assert_eq!(
+        stderr(&out).matches("more than 4096").count(),
+        1,
+        "{}",
+        stderr(&out)
+    );
+}
+
+// The real probe: a home that cannot be named is our failure, never the
+// system's refusal.
+#[test]
+fn a_setup_that_fails_is_not_taken_for_a_refusal() {
+    if !private_proc_available() {
+        return;
+    }
+    let project = Contained::new();
+    let mut job = project.job("echo ran");
+    job.spec.home = Some(PathBuf::from("/nonexistent-home"));
+    let out = run_with(&job, &[]);
+    assert_eq!(out.status.code(), Some(125), "{}", stderr(&out));
+    assert!(
+        !stderr(&out).contains("refused by the system"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(stdout(&out), "");
+}
+
+// Through the real probe: a lock that cannot be applied (a link is never
+// followed) is our failure, so nothing would run.
+#[test]
+fn a_lock_that_cannot_be_applied_fails_the_probe() {
+    use lazarobox_shell::runtime::tools::runner::{Uncontained, containment};
+    if !private_proc_available() || fs::read_link("/bin").is_err() {
+        return;
+    }
+    let project = Contained::new();
+    let helper = Path::new(env!("CARGO_BIN_EXE_lazarobox-shell"));
+    let mut spec = project.job("true").spec;
+    spec.locked = vec![PathBuf::from("/bin")];
+    let home = (OsString::from("HOME"), std::env::var_os("HOME").unwrap());
+    let said = containment(helper, &spec, &[home], &project.root);
+    assert!(matches!(said, Some(Uncontained::Failed(_))), "{said:?}");
+}
+
+// The whole path of `run_command`, with the real helper, from a project under
+// the home the command's cover takes: the probe, then the run it stands for. A
+// linked worktree locks a `.git` file there as well.
+#[tokio::test]
+async fn a_run_from_a_project_under_the_home_is_contained_end_to_end() {
+    use lazarobox_shell::{
+        core::ai::{
+            toolchain::{Layout, Vars, toolchain_spec},
+            tools::allow::Program,
+        },
+        runtime::tools::{locked, runner, scratch::Scratch},
+    };
+    use std::sync::Arc;
+
+    if !private_proc_available() {
+        return;
+    }
+    let home = canon(&std::env::var("HOME").unwrap());
+    let repo = Contained::new();
+    assert!(
+        repo.root.starts_with(&home),
+        "the build folder is outside the home"
+    );
+    let linked = repo.root.parent().unwrap().join("linked");
+    let added = Command::new("git")
+        .args(["worktree", "add", "-q"])
+        .arg(&linked)
+        .current_dir(&repo.root)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .status()
+        .unwrap();
+    assert!(added.success());
+
+    let helper = PathBuf::from(env!("CARGO_BIN_EXE_lazarobox-shell"));
+    let shell = fs::canonicalize("/bin/sh").unwrap();
+    let home_var = (OsString::from("HOME"), home.clone().into_os_string());
+    for root in [repo.root.clone(), linked] {
+        let places = locked::places(&root);
+        let scratch = Scratch::unique(&repo.root.parent().unwrap().join("run"), "run").unwrap();
+        let layout = Layout {
+            tool: Program::Npm,
+            home: home.clone(),
+            root: root.clone(),
+            program: shell.clone(),
+            tmp: scratch.path().to_path_buf(),
+            vars: Vars::default(),
+            started: Vec::new(),
+        };
+        let mut spec = toolchain_spec(&layout, &|p| fs::canonicalize(p).ok()).unwrap();
+        spec.contain = true;
+        spec.home = Some(home.clone());
+        spec.locked = places.locked;
+        assert_eq!(
+            runner::containment(&helper, &spec, std::slice::from_ref(&home_var), &root),
+            None,
+            "{root:?}"
+        );
+        let job = runner::Job {
+            helper: helper.clone(),
+            spec,
+            tool: Program::Npm,
+            program: shell.clone(),
+            argv: [
+                "-c",
+                "echo x >.git/hooks/pre-commit || touch .git/x || echo locked",
+            ]
+            .map(OsString::from)
+            .to_vec(),
+            root: root.clone(),
+            cwd: root.clone(),
+            dir: Arc::new(fs::File::open(&root).unwrap().into()),
+            scratch,
+            timeout: std::time::Duration::from_secs(60),
+            build_env: Vec::new(),
+            unreported: runner::Unreported::default(),
+        };
+        let read = |name: &str| (name == "HOME").then(|| home.clone().into_os_string());
+        let ran = runner::run_jailed(job, &read).await.unwrap();
+        let said = ran.done.capture.text();
+        assert!(said.ends_with("locked\n"), "{root:?}: {said}");
+    }
+}
+
+// A limit the user set on the process is never the system refusing: with it,
+// nothing may run without the containment.
+#[test]
+fn a_limit_of_the_process_is_a_failure_never_a_refusal() {
+    use lazarobox_shell::runtime::tools::runner::{Uncontained, containment};
+    use std::os::unix::fs::PermissionsExt;
+    let prlimit = Path::new("/usr/bin/prlimit");
+    if !private_proc_available() || !prlimit.exists() {
+        return;
+    }
+    let project = Contained::new();
+    let spec = project.job("true").spec;
+    let home = (OsString::from("HOME"), std::env::var_os("HOME").unwrap());
+    let real = env!("CARGO_BIN_EXE_lazarobox-shell");
+    for limit in ["--nproc=1", "--nofile=4"] {
+        let helper = project.root.join(format!("helper{limit}"));
+        let script = format!("#!/bin/sh\nexec /usr/bin/prlimit {limit} '{real}' \"$@\"\n");
+        fs::write(&helper, script).unwrap();
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+        let said = containment(&helper, &spec, std::slice::from_ref(&home), &project.root);
+        assert!(
+            matches!(said, Some(Uncontained::Failed(_))),
+            "{limit}: {said:?}"
+        );
+    }
 }

@@ -20,6 +20,7 @@ use futures::{
 use tokio::{sync::mpsc, task::JoinHandle, time::timeout};
 
 mod cli;
+pub(crate) use cli::{elf_search_dirs, read_head, read_loader};
 mod cpu_check;
 mod external;
 pub mod live;

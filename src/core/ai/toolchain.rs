@@ -12,7 +12,7 @@ use std::path::{Component, Path, PathBuf};
 
 use super::jail::{
     DEV_RO_FILES, DEV_RW_FILE, ETC_LINKS, JailSpec, LINUX_RO, LINUX_RO_FILES, Os, broad_place,
-    is_canonical_form, push_unique, writable_executable,
+    is_canonical_form, push_unique, rpath::homebrew_openssl_files, writable_executable,
 };
 use super::tools::allow::Program;
 
@@ -67,6 +67,21 @@ pub struct Layout {
     /// The private `TMPDIR` of this run.
     pub tmp: PathBuf,
     pub vars: Vars,
+    /// What the run starts besides `program` (the interpreter its first line
+    /// asks for, the `node` on the `PATH`), and `program` itself when it is an
+    /// executable of its own: what each one's ELF header names.
+    pub started: Vec<Started>,
+}
+
+/// An executable a run starts, as far as its file says.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Started {
+    /// Canonical.
+    pub file: PathBuf,
+    /// The library folders of its `DT_RPATH` or `DT_RUNPATH`, as written.
+    pub lib_dirs: Vec<PathBuf>,
+    /// Its ELF loader, canonical.
+    pub loader: Option<PathBuf>,
 }
 
 /// Why a run cannot be jailed. Every case fails closed: no spec.
@@ -134,6 +149,13 @@ pub fn toolchain_spec(
     let covered =
         |spec: &JailSpec, path: &Path| spec.exec_paths().iter().any(|x| path.starts_with(x));
     let mut roots = Vec::new();
+    let brew = brew_grants(layout, resolve);
+    for root in brew.rx {
+        if broad_place(&root, &homes) {
+            return Err(Refusal::Program(layout.program.clone()));
+        }
+        push_unique(&mut spec.rx, root);
+    }
     match layout.tool {
         Program::Cargo if layout.program.starts_with(cargo_home.join("bin")) => {
             roots.push(cargo_home.join("bin"));
@@ -185,6 +207,14 @@ pub fn toolchain_spec(
         return Err(Refusal::Program(layout.program.clone()));
     }
 
+    for dir in brew.ro {
+        if !broad_place(&dir, &homes) {
+            push_unique(&mut spec.ro, dir);
+        }
+    }
+    for file in brew.ro_files {
+        push_unique(&mut spec.ro_files, file);
+    }
     spec.ro.extend(LINUX_RO.map(PathBuf::from));
     spec.ro_files.extend(LINUX_RO_FILES.map(PathBuf::from));
     spec.ro_files.extend(DEV_RO_FILES.map(PathBuf::from));
@@ -232,6 +262,117 @@ pub fn toolchain_spec(
         return Err(Refusal::Never(bad.clone()));
     }
     Ok(spec)
+}
+
+/// What a run gets from a Homebrew prefix. Read and execute only.
+#[derive(Default)]
+struct Brewed {
+    /// The formulas and global packages that hold what the run starts.
+    rx: Vec<PathBuf>,
+    /// The library folders of the formulas those load from.
+    ro: Vec<PathBuf>,
+    ro_files: Vec<PathBuf>,
+}
+
+/// The grants of node, npm, pnpm, yarn, go, python and pytest installed with
+/// Homebrew, wherever the prefix is. The prefix is taken from where the files
+/// really are, never from a variable, and nothing of it is granted whole: it
+/// is the user's, holds every other program and the services' data (`var`).
+/// A link inside it needs no rule of its own: Landlock judges what it leads
+/// to.
+fn brew_grants(layout: &Layout, resolve: &dyn Fn(&Path) -> Option<PathBuf>) -> Brewed {
+    let mut out = Brewed::default();
+    if !matches!(
+        layout.tool,
+        Program::Npm
+            | Program::Pnpm
+            | Program::Yarn
+            | Program::Go
+            | Program::Python3
+            | Program::Pytest
+    ) {
+        return out;
+    }
+    let program = Started {
+        file: layout.program.clone(),
+        ..Started::default()
+    };
+    // A first line may name anything: only an interpreter of the covered tools
+    // opens its place.
+    let interpreters = layout.started.iter().filter(|started| {
+        started.file == layout.program
+            || (started.file.file_name().and_then(|n| n.to_str()))
+                .is_some_and(|name| name == "node" || name.starts_with("python"))
+    });
+    for started in std::iter::once(&program).chain(interpreters) {
+        // Nothing the project holds opens anything.
+        if started.file.starts_with(&layout.root) {
+            continue;
+        }
+        let Some((prefix, package)) = brew_package(&started.file, resolve) else {
+            continue;
+        };
+        push_unique(&mut out.rx, package);
+        // Where a formula's python finds what is installed for it, pytest
+        // among it.
+        if let Some(name) = started.file.file_name().and_then(|n| n.to_str())
+            && name.starts_with("python3.")
+            && let Some(packages) = resolve(&prefix.join("lib").join(name).join("site-packages"))
+            && packages.starts_with(prefix.join("lib"))
+        {
+            push_unique(&mut out.ro, packages);
+        }
+        let cellar = prefix.join("Cellar");
+        let libraries = (started.lib_dirs.iter())
+            .filter_map(|dir| resolve(dir))
+            .filter(|dir| {
+                dir.strip_prefix(&cellar)
+                    .is_ok_and(|rest| rest.components().count() > 2)
+            });
+        for dir in libraries {
+            push_unique(&mut out.ro, dir);
+        }
+        let etc = prefix.join("etc");
+        let files = homebrew_openssl_files(&started.lib_dirs);
+        for file in files.iter().filter_map(|file| resolve(file)) {
+            if file.starts_with(&etc) {
+                push_unique(&mut out.ro_files, file);
+            }
+        }
+        // Homebrew's own C library, where the system's is too old for it. The
+        // loader is what the file says of itself, so nothing else counts.
+        if let Some(rest) = started
+            .loader
+            .as_deref()
+            .and_then(|loader| loader.strip_prefix(&cellar).ok())
+            && let [formula, version, _, ..] = rest.iter().collect::<Vec<_>>()[..]
+            && formula.to_str().is_some_and(|f| f.starts_with("glibc"))
+        {
+            push_unique(&mut out.rx, cellar.join(formula).join(version));
+        }
+    }
+    out
+}
+
+/// The Homebrew prefix that holds `file` and the formula version or the global
+/// node package it belongs to. A prefix is a folder with `bin/brew`.
+fn brew_package(
+    file: &Path,
+    resolve: &dyn Fn(&Path) -> Option<PathBuf>,
+) -> Option<(PathBuf, PathBuf)> {
+    file.ancestors().skip(1).find_map(|prefix| {
+        let rest = file.strip_prefix(prefix).ok()?;
+        let parts: Vec<&str> = rest.iter().filter_map(|part| part.to_str()).collect();
+        let below = match parts.as_slice() {
+            ["Cellar", _, _, _, ..] => 3,
+            ["lib", "node_modules", scope, _, _, ..] if scope.starts_with('@') => 4,
+            ["lib", "node_modules", name, _, ..] if !name.starts_with('@') => 3,
+            _ => return None,
+        };
+        resolve(&prefix.join("bin/brew"))?;
+        let package: PathBuf = rest.iter().take(below).collect();
+        Some((prefix.to_path_buf(), prefix.join(package)))
+    })
 }
 
 /// The node folder of a version manager that holds `program`, when it sits in

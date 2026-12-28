@@ -88,6 +88,23 @@ const SCHEMES: [&[u8]; 3] = [b"bearer", b"basic", b"token"];
 /// the value of an assignment to a `password`, `secret`, `token`, `api_key`,
 /// `access_key` or `*_key` name. Idempotent, total and linear in the input.
 pub fn redact(text: &str) -> Redacted {
+    let found = spans(text);
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    for &(start, end) in &found {
+        out.push_str(&text[copied..start]);
+        out.push_str(MASK);
+        copied = end;
+    }
+    out.push_str(&text[copied..]);
+    Redacted {
+        text: out,
+        hits: found.len(),
+    }
+}
+
+/// The byte ranges of `text` that [`redact`] replaces, in order.
+pub fn spans(text: &str) -> Vec<(usize, usize)> {
     let bytes = text.as_bytes();
     let mut scan = Scan {
         text,
@@ -95,9 +112,7 @@ pub fn redact(text: &str) -> Redacted {
         jwt_dead_until: 0,
         assign_dead_until: 0,
     };
-    let mut out = String::with_capacity(text.len());
-    let mut hits = 0;
-    let mut copied = 0;
+    let mut found = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
         match scan.hit_at(i) {
@@ -105,17 +120,13 @@ pub fn redact(text: &str) -> Redacted {
             // second pass leaves the first one's output alone.
             Some((start, end)) if &text[start..end] == MASK => i = end,
             Some((start, end)) => {
-                out.push_str(&text[copied..start]);
-                out.push_str(MASK);
-                hits += 1;
-                copied = end;
+                found.push((start, end));
                 i = end;
             }
             None => i += 1,
         }
     }
-    out.push_str(&text[copied..]);
-    Redacted { text: out, hits }
+    found
 }
 
 /// Where the secret that a cut of `text` at byte `cut` would split starts, if

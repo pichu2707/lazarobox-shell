@@ -38,12 +38,23 @@ Terms: "jail" = the Landlock sandbox (ABI 3 or higher) used for the child. "Root
 - GIVEN `python3 -m pytest` and a `python3` that the PATH resolves to outside the sandbox's system rx paths, at `<install>/bin/python3.X`, with `<install>/lib/python3.X/os.py` present (pyenv, uv, python.org)
 - WHEN the sandbox rules are built
 - THEN `<install>` is granted read and execute, decided from the paths alone: no interpreter is run and no `pyvenv.cfg` is read
-- AND an `<install>` inside a Homebrew `Cellar`, one too broad to grant (the home folder or above), and a pyenv shim (a `python3` with no version in its name) are refused as below
+- AND an `<install>` inside a `Cellar` that is not a Homebrew prefix's (no `bin/brew`), one too broad to grant (the home folder or above), and a pyenv shim (a `python3` with no version in its name) are refused as below
 
 #### Scenario: python3 outside the system paths [auto]
-- GIVEN `python3 -m pytest` and a `python3` that the PATH resolves to outside the sandbox's system rx paths that is not a self-contained install (for example Homebrew's `/home/linuxbrew/.linuxbrew/bin/python3`, or a venv whose canonical interpreter lives there)
+- GIVEN `python3 -m pytest` and a `python3` that the PATH resolves to outside the sandbox's system rx paths that is not a self-contained install (for example a pyenv shim)
 - WHEN the sandbox rules are built, before anything starts
 - THEN the call is refused with `python3 at "<resolved path>" is outside the sandbox's system paths (/usr, /bin, /lib, /lib64, /usr/local) and is not a self-contained install (pyenv, uv); what it needs cannot be read. Put a system python3 first on the PATH or run pytest directly`, and no interpreter is run or `pyvenv.cfg` read to decide
+
+#### Scenario: A program installed with Homebrew on Linux [auto]
+- GIVEN `npm`, `pnpm`, `yarn`, `go`, `pytest` or `python3` that resolves inside a Homebrew prefix (a folder with `bin/brew`), in `Cellar/<formula>/<version>` or in `lib/node_modules/<package>`
+- WHEN the sandbox rules are built
+- THEN the formula or package of the program, of the interpreter it starts and of that interpreter's loader get read and execute, and the library folders that interpreter names inside `Cellar`, Homebrew's `openssl.cnf` and `cert.pem` and, for a formula's `python3.X`, `lib/python3.X/site-packages` get read only
+- AND the prefix is taken from the resolved files, never from a variable; nothing in it is writable; the prefix, `var`, `etc`, `lib`, `bin`, `opt` and `Cellar` are never granted whole
+
+#### Scenario: A program in no known place [auto]
+- GIVEN a program that resolves outside every place the sandbox can grant
+- WHEN `run_command` is called
+- THEN it is refused with `the program at "<resolved path>" is not in a place the sandbox can grant` and what the user can do, and nothing starts
 
 #### Scenario: python3 any other way [auto]
 - GIVEN `python3 -c ...`, `python3 -I -m pytest`, `python -m pytest` and `python3 -m other`

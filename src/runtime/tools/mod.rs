@@ -9,6 +9,7 @@ pub mod fs;
 pub mod git;
 pub mod host;
 pub mod integrity;
+pub mod locked;
 pub mod open;
 pub mod orchestra;
 pub mod pending;
