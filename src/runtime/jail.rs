@@ -251,6 +251,7 @@ mod imp {
         let mut spec = job.spec.clone();
         if job.spec.contain {
             contain(&job.spec).map_err(Failure::NotEnforced)?;
+            limit_processes().map_err(Failure::NotEnforced)?;
             spec.rw.extend(pnpm_locks().map_err(Failure::NotEnforced)?);
         } else if job.spec.private_proc {
             private_proc().map_err(Failure::NotEnforced)?;
@@ -780,6 +781,58 @@ mod imp {
         Err(Failure::Exec(job.program.display().to_string(), error))
     }
 
+    /// The most processes and threads of a contained command.
+    const PROCESSES: u64 = 4096;
+
+    /// Bounds the processes of the new user namespace. Since Linux 5.14 the
+    /// kernel counts them per namespace (`ucounts`), so the user's own do not
+    /// count; before that the count is the user's everywhere, and no limit is
+    /// set. Called after `unshare`: before it, this would bound the user.
+    fn limit_processes() -> Result<(), String> {
+        // SAFETY: an all-zero `utsname` is valid, and `uname` only fills it.
+        let mut name: libc::utsname = unsafe { std::mem::zeroed() };
+        // SAFETY: `name` outlives the call.
+        if unsafe { libc::uname(&mut name) } != 0 {
+            return Ok(());
+        }
+        // SAFETY: the kernel ends `release` with a zero byte.
+        let release = unsafe { std::ffi::CStr::from_ptr(name.release.as_ptr()) };
+        let mut parts = (release.to_str().unwrap_or_default())
+            .split(|c: char| !c.is_ascii_digit())
+            .map(|part| part.parse::<u32>().unwrap_or(0));
+        let version = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+        if version < (5, 14) {
+            return Ok(());
+        }
+        set_limit(libc::RLIMIT_NPROC, PROCESSES)
+    }
+
+    /// Sets both bounds of one limit of this process.
+    fn set_limit(resource: libc::__rlimit_resource_t, value: u64) -> Result<(), String> {
+        // A value this platform cannot hold is an error, never "no limit".
+        let value = libc::rlim_t::try_from(value).map_err(|_| RLIMIT_REASON.to_owned())?;
+        let mut current = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `current` is a valid struct that outlives the call.
+        if unsafe { libc::getrlimit(resource, &mut current) } != 0 {
+            return Err(RLIMIT_REASON.to_owned());
+        }
+        // A hard limit the parent already lowered stays: raising it is
+        // EPERM, and the lower bound is the stricter one anyway.
+        let value = value.min(current.rlim_max);
+        let rlim = libc::rlimit {
+            rlim_cur: value,
+            rlim_max: value,
+        };
+        // SAFETY: `rlim` is a valid, initialized struct that outlives the call.
+        if unsafe { libc::setrlimit(resource, &rlim) } != 0 {
+            return Err(RLIMIT_REASON.to_owned());
+        }
+        Ok(())
+    }
+
     /// Sets the spec's resource limits (soft and hard) on this process, so the
     /// program inherits them through `exec`.
     fn set_limits(spec: &JailSpec) -> Result<(), String> {
@@ -789,27 +842,7 @@ mod imp {
                 Limit::FileSize => libc::RLIMIT_FSIZE,
                 Limit::CpuSeconds => libc::RLIMIT_CPU,
             };
-            // A value this platform cannot hold is an error, never "no limit".
-            let value = libc::rlim_t::try_from(*value).map_err(|_| RLIMIT_REASON.to_owned())?;
-            let mut current = libc::rlimit {
-                rlim_cur: 0,
-                rlim_max: 0,
-            };
-            // SAFETY: `current` is a valid struct that outlives the call.
-            if unsafe { libc::getrlimit(resource, &mut current) } != 0 {
-                return Err(RLIMIT_REASON.to_owned());
-            }
-            // A hard limit the parent already lowered stays: raising it is
-            // EPERM, and the lower bound is the stricter one anyway.
-            let value = value.min(current.rlim_max);
-            let rlim = libc::rlimit {
-                rlim_cur: value,
-                rlim_max: value,
-            };
-            // SAFETY: `rlim` is a valid, initialized struct that outlives the call.
-            if unsafe { libc::setrlimit(resource, &rlim) } != 0 {
-                return Err(RLIMIT_REASON.to_owned());
-            }
+            set_limit(resource, *value)?;
         }
         Ok(())
     }

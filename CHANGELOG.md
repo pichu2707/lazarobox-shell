@@ -10,6 +10,12 @@ baseline.
 
 ## [Unreleased]
 
+### Changed
+
+- **Limits of a contained command.** On Linux 5.14 or later it has at most 4096 processes and threads at once.
+- **An empty `.git` folder is removed.** In the project's root it is no repository: it goes after a command, and Go then gets `-buildvcs=false` (your `GOFLAGS` stay).
+- **More files count as build files.** Lockfiles, the settings of the Rust, Node, Python and Go tools and of the test runners, `.npmrc`, `.yarnrc`, `binding.gyp`, `GNUmakefile`, `*.config.*`, `.*rc` files and `tsconfig*.json` now carry the warning in the batch review, and a batch with one of them always opens it.
+
 ### Fixed
 
 - **The fix of a failed fetch or pull is readable whole.** The row of a network failure of `git_fetch` or `git_pull` was cut at 120 characters, mid-fix.

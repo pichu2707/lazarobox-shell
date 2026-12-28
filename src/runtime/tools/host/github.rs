@@ -574,6 +574,7 @@ pub(super) async fn run(
     }
     // From the next call on, the conversation's file reads ask on `*-cloud`.
     scope.github_read.store(true, Ordering::Relaxed);
+    scope.shell_blocked.store(true, Ordering::Relaxed);
     // A project read names no repository: there is no fork to note.
     let note = match call {
         GhCall::ProjectList { .. } => String::new(),
