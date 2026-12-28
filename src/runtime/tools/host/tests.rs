@@ -94,7 +94,7 @@ pub(super) fn read(path: &str) -> Call {
 }
 
 /// The ids and statuses of `events`, checking they come as call, result.
-/// A `Masked` notice is not part of the pair: a cloud turn masks what a result
+/// The live lines of a command are left out, and a `Masked` notice too: a cloud turn masks what a result
 /// holds, and a random temp path can look like personal data. The tests that
 /// are about masking read those events themselves.
 pub(super) fn pair(events: &[StreamEvent]) -> (CallId, Option<ApprovalAsk>, ToolStatus, String) {

@@ -52,9 +52,11 @@ pub fn line_style(theme: &LazaroboxTheme, kind: LineKind) -> Style {
         LineKind::Code => Style::default().fg(theme.success_green).bg(theme.bg_panel),
         LineKind::System => base.fg(theme.warning_orange),
         LineKind::Waiting => base.fg(theme.text_muted).add_modifier(Modifier::ITALIC),
-        LineKind::Mark | LineKind::Reasoning | LineKind::Usage => base.fg(theme.text_muted),
+        LineKind::Mark | LineKind::Reasoning | LineKind::Usage | LineKind::Live => {
+            base.fg(theme.text_muted)
+        }
         LineKind::ReasoningHead => base.fg(theme.ai_purple),
-        LineKind::Tool => base.fg(theme.info_blue),
+        LineKind::Tool | LineKind::Running => base.fg(theme.info_blue),
         LineKind::ToolAlert => base.fg(theme.warning_orange),
         LineKind::Hint | LineKind::Queued => {
             base.fg(theme.text_muted).add_modifier(Modifier::ITALIC)
@@ -255,22 +257,24 @@ impl<'a> ChatView<'a> {
         }
     }
 
-    /// The seconds the wait line has run, after its last row. They change
-    /// every second, so they are drawn here and never cached with the lines;
-    /// only what fits is drawn, so the row count never changes.
+    /// The seconds the wait line, or a running command, has run, after its
+    /// row. They change every second, so they are drawn here and never cached
+    /// with the lines; only what fits is drawn, so the row count never changes.
     fn draw_wait_suffix(&self, buf: &mut Buffer, rect: Rect, y: u16, line: &Line) {
         let Some(now) = self.now else { return };
-        if line.kind != LineKind::Waiting {
-            return;
-        }
-        let Some(elapsed) = self.chat.wait_elapsed(now) else {
-            return;
-        };
         let used = text_width(&line.text);
         let room = usize::from(rect.width).saturating_sub(used);
-        if let Some(suffix) = wait_line::suffix(elapsed, self.chat.wait_limit(), room) {
+        let suffix = match line.kind {
+            LineKind::Waiting => (self.chat.wait_elapsed(now))
+                .and_then(|elapsed| wait_line::suffix(elapsed, self.chat.wait_limit(), room)),
+            LineKind::Running => (self.chat.live_since())
+                .map(|since| format!(" {}s", now.saturating_duration_since(since).as_secs()))
+                .filter(|suffix| suffix.len() <= room),
+            _ => None,
+        };
+        if let Some(suffix) = suffix {
             let x = rect.x + u16::try_from(used).unwrap_or(0);
-            buf.set_stringn(x, y, &suffix, room, self.style(LineKind::Waiting));
+            buf.set_stringn(x, y, &suffix, room, self.style(line.kind));
         }
     }
 
@@ -519,7 +523,7 @@ impl ChatView<'_> {
             for (row, line) in lines.iter().skip(top).take(height).enumerate() {
                 let y = transcript.y + u16::try_from(row).unwrap_or(0);
                 self.draw_line(buf, transcript, y, line);
-                if top + row + 1 == lines.len() {
+                if top + row + 1 == lines.len() || line.kind == LineKind::Running {
                     self.draw_wait_suffix(buf, transcript, y, line);
                 }
                 self.draw_selection(buf, transcript, y, top + row);

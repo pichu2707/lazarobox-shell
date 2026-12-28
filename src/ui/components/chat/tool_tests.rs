@@ -200,3 +200,28 @@ fn snapshot_a_worker_pane_line_shows_its_whole_hint_at_80_and_40_columns() {
         assert!(whole(&buf).contains(WHOLE), "{}", text(&buf));
     }
 }
+
+// The seconds are drawn from the clock of the view, after `running`.
+#[test]
+fn a_running_command_shows_how_long_it_has_run() {
+    let (mut chat, turn) = open_turn();
+    chat.apply(turn, call(1, "run_command", "cargo test"));
+    let start = std::time::Instant::now();
+    let live = |lines: &[&str]| StreamEvent::ToolLive {
+        id: CallId(1),
+        lines: lines.iter().map(|&line| line.to_owned()).collect(),
+    };
+    chat.apply_at(turn, live(&[]), start);
+    chat.apply(turn, live(&["Compiling one", "Compiling two"]));
+    let area = Rect::new(0, 0, 40, 16);
+    let mut buf = Buffer::empty(area);
+    let theme = theme();
+    ChatView::new(&chat, &theme)
+        .now(start + std::time::Duration::from_millis(12_400))
+        .render(area, &mut buf);
+    let shown = text(&buf);
+    assert!(
+        shown.contains("» run_command cargo test\n  running 12s\n  ┊ Compiling one\n  ┊ Compiling two"),
+        "{shown}"
+    );
+}

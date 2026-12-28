@@ -3,13 +3,25 @@
 //! answer text is never read for them. Rows are shown, never stored and never
 //! sent to the engine (like reasoning).
 
+use std::time::Instant;
+
 use super::{
     ChatState, Entry, Phase,
     engine::{CallId, ToolStatus},
+    transcript::{self, Scroll},
 };
 
 /// What a result row shows for a call whose turn ended before its result.
 pub const NO_RESULT: &str = "the turn ended first";
+/// The same for a command that was running: the end of its turn kills it.
+pub const STOPPED: &str = "the turn ended first; the command was stopped";
+
+/// A command that runs: since when, and the last lines it printed.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Live {
+    pub since: Instant,
+    pub lines: Vec<String>,
+}
 
 /// One tool call as the transcript shows it: the call and, once the host
 /// reports it, its result.
@@ -19,6 +31,7 @@ pub struct ToolRow {
     name: String,
     summary: String,
     result: Option<(ToolStatus, String)>,
+    live: Option<Live>,
 }
 
 impl ToolRow {
@@ -29,6 +42,11 @@ impl ToolRow {
     /// The short, sanitized argument summary.
     pub fn summary(&self) -> &str {
         &self.summary
+    }
+
+    /// The command of this call, while it runs.
+    pub fn live(&self) -> Option<&Live> {
+        self.live.as_ref()
     }
 
     /// The status and the short summary of the result, once it arrived.
@@ -59,6 +77,7 @@ impl ChatState {
             name,
             summary,
             result: None,
+            live: None,
         });
         let live_answer = (self.phase == Phase::Streaming)
             .then(|| {
@@ -76,16 +95,68 @@ impl ChatState {
     /// The result of a call: completes its row. A result for an id with no
     /// row, or whose row already has one, is ignored: a call is paired once.
     pub(super) fn tool_result(&mut self, id: CallId, status: ToolStatus, summary: String) {
-        if let Some(row) = self.tool_row(id)
-            && row.result.is_none()
-        {
-            row.result = Some((status, summary));
+        let done = self.keeping_view(|chat| {
+            let row = chat.tool_row(id).filter(|row| row.result.is_none());
+            row.map(|row| {
+                row.result = Some((status, summary));
+                row.live = None;
+            })
+        });
+        if done.is_some() {
             if let Some((_, number)) = self.expected_typed.take_if(|(call, _)| *call == id)
                 && status == ToolStatus::Ok
             {
                 self.typed_not_run = Some(number);
             }
         }
+    }
+
+    /// The command of call `id` runs and printed `lines` last.
+    pub(super) fn tool_live(&mut self, id: CallId, lines: Vec<String>, now: Instant) {
+        self.keeping_view(|chat| {
+            if let Some(row) = chat.tool_row(id)
+                && row.result.is_none()
+            {
+                let since = row.live.as_ref().map_or(now, |live| live.since);
+                row.live = Some(Live { since, lines });
+            }
+        });
+    }
+
+    /// Since when the running command of the chat runs.
+    pub fn live_since(&self) -> Option<Instant> {
+        Some(self.running_row()?.live.as_ref()?.since)
+    }
+
+    /// The line of the command the chat runs now.
+    pub fn running_command(&self) -> Option<&str> {
+        Some(self.running_row()?.summary())
+    }
+
+    fn running_row(&self) -> Option<&ToolRow> {
+        self.entries.iter().rev().find_map(|e| match e {
+            Entry::Tool(row) if row.live.is_some() => Some(row),
+            _ => None,
+        })
+    }
+
+    /// Runs `change` on the rows without moving what a scrolled user reads:
+    /// rows that grow or shrink above the first visible line move it along.
+    fn keeping_view<T>(&mut self, change: impl FnOnce(&mut Self) -> T) -> T {
+        let pinned = match (self.scroll, self.cache.shown()) {
+            (Scroll::Pinned(top), Some(shown)) => Some((top, shown)),
+            _ => None,
+        };
+        let out = change(self);
+        if let Some((top, (width, before))) = pinned {
+            let after = transcript::build(self, width);
+            let same = before.iter().zip(&after).take_while(|(a, b)| a == b).count();
+            if top > same {
+                let top = (top + after.len()).saturating_sub(before.len()).max(same);
+                self.scroll = Scroll::Pinned(top);
+            }
+        }
+        out
     }
 
     /// The turn is over: a call that never got its result ends as an error
@@ -95,7 +166,11 @@ impl ChatState {
             if let Entry::Tool(row) = entry
                 && row.result.is_none()
             {
-                row.result = Some((ToolStatus::Error, NO_RESULT.to_owned()));
+                let why = match row.live.take() {
+                    Some(_) => STOPPED,
+                    None => NO_RESULT,
+                };
+                row.result = Some((ToolStatus::Error, why.to_owned()));
             }
         }
     }
