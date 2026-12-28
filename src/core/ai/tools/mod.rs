@@ -29,6 +29,7 @@ pub mod run;
 pub mod screen;
 pub mod servers;
 pub mod settle;
+pub mod shell;
 pub mod stage;
 pub mod summary;
 pub mod windows;
@@ -781,7 +782,7 @@ const fn id(name: &'static str, required: bool) -> ArgDef {
 
 /// The built-ins in offer order. `Access::Read` is only a classification,
 /// not an approval rule: see [`Access`].
-const BUILT_INS: [ToolDef; 39] = [
+const BUILT_INS: [ToolDef; 40] = [
     ToolDef {
         name: "find_dir",
         description: "Find directories under the user's home whose name contains the query. Names that look like secrets are left out and the result says so.",
@@ -952,6 +953,13 @@ const BUILT_INS: [ToolDef; 39] = [
         access: Access::Write,
         family: Family::Exec,
         args: allow::RUN_ARGS,
+    },
+    ToolDef {
+        name: "run_shell",
+        description: "Run one shell command line in the project folder, in the background, and receive its output. Use it for tests, builds, installs and file commands. The user approves it with one key (a read-only command may run at once). Never print a command for the user to copy or run: call this tool instead. It has no terminal and takes no input; a folder change does not last between calls.",
+        access: Access::Write,
+        family: Family::Shell,
+        args: shell::SHELL_ARGS,
     },
     ToolDef {
         name: "git_status",
@@ -1541,8 +1549,11 @@ fn parse_built_in(name: &str, args: &Value, set: FamilySet) -> Result<Call, Tool
             name: text,
             email: field("email"),
         }),
+        // `run_shell` has a definition and no call yet: nothing runs it, so
+        // it parses as unknown even in a set that names its family.
+        "run_shell" => Err(ToolError::UnknownTool),
         // Unreachable: the name was found in `BUILT_INS` above and every
-        // built-in has an arm. Kept so a new built-in cannot become a
+        // other built-in has an arm. Kept so a new built-in cannot become a
         // `run_in_pane` by falling through.
         _ => Err(ToolError::UnknownTool),
     }

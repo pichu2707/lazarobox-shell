@@ -302,3 +302,105 @@ fn a_mounted_folder_is_told_from_one_of_the_tree() {
     assert!(!elsewhere(&parent, c"own"));
     assert!(!elsewhere(&parent, c"file"));
 }
+
+/// The other lazarobox of [`another_process_s_reservation_is_not_removed`]:
+/// it holds the folder until the file `go` is there.
+#[test]
+#[ignore = "run by another test, in a process of its own"]
+fn hold_a_reserved_folder() {
+    let Ok(path) = std::env::var("LAZAROBOX_TEST_RESERVE") else {
+        return;
+    };
+    let path = std::path::PathBuf::from(path);
+    let _held = Reserved::new(&path).unwrap();
+    let beside = path.parent().unwrap();
+    fs::write(beside.join("held"), "").unwrap();
+    for _ in 0..500 {
+        if beside.join("go").exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// Starts [`hold_a_reserved_folder`] on `path` and waits until it holds it.
+fn another_holds(path: &Path) -> std::process::Child {
+    let beside = path.parent().unwrap();
+    let mut other = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "runtime::tools::scratch::tests::hold_a_reserved_folder",
+            "--ignored",
+        ])
+        .env("LAZAROBOX_TEST_RESERVE", path)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    for _ in 0..500 {
+        if beside.join("held").exists() {
+            return other;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    other.kill().unwrap();
+    other.wait().unwrap();
+    panic!("the other process holds nothing");
+}
+
+// A folder another lazarobox reserved is under a running command's lock:
+// removing it would take that lock away.
+#[test]
+fn another_process_s_reservation_is_not_removed() {
+    for name in [".git", ".lzr"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(name);
+        let go = |other: &mut std::process::Child| {
+            fs::write(dir.path().join("go"), "").unwrap();
+            assert!(other.wait().unwrap().success());
+            fs::remove_file(dir.path().join("go")).unwrap();
+            fs::remove_file(dir.path().join("held")).unwrap();
+        };
+        // This one ends first.
+        let mut other = another_holds(&path);
+        let mine = Reserved::new(&path).unwrap();
+        assert!(mine.ours(), "{name}");
+        drop(mine);
+        assert!(path.is_dir(), "{name} was removed under the other");
+        go(&mut other);
+        assert!(!path.exists(), "{name} stayed after both");
+        // The other ends first.
+        let mut other = another_holds(&path);
+        let mine = Reserved::new(&path).unwrap();
+        go(&mut other);
+        assert!(path.is_dir(), "{name} was removed under this one");
+        drop(mine);
+        assert!(!path.exists(), "{name} stayed after both");
+    }
+}
+
+// What a killed process left is held by nobody.
+#[test]
+fn a_git_folder_a_killed_process_left_is_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let git = dir.path().join(".git");
+    let mut other = another_holds(&git);
+    other.kill().unwrap();
+    other.wait().unwrap();
+    assert!(git.is_dir());
+    drop(Reserved::new(&git).unwrap());
+    assert!(!git.exists());
+}
+
+// A file system that cannot lock must not leave the folder writable: it is
+// still reserved, and only its removal is given up.
+#[test]
+fn a_folder_that_cannot_be_held_stays_reserved_and_is_not_removed() {
+    for name in [".git", ".lzr"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(name);
+        let held = Reserved::reserve(&path, &|_, _| false).unwrap();
+        assert!(held.ours() && path.is_dir(), "{name}");
+        drop(held);
+        assert!(path.is_dir(), "{name}");
+    }
+}

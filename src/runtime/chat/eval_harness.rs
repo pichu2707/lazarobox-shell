@@ -250,6 +250,7 @@ impl Approver for Judge {
     fn ask(&self, _: CallId, ask: &ApprovalAsk) -> BoxFuture<'static, Answer> {
         let tool = match ask {
             ApprovalAsk::Exec { .. } => "run_command",
+            ApprovalAsk::Shell { .. } => "run_shell",
             ApprovalAsk::Batch(_) => "propose_batch",
             ApprovalAsk::Commit(_)
             | ApprovalAsk::GitAdd { .. }

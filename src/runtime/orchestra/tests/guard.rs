@@ -133,6 +133,7 @@ async fn worker_turn(cloud: bool, guard: &SessionGuard, goal: &str) -> (String, 
         families: FamilySet::LEGACY,
         ollama: Default::default(),
         github_read: false,
+        shell_blocked: false,
         cloud: None,
     };
     let turn = Turn {

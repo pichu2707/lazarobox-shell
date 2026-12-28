@@ -241,7 +241,7 @@ impl Fixture {
                 rwx: vec![self.root.clone()],
                 ..Default::default()
             },
-            tool,
+            tool: Some(tool),
             program: PathBuf::from("/bin/sh"),
             argv: vec![OsString::from("-c"), OsString::from(script)],
             root: self.root.clone(),
@@ -424,6 +424,25 @@ async fn a_dropped_run_removes_its_private_folder_too() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(gone, "the private folder outlived the dropped run");
+}
+
+// A value of its own makes `go` link again: `build` would write another
+// binary each time and `test` would not reuse what it linked.
+#[tokio::test]
+async fn only_go_run_is_made_to_link_again() {
+    let fx = fixture();
+    let mut values = Vec::new();
+    for verb in ["run", "run", "build", "test", "vet"] {
+        // The stand-in program is `/bin/sh`: it runs the file of the verb.
+        std::fs::write(fx.root.join(verb), "echo \"[$GO_EXTLINK_ENABLED]\"").unwrap();
+        let mut job = fx.job(Program::Go, "");
+        job.argv = vec![OsString::from(verb)];
+        let done = run_jailed(job, &parent).await.unwrap().done;
+        values.push(lines(&done).last().unwrap().clone());
+    }
+    assert_ne!(values[0], "[]");
+    assert_ne!(values[0], values[1], "each run has its own");
+    assert_eq!(values[2..], ["[]", "[]", "[]"]);
 }
 
 #[tokio::test]
@@ -1119,12 +1138,14 @@ async fn streaming_a_sink_that_fails_ends_the_run_with_its_error() {
     assert!(failed.is_err_and(|e| e.to_string().contains("disk full")));
 }
 
+#[cfg(target_os = "linux")]
 fn contained(helper: &Path) -> Option<Uncontained> {
     containment(helper, &JailSpec::default(), &[], Path::new("/"))
 }
 
 // A helper script that says `$1` for the whole containment and `$2` for the
 // bare one.
+#[cfg(target_os = "linux")]
 fn saying(fx: &Fixture, name: &str, command: &str, bare: &str) -> PathBuf {
     let say = |word: &str| {
         if word.is_empty() {
@@ -1145,6 +1166,7 @@ fn saying(fx: &Fixture, name: &str, command: &str, bare: &str) -> PathBuf {
 
 // What the probe runs is the system's `true`: whatever it resolves to there,
 // it is granted, so a system's layout is never taken for a refusal.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_containment_probe_grants_the_program_it_runs() {
     let fx = fixture();
@@ -1159,6 +1181,7 @@ fn the_containment_probe_grants_the_program_it_runs() {
     assert!(args.contains(&format!("--rx\n{program}\n")), "{args}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_containment_probe_tells_a_refusal_from_a_failure() {
     let fx = fixture();
@@ -1305,6 +1328,7 @@ async fn hook_installers_are_told_to_stand_down_only_under_the_lock() {
 
 // Without Landlock's abstract socket scope (ABI 6) the mount namespace cannot
 // close them, and the prompt has to say so.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_system_without_the_abstract_scope_is_said() {
     let with = |abi| crate::core::ai::jail::support_from_abi(abi);

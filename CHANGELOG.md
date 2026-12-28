@@ -14,6 +14,27 @@ baseline.
 
 - **The chat can comment on an issue or a pull request (#543).** `gh_issue_comment` writes to the repository of the chat folder, and only while the GitHub tools and Write are both on. Every comment asks for your `y`, in every mode: the question shows the whole text with hidden characters written out, the repository and whether it is public, who is notified, and whether GitHub text was read in the chat. A text with a secret is refused before the question. A failure says whether nothing was sent or it may have been, and nothing is sent twice on its own. Workers and the coordinator never have it.
 - **`github = true` with `write = true` now also offers writing to GitHub.** If you already have both on, the chat can propose a comment from this version on. Nothing is sent without your `y` to that text.
+
+### Changed
+
+- **Limits of a contained command.** On Linux 5.14 or later it has at most 4096 processes and threads at once.
+- **An empty `.git` folder is removed.** In the project's root it is no repository: it goes after a command, and Go then gets `-buildvcs=false` (your `GOFLAGS` stay).
+- **More files count as build files.** Lockfiles, the settings of the Rust, Node, Python and Go tools and of the test runners, `.npmrc`, `.yarnrc`, `binding.gyp`, `GNUmakefile`, `*.config.*`, `.*rc` files and `tsconfig*.json` now carry the warning in the batch review, and a batch with one of them always opens it.
+
+### Fixed
+
+- **A command stopped just as it starts is stopped cleanly.** A SIGTERM, SIGINT or SIGHUP that reached the Linux sandbox helper before it was ready to pass it on ended the helper instead of the program; it now waits until the helper can.
+- **`go run` works a second time on unchanged code (#1142).** Since Go 1.24 the second run started the program from the build cache, which a command may write and never execute, and failed with `permission denied`. Each `go run` now links the program again into its own temporary folder, reusing the compiled packages.
+
+### Security
+
+- **The review of a batch and of a commit shows every character.** About 4,000 characters that a terminal does not draw (parts of Hangul letters, reserved code points, tags) were neither shown nor written out, and any number of accents could pile up in one cell. Each is now written as its code (`<U+2065>`), a letter keeps at most 3 marks, and a text that spells `<U+` itself has its `<` written out.
+- **A review draws the whole of every row.** A row with halfwidth voiced kana (`ｶﾞ`) was measured narrower than it is drawn, so its end was cut in the review of a batch and of a commit, and still counted as seen. Rows are now measured as they are drawn, in the reviews, the other questions and the chat.
+
+## [1.68.0] - 2026-12-28
+
+### Added
+
 - **A running command shows what it is doing.** Under the `run_command` call the chat shows how long the command has run and its last 5 lines, cleaned and redacted like the result, without a pane. The quit question names a command that is running, and a cancelled one says it was stopped. What the model receives does not change.
 
 ### Fixed
@@ -24,8 +45,6 @@ baseline.
 
 ### Security
 
-- **The review of a batch and of a commit shows every character.** About 4,000 characters that a terminal does not draw (parts of Hangul letters, reserved code points, tags) were neither shown nor written out, and any number of accents could pile up in one cell. Each is now written as its code (`<U+2065>`), a letter keeps at most 3 marks, and a text that spells `<U+` itself has its `<` written out.
-- **A review draws the whole of every row.** A row with halfwidth voiced kana (`ｶﾞ`) was measured narrower than it is drawn, so its end was cut in the review of a batch and of a commit, and still counted as seen. Rows are now measured as they are drawn, in the reviews, the other questions and the chat.
 - **Each project has its own package caches (Linux).** `run_command` no longer reads or writes your cargo, npm, pnpm, yarn, pip or Go caches: the project's own folder stands at the same path. The first run of a project downloads again; lazarobox says where the folder is and how big.
 - **A command writes less of your package caches.** Where the caches stay yours, `run_command` no longer writes `~/.npm/_npx`, the pnpm store or its programs, any place a Go toolchain could be put, a cache that is a link to some other folder, or the hook environments of pre-commit. A new Go module host then has to be downloaded from a pane, and lazarobox says so. What is compiled or hardlinked from a cache is still open: see the README.
 - **`npm`, `go` and `cargo` work without their cache folders.** A command with no `~/.npm`, no Go cache or no cargo registry gets a folder it can write instead of failing with `permission denied`.
@@ -3745,7 +3764,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.67.0...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.68.0...HEAD
+[1.68.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.67.0...v1.68.0
 [1.67.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.66.0...v1.67.0
 [1.66.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.65.2...v1.66.0
 [1.65.2]: https://github.com/pichu2707/lazarobox-shell/compare/v1.65.1...v1.65.2
