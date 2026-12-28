@@ -137,7 +137,7 @@ fn the_end_of_a_row_of_halfwidth_kana_is_on_screen() {
         let mut drawn = String::new();
         for _ in 0..6 {
             terminal
-                .draw(|frame| crate::ui::render(frame, &mut a, &theme))
+                .draw(|frame| crate::ui::render(frame, &a, &theme))
                 .unwrap();
             a.frame_drawn();
             let cells = terminal.backend().buffer().content().iter();
