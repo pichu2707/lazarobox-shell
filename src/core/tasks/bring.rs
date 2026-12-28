@@ -3,6 +3,7 @@
 //! lines the board shows. The commands run on the git thread.
 
 use super::TaskId;
+use crate::core::ai::sanitize::visible;
 
 /// What the git thread is asked about one task.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -61,11 +62,11 @@ pub fn question(id: TaskId, title: &str, plan: &Plan, moved: bool) -> Vec<String
     }
     let s = if plan.commits == 1 { "" } else { "s" };
     lines.extend([
-        format!("into:    {}", plan.target),
+        format!("into:    {}", visible(&plan.target)),
         format!("brings:  {} commit{s}", plan.commits),
         format!("folder:  {}", plan.folder),
         format!("Merge #{} {title}", id.0),
-        format!("from:    {}", plan.branch),
+        format!("from:    {}", visible(&plan.branch)),
         "y merges · n or Esc cancels".to_owned(),
     ]);
     lines
@@ -94,7 +95,7 @@ pub fn conflict(id: TaskId, plan: &Plan, files: &[String]) -> Vec<String> {
         format!("{} is as it was.", plan.folder),
         format!(
             "To go on: in the task's worktree run git merge {}, resolve and commit, then press M again.",
-            plan.target
+            visible(&plan.target)
         ),
         "Conflicts in:".to_owned(),
     ];
@@ -105,4 +106,26 @@ pub fn conflict(id: TaskId, plan: &Plan, files: &[String]) -> Vec<String> {
     }
     lines.push("Any key closes this.".to_owned());
     lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hidden_characters_in_a_branch_name_are_written_out() {
+        let plan = Plan {
+            branch: "task/\u{202e}a".to_owned(),
+            target: "ma\u{2066}in".to_owned(),
+            folder: "/srv/app".to_owned(),
+            commits: 1,
+            tip: "def".to_owned(),
+            start: "abc".to_owned(),
+        };
+        let asked = question(TaskId(1), "t", &plan, false);
+        let conflicted = conflict(TaskId(1), &plan, &[]);
+        let text = [asked, conflicted].concat().join("\n");
+        assert!(!text.contains(['\u{202e}', '\u{2066}']), "{text:?}");
+        assert!(text.contains("202") && text.contains("2066"), "{text}");
+    }
 }

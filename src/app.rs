@@ -1439,6 +1439,8 @@ pub struct App {
     /// with that board's number: named when the answer that carries the same
     /// number says the save did not go through.
     closed_writing: Vec<(u64, Vec<TaskId>)>,
+    /// The `M` requests nobody has answered or cancelled.
+    bring_out: Vec<u64>,
     /// Where the last closed board was left, for the next one; never saved.
     board_memory: Option<tasks::Memory>,
     /// Worktree folders a launch found missing, until they are used again.
@@ -1565,6 +1567,7 @@ impl App {
             context_asked: HashMap::new(),
             marking: None,
             closed_writing: Vec::new(),
+            bring_out: Vec::new(),
             board_memory: None,
             gone_trees: HashSet::new(),
             removals: HashMap::new(),

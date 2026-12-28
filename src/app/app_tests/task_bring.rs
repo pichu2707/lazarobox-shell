@@ -379,6 +379,19 @@ fn the_way_on_from_a_conflict_stays_in_view_with_many_files() {
 }
 
 #[test]
+fn a_refusal_that_arrives_after_the_board_was_opened_again_is_a_notice() {
+    let why = "/srv/app has uncommitted changes";
+    let mut a = questioned();
+    let seq = asked(&press_key(&mut a, 'y'))[0].0;
+    a.close_board();
+    a.open_board();
+    assert!(a.board().is_some());
+    brought(&mut a, seq, Outcome::Refused(why.to_owned()));
+    let notice = a.notice().unwrap_or_default().to_owned();
+    assert!(notice.contains("#1 was not merged"), "{notice}");
+}
+
+#[test]
 fn a_refusal_that_arrives_after_the_board_closed_is_a_notice() {
     let why = "/srv/app has uncommitted changes";
     for outcome in [Outcome::Refused(why.to_owned()), Outcome::Moved(plan())] {

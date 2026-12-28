@@ -5,7 +5,7 @@
 //! user made is replaced: a merge that was stopped is taken back path by path.
 
 use std::{
-    collections::BTreeSet,
+    collections::BTreeMap,
     path::{Path, PathBuf},
 };
 
@@ -79,6 +79,13 @@ fn look(git: &Git, repo: &Path, ask: &Ask) -> Result<Plan, String> {
         return Err("this repository has a remote: push the branch and merge it through a pull request, then press R".to_owned());
     }
     unfinished(git, repo)?;
+    let lock = index_lock(git, repo)?;
+    if lock.exists() {
+        return Err(format!(
+            "{} is there: a git is running in {folder}, or one died there; when none runs, delete that file, then press M",
+            lock.display()
+        ));
+    }
     // With no remote, `origin/x` can only mean the local `x`: switching to it
     // by that name would detach HEAD.
     let base = ask.base.as_deref().filter(|b| refname_ok(b)).map(|b| {
@@ -179,6 +186,11 @@ fn unfinished(git: &Git, dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The file git holds while it changes the main checkout.
+fn index_lock(git: &Git, repo: &Path) -> Result<PathBuf, String> {
+    Ok(repo.join(read(git, repo, &["rev-parse", "--git-path", "index.lock"])?))
+}
+
 fn setting(git: &Git, repo: &Path, key: &str) -> Option<String> {
     git.run(repo, &["config", "--get", key]).ok()
 }
@@ -228,7 +240,7 @@ fn in_the_way(
     if let Some(tree) = result {
         paths.extend(changed(&["HEAD", tree])?);
     }
-    let mut suspects = BTreeSet::new();
+    let mut suspects = BTreeMap::new();
     for path in &paths {
         let parts: Vec<&str> = path.split('/').collect();
         for end in 1..=parts.len() {
@@ -238,17 +250,12 @@ fn in_the_way(
             };
             // A folder above the path is where it goes, not in its way.
             if end == parts.len() || !meta.is_dir() {
-                suspects.insert(part);
+                suspects.insert(part, meta.is_dir());
             }
         }
     }
-    let suspects: Vec<&str> = suspects.iter().map(String::as_str).collect();
-    let mut held = Vec::new();
-    for some in suspects.chunks(500) {
-        let mut args = vec!["--literal-pathspecs", "ls-files", "-z", "--others", "--"];
-        args.extend(some);
-        held.extend(list(git, repo, &args)?);
-    }
+    let suspects: Vec<(String, bool)> = suspects.into_iter().collect();
+    let held = held_at(git, repo, &suspects)?;
     if held.is_empty() {
         return Ok(());
     }
@@ -267,6 +274,36 @@ fn list(git: &Git, dir: &Path, args: &[&str]) -> Result<Vec<String>, String> {
     Ok((out.out.text.split('\0').filter(|p| !p.is_empty()))
         .map(str::to_owned)
         .collect())
+}
+
+/// What of `suspects` (paths that are on disk, and whether each is a folder)
+/// git does not surely hold.
+fn held_at(git: &Git, repo: &Path, suspects: &[(String, bool)]) -> Result<Vec<String>, String> {
+    let mut held = Vec::new();
+    for some in suspects.chunks(500) {
+        // Without case: a disk that ignores it has one file for both names.
+        let specs: Vec<String> = (some.iter())
+            .map(|(path, _)| format!(":(icase,literal){path}"))
+            .collect();
+        let listed = |which: &[&str]| {
+            let mut args = vec!["ls-files", "-z"];
+            args.extend(which);
+            args.push("--");
+            args.extend(specs.iter().map(String::as_str));
+            list(git, repo, &args)
+        };
+        let others = listed(&["--others"])?;
+        let tracked = listed(&[])?;
+        // A file git neither tracks nor lists under any spelling it can
+        // compare (accents stored another way): not surely the merge's.
+        let unknown = some.iter().filter(|(path, folder)| {
+            let same = |known: &String| known.eq_ignore_ascii_case(path);
+            !folder && !tracked.iter().any(same) && !others.iter().any(same)
+        });
+        held.extend(unknown.map(|(path, _)| path.clone()));
+        held.extend(others);
+    }
+    Ok(held)
 }
 
 /// The first few paths, safe to show, and how many more there are.
@@ -367,6 +404,12 @@ fn merge(git: &Git, repo: &Path, plan: Plan) -> Result<Outcome, String> {
     }
     let head = read(git, repo, &["rev-parse", "HEAD"])?;
     let message = format!("Merge branch '{}'", plan.branch);
+    // A git that cannot predict the merge must not move files into renamed
+    // folders, where nothing looked for the user's files.
+    let renames: &[&str] = match result {
+        Some(_) => &[],
+        None => &["-c", "merge.directoryRenames=false"],
+    };
     let args = [
         "merge",
         "--no-edit",
@@ -379,12 +422,34 @@ fn merge(git: &Git, repo: &Path, plan: Plan) -> Result<Outcome, String> {
     ];
     // Right before the merge: the flag above only guards a fast-forward.
     in_the_way(git, repo, &plan.folder, tip, result.as_deref())?;
+    let lock = index_lock(git, repo)?;
     // Run apart from `Git::run`: the whole of what git says is wanted.
-    let why = match wait(git.command(repo, &args), git.limit(&args), None) {
+    let limit = git.limit(&args);
+    let args = [renames, &args[..]].concat();
+    let why = match wait(git.command(repo, &args), limit, None) {
         Ok(ended) if ended.status.success() => return Ok(Outcome::Merged(plan)),
         Ok(ended) => whole(&ended.err),
         Err(fail) => said(fail),
     };
+    // Killed in the middle: nothing can be restored while the lock is there.
+    if lock.exists() && !is_ancestor(git, repo, tip, "HEAD") {
+        let left = list(git, repo, &STATUS)?;
+        let left: Vec<String> = left
+            .iter()
+            .filter_map(|l| l.get(3..))
+            .map(str::to_owned)
+            .collect();
+        let left = match left.is_empty() {
+            true => String::new(),
+            false => format!(" Changed or new there: {}.", some_of(&left)),
+        };
+        return Err(format!(
+            "the merge was cut off and git left {}, so nothing was put back: when no git runs in {}, delete that file, then run git status.{left} git said: {}",
+            lock.display(),
+            plan.folder,
+            if why.is_empty() { "nothing" } else { &why }
+        ));
+    }
     let unmerged = ["diff", "--name-only", "--diff-filter=U", "-z"];
     let files = git
         .run(repo, &unmerged)
@@ -451,6 +516,16 @@ fn whole(err: &str) -> String {
     lines.join(" ")
 }
 
+/// The status that names every changed and new file.
+const STATUS: [&str; 6] = [
+    "status",
+    "--porcelain",
+    "--no-renames",
+    "--untracked-files=all",
+    "--ignore-submodules=none",
+    "-z",
+];
+
 /// Undoes what a merge that was stopped left in a checkout that was clean: a
 /// path goes back only when the index and the file both hold what the merge
 /// would have put there. Returns the paths still changed.
@@ -498,15 +573,7 @@ fn take_back(
             let _ = git.run(repo, &args);
         }
     }
-    let status = [
-        "status",
-        "--porcelain",
-        "--no-renames",
-        "--untracked-files=all",
-        "--ignore-submodules=none",
-        "-z",
-    ];
-    let left = list(git, repo, &status)?;
+    let left = list(git, repo, &STATUS)?;
     Ok(left
         .iter()
         .filter_map(|l| l.get(3..))
@@ -1063,6 +1130,88 @@ mod tests {
         assert_eq!(rig.state(), before);
     }
 
+    // As on a disk that ignores case, or that stores accents its own way.
+    #[test]
+    fn a_name_git_does_not_know_as_written_is_held() {
+        let rig = rig();
+        for file in ["secret.env", "\u{e9}.env"] {
+            fs::write(rig.repo.join(file), "mine").unwrap();
+        }
+        let held = |name: &str| {
+            let at = [(name.to_owned(), false)];
+            held_at(&Git::default(), &rig.repo, &at).unwrap()
+        };
+        assert_eq!(held("Secret.env"), ["secret.env"]);
+        assert_eq!(held("\u{c9}.env"), ["\u{c9}.env"]);
+        // Tracked, also under another case: only one file can be there.
+        assert_eq!(held("a.txt"), Vec::<String>::new());
+        assert_eq!(held("A.txt"), Vec::<String>::new());
+    }
+
+    /// A git that, asked to merge, does `then` and dies.
+    fn cut_git(dir: &Path, then: &str) -> Git {
+        let prog = dir.join("cut-git");
+        let text = format!(
+            "#!/bin/sh\nfor a; do [ \"$a\" = merge ] && {{ {then}; exit 137; }}; done\nexec git \"$@\"\n"
+        );
+        crate::runtime::test_script::write_executable(&prog, &text);
+        Git {
+            prog: prog.into_os_string(),
+            ..Git::default()
+        }
+    }
+
+    #[test]
+    fn a_merge_cut_off_names_the_lock_and_what_is_left() {
+        let rig = rig();
+        let lock = rig.repo.join(".git/index.lock");
+        let git = cut_git(
+            rig._dir.path(),
+            &format!("touch '{}'; echo half > b.txt", lock.display()),
+        );
+        let plan = rig.plan();
+        let why = refusal_of(rig.merge(&git, &plan.tip));
+        for part in [lock.to_str().unwrap(), "b.txt", "delete", "git status"] {
+            assert!(why.contains(part), "{part}: {why}");
+        }
+        assert!(!why.contains("git restore"), "{why}");
+        assert!(!why.contains("as it was"), "{why}");
+        assert!(lock.exists(), "the lock is the user's to delete");
+    }
+
+    #[test]
+    fn a_lock_already_there_refuses_before_merging() {
+        let rig = rig();
+        let plan = rig.plan();
+        fs::write(rig.repo.join(".git/index.lock"), "").unwrap();
+        let why = refusal_of(rig.merge(&Git::default(), &plan.tip));
+        assert!(!why.contains("could not merge"), "{why}");
+        assert!(
+            why.contains("index.lock") && !why.contains("cut off"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn a_git_without_merge_tree_does_not_follow_renamed_folders() {
+        let rig = rig();
+        let prog = rig._dir.path().join("older-git");
+        let log = rig._dir.path().join("merges");
+        let text = format!(
+            "#!/bin/sh\nfor a; do [ \"$a\" = merge-tree ] && exit 129; done\nfor a; do [ \"$a\" = merge ] && echo \"$@\" >> '{}'; done\nexec git \"$@\"\n",
+            log.display()
+        );
+        crate::runtime::test_script::write_executable(&prog, &text);
+        let git = Git {
+            prog: prog.into_os_string(),
+            ..Git::default()
+        };
+        let plan = rig.plan();
+        assert!(matches!(rig.merge(&git, &plan.tip), Outcome::Merged(_)));
+        let merged = fs::read_to_string(log).unwrap();
+        assert!(merged.contains("merge.directoryRenames=false"), "{merged}");
+    }
+
     #[test]
     fn merge_ff_false_needs_an_identity_before_anything_is_touched() {
         let rig = rig();
@@ -1076,11 +1225,9 @@ mod tests {
             run(&rig.repo, &["config", key, value]);
         }
         let why = refusal_of(rig.merge(&Git::default(), &plan.tip));
-        assert!(
-            why.starts_with("fatal") || why.contains("git config --global"),
-            "{why}"
-        );
-        assert!(why.contains("git config --global user.email"), "{why}");
+        // Asked before the merge, not told by the merge that failed.
+        assert!(why.ends_with(IDENTITY), "{why}");
+        assert!(!why.contains("could not merge"), "{why}");
     }
 
     #[test]

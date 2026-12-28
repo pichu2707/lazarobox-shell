@@ -116,7 +116,7 @@ impl App {
             format!("#{n} has pull request #{pr}; merge it there, then press R")
         } else if task.extra.contains_key(stack::STACKED_ON) {
             format!("#{n} is built on another task's branch; merge it by hand")
-        } else if self.live_term(id).is_some() || self.board_tiles().iter().any(working) {
+        } else if self.board_tiles().iter().any(working) {
             format!("#{n}'s agent is still running; let it finish or stop it (x), then M")
         } else {
             return None;
@@ -153,6 +153,7 @@ impl App {
             Some(_) => Step::Merging(seq),
         };
         board.mode = Mode::Bring(id, step);
+        self.bring_out.push(seq);
         vec![Effect::TaskGit(TaskGitCmd::Bring { seq, cwd, ask })]
     }
 
@@ -172,7 +173,8 @@ impl App {
             Step::Said(_) => return Vec::new(),
             Step::Merging(_) => self.notice = Some(MERGING.to_owned()),
             Step::Checking(_) if yes => self.notice = Some(STILL_CHECKING.to_owned()),
-            Step::Checking(_) => {
+            Step::Checking(seq) => {
+                self.bring_out.retain(|out| out != seq);
                 self.notice = Some(CANCELLED.to_owned());
                 return Vec::new();
             }
@@ -207,14 +209,17 @@ impl App {
             |b| matches!(&b.mode, Mode::Bring(at, step) if *at == id && step.waits_for(seq)),
         );
         let n = id.0;
+        // Asked and never cancelled: the user still waits to hear of it, also
+        // on a board opened again.
+        let expected = self.bring_out.contains(&seq);
+        self.bring_out.retain(|out| *out != seq);
         if !waiting {
-            let closed = self.tasks.is_none();
             match outcome {
-                Outcome::Refused(why) if closed => {
+                Outcome::Refused(why) if expected => {
                     let why = sanitize::visible(why);
                     self.notice = Some(format!("tasks: #{n} was not merged: {why}"));
                 }
-                Outcome::Moved(_) if closed => {
+                Outcome::Moved(_) if expected => {
                     self.notice = Some(format!(
                         "tasks: #{n} was not merged: the branch moved; open /tasks and press M"
                     ));
@@ -222,7 +227,8 @@ impl App {
                 Outcome::Merged(plan) => {
                     self.notice = Some(format!(
                         "tasks: merged {} into {}; open /tasks and press R",
-                        plan.branch, plan.target
+                        sanitize::visible(&plan.branch),
+                        sanitize::visible(&plan.target)
                     ));
                 }
                 Outcome::Conflict(..) => {
@@ -274,7 +280,11 @@ impl App {
             return Vec::new();
         };
         let n = id.0;
-        let mut line = format!("tasks: merged {} into {}", plan.branch, plan.target);
+        let mut line = format!(
+            "tasks: merged {} into {}",
+            sanitize::visible(&plan.branch),
+            sanitize::visible(&plan.target)
+        );
         let found = Found::Local {
             tip: plan.tip.clone(),
             start: Some(plan.start.clone()),

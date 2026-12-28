@@ -12,7 +12,7 @@ baseline.
 
 ### Added
 
-- **`M` on the task board merges a finished task's branch.** It asks first, with the branches, the folder and the number of commits, checks everything again on that commit, and refuses with the next step on uncommitted changes, an operation in progress, the wrong branch or a running agent. A conflict leaves the checkout as it was and names the files. The task then moves to `done` as with `R`.
+- **`M` on the task board merges a finished task's branch.** It asks first, with the branches, the folder and the number of commits, checks everything again on that commit, and refuses with the next step on uncommitted changes, an operation in progress, the wrong branch, a running agent, files git does not track in its way (under any case) or a git `index.lock`. A conflict leaves the checkout as it was and names the files. The task then moves to `done` as with `R`.
 
 ### Changed
 
